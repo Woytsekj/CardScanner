@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import unittest
 
-from postgres_db import close_pool, open_pool, run_migrations
+from postgres.postgres_db import close_pool, open_pool, run_migrations
 
 
 @unittest.skipUnless(
@@ -26,7 +26,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
         close_pool()
 
     def test_initial_games_and_tcgcsv_categories(self):
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         with connection() as conn:
             rows = conn.execute(
@@ -53,7 +53,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
         self.assertEqual(run_migrations(), [])
 
     def test_scryfall_is_only_registered_for_mtg(self):
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         with connection() as conn:
             rows = conn.execute(
@@ -69,7 +69,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
 
         from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         token = uuid4().hex
         class _RollbackFixture(Exception):
@@ -301,7 +301,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
         """Games without a resolvable canonical card/set can still store printings."""
         from uuid import uuid4
 
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         token = uuid4().hex
         class _RollbackFixture(Exception):
@@ -337,7 +337,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
         """Artwork assignments survive without inventing a printing face."""
         from uuid import uuid4
 
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         token = uuid4().hex
 
@@ -441,7 +441,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
 
         from psycopg.errors import UniqueViolation
 
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         token = uuid4().hex
 
@@ -521,7 +521,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
 
         from psycopg.errors import ForeignKeyViolation
 
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         token = uuid4().hex
 
@@ -585,7 +585,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
 
         from psycopg.errors import ForeignKeyViolation
 
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         token = uuid4().hex
 
@@ -690,7 +690,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
 
         from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         token = uuid4().hex
 
@@ -894,7 +894,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
         from uuid import uuid4
 
         from psycopg.errors import ForeignKeyViolation, UniqueViolation
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         token = uuid4().hex
 
@@ -1084,7 +1084,7 @@ class PostgreSQLFoundationTests(unittest.TestCase):
         from uuid import uuid4
 
         from psycopg.errors import ForeignKeyViolation, UniqueViolation
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         token = uuid4().hex
 
