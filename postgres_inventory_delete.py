@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from postgres_app_db import connect_app_database
+from postgres.postgres_app_db import connect_app_database
 
 
 def delete_inventory_item(*, item_id: int) -> bool:

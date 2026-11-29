@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import scryfall_updater as http
-from postgres_app_db import connect_app_database
-from postgres_db import close_pool, open_pool, run_migrations
+from postgres.postgres_app_db import connect_app_database
+from postgres.postgres_db import close_pool, open_pool, run_migrations
 from scryfall_postgres import fill_missing_hashes, import_printings, import_tag_snapshots
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))

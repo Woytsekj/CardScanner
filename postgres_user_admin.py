@@ -5,7 +5,7 @@ from __future__ import annotations
 from flask import redirect, request, session, url_for
 from werkzeug.security import generate_password_hash
 
-from postgres_app_db import connect_app_database
+from postgres.postgres_app_db import connect_app_database
 
 
 # Serialize changes to account roles, active-admin counts, usernames,

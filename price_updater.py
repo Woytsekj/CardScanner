@@ -288,9 +288,9 @@ def record_postgres_history_and_alerts(
     source_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[int, int]:
     """Write compact full-catalog history and inventory-based price alerts."""
-    from postgres_app_db import connect_app_database
-    from postgres_db import open_pool
-    from postgres_price_history import (
+    from postgres.postgres_app_db import connect_app_database
+    from postgres.postgres_db import open_pool
+    from postgres.postgres_price_history import (
         fetch_owned_products,
         insert_price_alert,
         insert_price_observations,
@@ -512,8 +512,8 @@ def sync_prices(force: bool = False) -> bool:
             # entire 166k-row feed on every unchanged hourly check is wasteful.
             # On a fresh/restored database, however, seed the catalog from the
             # saved snapshot if the global history table is still empty.
-            from postgres_app_db import connect_app_database
-            from postgres_db import open_pool
+            from postgres.postgres_app_db import connect_app_database
+            from postgres.postgres_db import open_pool
 
             open_pool()
             conn = connect_app_database()

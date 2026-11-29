@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from postgres_app_db import connect_app_database
+from postgres.postgres_app_db import connect_app_database
 
 
 def set_inventory_finish_counts(
