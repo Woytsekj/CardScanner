@@ -6,9 +6,9 @@ import os
 import unittest
 from uuid import uuid4
 
-from postgres_app_db import connect_app_database
-from postgres_db import close_pool, open_pool, run_migrations
-from postgres_inventory_search import fetch_inventory_search_suggestions
+from postgres.postgres_app_db import connect_app_database
+from postgres.postgres_db import close_pool, open_pool, run_migrations
+from postgres.postgres_inventory_search import fetch_inventory_search_suggestions
 
 
 @unittest.skipUnless(

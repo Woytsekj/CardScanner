@@ -12,9 +12,9 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
-from postgres_app_db import connect_app_database
-from postgres_db import close_pool, open_pool, run_migrations
-from postgres_scryfall_metadata import (
+from postgres.postgres_app_db import connect_app_database
+from postgres.postgres_db import close_pool, open_pool, run_migrations
+from postgres.postgres_scryfall_metadata import (
     fetch_missing_scryfall_ids,
     fetch_owned_scryfall_ids,
     save_provider_printing_metadata,
