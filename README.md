@@ -39,7 +39,7 @@ Repository: <https://github.com/Woytsekj/CardScanner>
 - An installable Android-friendly scanner PWA at `/scanner/mobile/`, using the phone camera directly and the logged-in user session.
 - Scanner-side account/person mapping, separate physical-location and vending fields, and idempotent scan retries.
 
-Features and behavior may change. See [`docs/CHANGELOG.md`](docs/CHANGELOG.md), the consolidated historical change notes, and the code for the current implementation.
+Features and behavior may change. See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for historical notes and the code for the current implementation.
 
 ## Requirements
 
@@ -259,4 +259,4 @@ The mobile scanner searches the local `data/mtg_art_hashes.db` catalog by card n
 
 ## Mobile scanner v39.11
 
-The scanner now corroborates a local set/collector match with the card title before showing one-tap confirmation. If title and footer disagree, it ignores the footer guess and searches by title; if title OCR is weak, it shows footer candidates for manual review without one-tap confirmation. See `scanner-client/CHANGES_scanner-mobile_v39.11.md`.
+The scanner now corroborates a local set/collector match with the card title before showing one-tap confirmation. If title and footer disagree, it ignores the footer guess and searches by title; if title OCR is weak, it shows footer candidates for manual review without one-tap confirmation. See `docs/CHANGELOG.md`.
