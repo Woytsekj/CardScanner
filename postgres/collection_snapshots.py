@@ -34,15 +34,19 @@ def _local_timezone():
         return ZoneInfo("UTC")
 
 
-def _complete_series(rows: list[dict], *, start_date: date | None, today: date) -> bool:
-    """Whether every expected daily date in the selected range is present."""
+def _complete_series(
+    rows: list[dict], *, start_date: date | None, expected_end: date
+) -> bool:
+    """Check gaps only after the first available snapshot in the selected range."""
     if not rows:
         return False
     first = date.fromisoformat(str(rows[0]["date"]))
     last = date.fromisoformat(str(rows[-1]["date"]))
-    expected_start = start_date or first
-    expected_days = (today - expected_start).days + 1
-    if expected_days <= 0 or first != expected_start or last != today:
+    # History is intentionally not backfilled. The first recorded snapshot is
+    # the start of coverage even when the selected range begins much earlier.
+    expected_start = max(start_date, first) if start_date else first
+    expected_days = (expected_end - expected_start).days + 1
+    if expected_days <= 0 or last != expected_end:
         return False
     return len(rows) == expected_days
 
@@ -55,7 +59,14 @@ def fetch_analytics_history(*, username: str, range_key: str = "1y") -> dict:
 
     from postgres.postgres_app_db import connect_app_database
 
-    today = datetime.now(_local_timezone()).date()
+    local_now = datetime.now(_local_timezone())
+    today = local_now.date()
+    snapshot_hour = max(0, min(23, int(os.environ.get("COLLECTION_SNAPSHOT_HOUR", "3"))))
+    snapshot_minute = max(0, min(59, int(os.environ.get("COLLECTION_SNAPSHOT_MINUTE", "0"))))
+    scheduled_today = local_now.replace(
+        hour=snapshot_hour, minute=snapshot_minute, second=0, microsecond=0
+    )
+    expected_end = today if local_now >= scheduled_today else today - timedelta(days=1)
     days = RANGE_DAYS[range_key]
     start_date = today - timedelta(days=days - 1) if days else None
 
@@ -135,10 +146,15 @@ def fetch_analytics_history(*, username: str, range_key: str = "1y") -> dict:
         "combined": combined,
         "personal": personal,
         "personal_available": person_id is not None,
-        "combined_complete": _complete_series(combined, start_date=start_date, today=today),
-        "personal_complete": _complete_series(personal, start_date=start_date, today=today),
+        "combined_complete": _complete_series(combined, start_date=start_date, expected_end=(
+            today if any(point["date"] == today.isoformat() for point in combined) else expected_end
+        )),
+        "personal_complete": _complete_series(personal, start_date=start_date, expected_end=(
+            today if any(point["date"] == today.isoformat() for point in personal) else expected_end
+        )),
         "history_start": combined[0]["date"] if combined else None,
         "history_end": combined[-1]["date"] if combined else None,
+        "expected_through": expected_end.isoformat(),
         "latest_snapshot_at": latest_at.isoformat() if latest_at else None,
         "stale": stale,
     }

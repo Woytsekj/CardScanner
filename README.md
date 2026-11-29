@@ -15,6 +15,7 @@ Repository: <https://github.com/Woytsekj/CardScanner>
 - `price_updater.py` — TCGCSV price updates and optional Discord price alerts.
 - `backup_database.py` — scheduled SQLite or PostgreSQL backups.
 - `postgres/` — PostgreSQL modules, migrations, operational documentation, configuration examples, backup/restore tooling, and maintenance scripts.
+- [`postgres/docs/POSTGRES_ANALYTICS.md`](postgres/docs/POSTGRES_ANALYTICS.md) — collection valuation snapshots, scheduling, and analytics API privacy.
 - `docs/CHANGELOG.md` — consolidated historical change notes for the web application.
 - `migrate_storage.py` — guarded migration of SQLite databases from the data volume to local database storage.
 - `update_scryfall_metadata.py` — refreshes cached card metadata from Scryfall bulk data.

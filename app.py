@@ -3085,9 +3085,41 @@ def analytics_page():
         "", "", "", "date", "desc"
     )
     user = current_user()
-    person_name = str(user["person_name"] or "").strip() if user else ""
-    personal_total = owner_totals.get(person_name) if person_name else None
-    personal_counts = owner_counts.get(person_name, {"normal": 0, "foil": 0}) if person_name else None
+    personal_total = None
+    personal_counts = None
+    if user:
+        if DATABASE_BACKEND == "postgres" and user["person_id"] is not None:
+            # The normalized collection link is the ownership boundary for
+            # both current analytics and historical snapshots. Do not infer
+            # ownership from a mutable display label.
+            from postgres.postgres_app_db import connect_app_database
+            from postgres.postgres_inventory import fetch_inventory_summary_rows
+
+            person_id = int(user["person_id"])
+            personal_total = 0.0
+            personal_counts = {"normal": 0, "foil": 0}
+            personal_rows_conn = connect_app_database()
+            try:
+                personal_rows = fetch_inventory_summary_rows(
+                    personal_rows_conn, "", "", "", "date", "desc"
+                )
+            finally:
+                personal_rows_conn.close()
+
+            prices = get_tcg_prices()
+            for source in personal_rows:
+                row = dict(source)
+                if row.get("person_id") is None or int(row["person_id"]) != person_id:
+                    continue
+                finish = normalize_finish(row.get("finish"))
+                quantity = parse_qty(row.get("quantity"))
+                personal_total += card_value(row, prices)[2] * quantity
+                personal_counts[finish] += quantity
+            personal_total = round(personal_total, 2)
+        else:
+            person_name = str(user["person_name"] or "").strip()
+            personal_total = owner_totals.get(person_name) if person_name else None
+            personal_counts = owner_counts.get(person_name, {"normal": 0, "foil": 0}) if person_name else None
     return render_template(
         "analytics.html",
         grand_total=grand_total,

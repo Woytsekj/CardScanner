@@ -203,6 +203,8 @@ class Issue28UIFoundationTests(unittest.TestCase):
         inventory = self.read("postgres_inventory.py")
         script = self.read("static/analytics.js")
         self.assertIn("owner_totals.get(person_name)", route)
+        self.assertIn("row[\"person_id\"]", route)
+        self.assertIn("int(row[\"person_id\"]) != person_id", route)
         self.assertIn('@app.get("/api/analytics/history")', route)
         self.assertIn('username=username', route)
         self.assertIn('range_key=request.args.get("range", "1y")', route)

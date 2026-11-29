@@ -224,7 +224,7 @@
 
       const warnings = [];
       if (payload.stale) warnings.push("The latest snapshot is more than 48 hours old.");
-      if (!payload.combined_complete || (payload.personal_available && !payload.personal_complete)) {
+      if (!payload.combined_complete || (payload.personal_available && payload.personal.length && !payload.personal_complete)) {
         warnings.push("Some daily snapshots are missing in this range.");
       }
       if (!payload.combined.length) warnings.push("No historical snapshots have been recorded yet.");
