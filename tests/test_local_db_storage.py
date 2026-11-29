@@ -111,8 +111,8 @@ class LocalDatabaseStorageTests(unittest.TestCase):
     def test_compose_mounts_local_db_for_every_service(self) -> None:
         root = Path(__file__).resolve().parents[1]
         compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
-        self.assertEqual(compose.count("${DB_HOST_DIR:-/var/lib/cardscanner/db}:/db"), 4)
-        self.assertEqual(compose.count("DB_DIR: /db"), 4)
+        self.assertEqual(compose.count("${DB_HOST_DIR:-/var/lib/cardscanner/db}:/db"), 5)
+        self.assertEqual(compose.count("DB_DIR: /db"), 5)
 
         for path in ("app.py", "price_updater.py", "scryfall_updater.py", "backup_database.py"):
             source = (root / path).read_text(encoding="utf-8")
