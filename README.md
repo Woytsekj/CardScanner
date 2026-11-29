@@ -14,13 +14,12 @@ Repository: <https://github.com/Woytsekj/CardScanner>
 - `templates/`, `static/` — web interface and styles.
 - `price_updater.py` — TCGCSV price updates and optional Discord price alerts.
 - `backup_database.py` — scheduled SQLite or PostgreSQL backups.
-- `postgres_backup.py`, `verify_postgres_backup.py`, and `restore_postgres_backup.py` — PostgreSQL backup, restore verification, and recovery tooling.
-- `postgres_scryfall_updater.py` — PostgreSQL-native Scryfall bulk synchronization and durable worker status.
-- `docs/POSTGRES_BACKUPS.md` and `docs/POSTGRES_SCANNER_SYNC.md` — PostgreSQL operations and scanner synchronization procedures.
+- `postgres/` — PostgreSQL modules, migrations, operational documentation, configuration examples, backup/restore tooling, and maintenance scripts.
+- `docs/CHANGELOG.md` — consolidated historical change notes for the web application.
 - `migrate_storage.py` — guarded migration of SQLite databases from the data volume to local database storage.
 - `update_scryfall_metadata.py` — refreshes cached card metadata from Scryfall bulk data.
 - `scanner-client/` — standalone desktop scanning application, camera helpers, and installable Android-friendly PWA.
-- `docker-compose.yml` — web app, price updater, and backup services.
+- `docker-compose.yml` — web app, price updater, catalog sync, backup, and collection snapshot services.
 - `.env.example` — configuration template; copy it to `.env` and set your own values.
 
 ## Features
@@ -39,7 +38,7 @@ Repository: <https://github.com/Woytsekj/CardScanner>
 - An installable Android-friendly scanner PWA at `/scanner/mobile/`, using the phone camera directly and the logged-in user session.
 - Scanner-side account/person mapping, separate physical-location and vending fields, and idempotent scan retries.
 
-Features and behavior may change. See `CHANGES_inventory_overhaul.md`, [`CHANGES_scanner_integration_v39.md`](CHANGES_scanner_integration_v39.md), and the code for the current implementation.
+Features and behavior may change. See [`docs/CHANGELOG.md`](docs/CHANGELOG.md), the scanner-client change notes, and the code for the current implementation.
 
 ## Requirements
 
@@ -116,7 +115,7 @@ docker compose logs -f web
 docker compose logs -f updater
 docker compose logs -f backup
 
-For PostgreSQL deployments, set `CARD_SCANNER_DATABASE_BACKEND=postgres`, `CARD_SCANNER_POSTGRES_DSN`, and `CARD_SCANNER_POSTGRES_EXPECTED_DATABASE` in `.env`. The Scryfall service then runs the PostgreSQL-native updater rather than writing the legacy SQLite catalog. See [PostgreSQL scanner synchronization](docs/POSTGRES_SCANNER_SYNC.md) for the desktop/PWA artifact path.
+For PostgreSQL deployments, set `CARD_SCANNER_DATABASE_BACKEND=postgres`, `CARD_SCANNER_POSTGRES_DSN`, and `CARD_SCANNER_POSTGRES_EXPECTED_DATABASE` in `.env`. The Scryfall service then runs the PostgreSQL-native updater rather than writing the legacy SQLite catalog. See [PostgreSQL scanner synchronization](postgres/docs/POSTGRES_SCANNER_SYNC.md) for the desktop/PWA artifact path.
 docker compose restart web
 docker compose down
 ```

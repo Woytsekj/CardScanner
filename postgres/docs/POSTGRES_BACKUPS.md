@@ -22,7 +22,7 @@ Use a PostgreSQL URI and percent-encode reserved characters in the password. The
 
 `BACKUP_HOST_DIR` is mounted into the dedicated backup container at `/backups`. Point it at storage separate from PostgreSQL's live data volume; a NAS backup share is appropriate. The default is `./data/backups` to preserve the existing SQLite backup destination. The default schedule is 02:00 America/New_York, retaining the newest two successful dumps.
 
-The backup container uses PostgreSQL 17 client utilities. Keep the client major version at least as new as the PostgreSQL server major version; update `Dockerfile.backup` when upgrading the server.
+The backup container uses PostgreSQL 17 client utilities. Keep the client major version at least as new as the PostgreSQL server major version; update `postgres/Dockerfile.backup` when upgrading the server.
 
 ## What a successful backup contains
 
@@ -45,13 +45,13 @@ docker compose exec backup python3 backup_database.py --once
 Run the verification command against the newest archive:
 
 ```bash
-docker compose exec backup python3 verify_postgres_backup.py
+docker compose exec backup python3 -m postgres.verify_postgres_backup
 ```
 
 Or specify a particular archive:
 
 ```bash
-docker compose exec backup python3 verify_postgres_backup.py /backups/cardscanner_postgres_YYYY-MM-DD_HH-MM-SS_+0000.dump
+docker compose exec backup python3 -m postgres.verify_postgres_backup /backups/cardscanner_postgres_YYYY-MM-DD_HH-MM-SS_+0000.dump
 ```
 
 Verification checks the sidecar's byte size and SHA-256 checksum, creates a randomly named temporary database from `template0`, restores the archive in a single transaction, and verifies the `app` and `catalog` schemas plus core user, inventory, deck, printing, set, and tag tables. The temporary database is dropped after either success or failure.
@@ -66,14 +66,14 @@ The recovery tool only restores to a *different* database. It refuses to target 
 2. Verify the desired archive:
 
    ```bash
-   docker compose exec backup python3 verify_postgres_backup.py
+   docker compose exec backup python3 -m postgres.verify_postgres_backup
    ```
 
 3. Point the backup service's `CARD_SCANNER_POSTGRES_DSN` at an existing maintenance database (commonly `postgres`) on the recovery server, and set `CARD_SCANNER_POSTGRES_EXPECTED_DATABASE` to that maintenance database. This is required when the original CardScanner database no longer exists. Update the deployment `.env`, but do not expose the password in a terminal command or log.
 4. Restore the newest archive into a new database. The command creates the target when requested, restores it, verifies the expected schemas/tables, and removes a newly created target if the restore fails:
 
    ```bash
-   docker compose run --rm --no-deps backup python3 restore_postgres_backup.py --target-database cardscanner_recovered --create-database
+   docker compose run --rm --no-deps backup python3 -m postgres.restore_postgres_backup --target-database cardscanner_recovered --create-database
    ```
 
    To choose an archive explicitly, add `--backup /backups/archive-name.dump`. The restore result reports both the archive's source database name and the new target database name.

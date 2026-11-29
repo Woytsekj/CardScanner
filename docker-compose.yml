@@ -99,7 +99,7 @@ services:
   backup:
     build:
       context: .
-      dockerfile: Dockerfile.backup
+      dockerfile: postgres/Dockerfile.backup
     container_name: mtg-scanner-backup
     user: "${APP_UID:-0}:${APP_GID:-0}"
     command: ["python3", "backup_database.py"]

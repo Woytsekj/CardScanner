@@ -1,6 +1,6 @@
 # PostgreSQL Application Core (Migration 0004)
 
-Migration: `db/migrations/0004_app_core.sql`
+Migration: `postgres/migrations/0004_app_core.sql`
 
 This migration adds the first application-owned relational tables. It is
 schema-only: it does not connect to, read, copy, or modify production SQLite.

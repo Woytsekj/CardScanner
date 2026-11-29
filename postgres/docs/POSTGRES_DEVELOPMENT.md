@@ -12,7 +12,7 @@ This is an isolated development/test PostgreSQL service. It is not part of the p
 From the repository root:
 
 ```bash
-cp .env.postgres.example .env.postgres
+cp postgres/.env.example .env.postgres
 ```
 
 Edit `.env.postgres` and replace the sample password with a long random development-only password. The file is ignored by Git.
@@ -20,8 +20,8 @@ Edit `.env.postgres` and replace the sample password with a long random developm
 Start only the isolated PostgreSQL service:
 
 ```bash
-docker compose --env-file .env.postgres -f docker-compose.postgres-dev.yml --profile postgres-dev up -d
-docker compose --env-file .env.postgres -f docker-compose.postgres-dev.yml --profile postgres-dev ps
+docker compose --env-file .env.postgres -f postgres/docker-compose.dev.yml --profile postgres-dev up -d
+docker compose --env-file .env.postgres -f postgres/docker-compose.dev.yml --profile postgres-dev ps
 ```
 
 The service binds to 127.0.0.1:5433 and stores its data in the named Docker volume `cardscanner_pg_dev_data`. It does not mount the production data directory.
@@ -59,7 +59,7 @@ The updater must still validate category IDs against TCGCSV's categories feed at
 ## Stop the development database
 
 ```bash
-docker compose --env-file .env.postgres -f docker-compose.postgres-dev.yml --profile postgres-dev down
+docker compose --env-file .env.postgres -f postgres/docker-compose.dev.yml --profile postgres-dev down
 ```
 
 This leaves the named development volume intact. To intentionally delete this disposable development database later, remove the named volume explicitly after confirming it contains no needed test data. Never use this volume for production.
