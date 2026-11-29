@@ -113,7 +113,7 @@ class Issue28UIFoundationTests(unittest.TestCase):
 
     def test_card_details_support_face_switching_rotation_and_zoom(self):
         source = self.read("templates/index.html")
-        card_info = self.read("postgres_card_info.py")
+        card_info = self.read("postgres/postgres_card_info.py")
         self.assertIn('id="oracleFaceControls"', source)
         self.assertIn("setOracleFace(index)", source)
         self.assertIn("oracleRotateRight", source)
@@ -123,7 +123,7 @@ class Issue28UIFoundationTests(unittest.TestCase):
 
     def test_inventory_price_trends_use_last_two_saved_prices(self):
         app = self.read("app.py")
-        pg_history = self.read("postgres_price_history.py")
+        pg_history = self.read("postgres/postgres_price_history.py")
         inventory = self.read("templates/index.html")
         self.assertIn("def _calculate_price_trend", app)
         self.assertIn("ROW_NUMBER()", app)
@@ -200,7 +200,7 @@ class Issue28UIFoundationTests(unittest.TestCase):
         route = self.read("app.py")
         template = self.read("templates/analytics.html")
         snapshot_backend = self.read("postgres/collection_snapshots.py")
-        inventory = self.read("postgres_inventory.py")
+        inventory = self.read("postgres/postgres_inventory.py")
         script = self.read("static/analytics.js")
         self.assertIn("owner_totals.get(person_name)", route)
         self.assertIn("row[\"person_id\"]", route)
