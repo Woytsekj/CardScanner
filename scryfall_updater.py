@@ -618,7 +618,7 @@ def main() -> int:
         # The SQLite updater must never write its legacy artifact while
         # PostgreSQL is authoritative. Delegate all work to the PG-native
         # orchestrator, which reuses only the HTTP/bulk download helpers here.
-        from postgres_scryfall_updater import main as postgres_main
+        from postgres.postgres_scryfall_updater import main as postgres_main
         return postgres_main()
     if backend != "sqlite":
         print("[scryfall] CARD_SCANNER_DATABASE_BACKEND must be sqlite or postgres")

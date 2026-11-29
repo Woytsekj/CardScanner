@@ -5,7 +5,7 @@ import os
 import unittest
 from types import SimpleNamespace
 
-from postgres_app_db import (
+from postgres.postgres_app_db import (
     HybridRow,
     PostgresAppCursor,
     connect_app_database,
@@ -106,13 +106,13 @@ class QmarkTranslationTests(unittest.TestCase):
 class PostgreSQLApplicationConnectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from postgres_db import open_pool
+        from postgres.postgres_db import open_pool
 
         open_pool()
 
     @classmethod
     def tearDownClass(cls):
-        from postgres_db import close_pool
+        from postgres.postgres_db import close_pool
 
         close_pool()
 
@@ -168,7 +168,7 @@ class PostgreSQLApplicationConnectionTests(unittest.TestCase):
             conn.close()
 
     def test_connection_restores_shared_pool_state(self):
-        from postgres_db import connection
+        from postgres.postgres_db import connection
 
         with connection() as raw:
             baseline = raw.execute(

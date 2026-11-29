@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from postgres_db import close_pool, open_pool, run_migrations
-from postgres_app_db import connect_app_database
-import postgres_scryfall_updater as updater
+from postgres.postgres_db import close_pool, open_pool, run_migrations
+from postgres.postgres_app_db import connect_app_database
+import postgres.postgres_scryfall_updater as updater
 
 
 @unittest.skipUnless(

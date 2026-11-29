@@ -14,13 +14,13 @@ Repository: <https://github.com/Woytsekj/CardScanner>
 - `templates/`, `static/` — web interface and styles.
 - `price_updater.py` — TCGCSV price updates and optional Discord price alerts.
 - `backup_database.py` — scheduled SQLite or PostgreSQL backups.
-- `postgres_backup.py`, `verify_postgres_backup.py`, and `restore_postgres_backup.py` — PostgreSQL backup, restore verification, and recovery tooling.
-- `postgres_scryfall_updater.py` — PostgreSQL-native Scryfall bulk synchronization and durable worker status.
-- `docs/POSTGRES_BACKUPS.md` and `docs/POSTGRES_SCANNER_SYNC.md` — PostgreSQL operations and scanner synchronization procedures.
+- `postgres/` — PostgreSQL modules, migrations, operational documentation, configuration examples, backup/restore tooling, and maintenance scripts.
+- [`postgres/docs/POSTGRES_ANALYTICS.md`](postgres/docs/POSTGRES_ANALYTICS.md) — collection valuation snapshots, scheduling, and analytics API privacy.
+- `docs/CHANGELOG.md` — consolidated historical change notes for the web application.
 - `migrate_storage.py` — guarded migration of SQLite databases from the data volume to local database storage.
 - `update_scryfall_metadata.py` — refreshes cached card metadata from Scryfall bulk data.
 - `scanner-client/` — standalone desktop scanning application, camera helpers, and installable Android-friendly PWA.
-- `docker-compose.yml` — web app, price updater, and backup services.
+- `docker-compose.yml` — web app, price updater, catalog sync, backup, and collection snapshot services.
 - `.env.example` — configuration template; copy it to `.env` and set your own values.
 
 ## Features
@@ -39,7 +39,7 @@ Repository: <https://github.com/Woytsekj/CardScanner>
 - An installable Android-friendly scanner PWA at `/scanner/mobile/`, using the phone camera directly and the logged-in user session.
 - Scanner-side account/person mapping, separate physical-location and vending fields, and idempotent scan retries.
 
-Features and behavior may change. See `CHANGES_inventory_overhaul.md`, [`CHANGES_scanner_integration_v39.md`](CHANGES_scanner_integration_v39.md), and the code for the current implementation.
+Features and behavior may change. See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for historical notes and the code for the current implementation.
 
 ## Requirements
 
@@ -116,7 +116,7 @@ docker compose logs -f web
 docker compose logs -f updater
 docker compose logs -f backup
 
-For PostgreSQL deployments, set `CARD_SCANNER_DATABASE_BACKEND=postgres`, `CARD_SCANNER_POSTGRES_DSN`, and `CARD_SCANNER_POSTGRES_EXPECTED_DATABASE` in `.env`. The Scryfall service then runs the PostgreSQL-native updater rather than writing the legacy SQLite catalog. See [PostgreSQL scanner synchronization](docs/POSTGRES_SCANNER_SYNC.md) for the desktop/PWA artifact path.
+For PostgreSQL deployments, set `CARD_SCANNER_DATABASE_BACKEND=postgres`, `CARD_SCANNER_POSTGRES_DSN`, and `CARD_SCANNER_POSTGRES_EXPECTED_DATABASE` in `.env`. The Scryfall service then runs the PostgreSQL-native updater rather than writing the legacy SQLite catalog. See [PostgreSQL scanner synchronization](postgres/docs/POSTGRES_SCANNER_SYNC.md) for the desktop/PWA artifact path.
 docker compose restart web
 docker compose down
 ```
@@ -248,15 +248,15 @@ Magic: The Gathering is a trademark of Wizards of the Coast LLC. Card names, ima
 The mobile scanner searches the local `data/mtg_art_hashes.db` catalog by card name, set code, and collector number. Mobile prices come from the local TCGCSV snapshot. Mobile search and price lookup do not call the Scryfall API. Static printing thumbnails may still be loaded from Scryfall image CDN URLs. Camera capture requests continuous autofocus when supported and chooses the sharpest frame available from a short capture burst. Title OCR detects the card border and crops its title relative to the card, with thresholded and multi-position fallbacks.
 
 
-**v39.3 mobile OCR fix:** Detects the card rectangle before OCR instead of cropping a fixed region at the top of the entire camera frame. Adds confidence-aware thresholded crops and a vertical multi-crop fallback for nonstandard framing. See `scanner-client/CHANGES_scanner-mobile_v39.3.md`.
+**v39.3 mobile OCR fix:** Detects the card rectangle before OCR instead of cropping a fixed region at the top of the entire camera frame. Adds confidence-aware thresholded crops and a vertical multi-crop fallback for nonstandard framing. See `docs/CHANGELOG.md`.
 
 
-**v39.4 mobile scanner:** reads the card footer for set/collector number from the local card catalog, normalizes leading zeros, corrects a stray leading OCR glyph only when the original title has no local matches, and matches saved captures to live-view native zoom on Android devices where `takePhoto()` returns an unzoomed image. See `scanner-client/CHANGES_scanner-mobile_v39.4.md`.
+**v39.4 mobile scanner:** reads the card footer for set/collector number from the local card catalog, normalizes leading zeros, corrects a stray leading OCR glyph only when the original title has no local matches, and matches saved captures to live-view native zoom on Android devices where `takePhoto()` returns an unzoomed image. See `docs/CHANGELOG.md`.
 
 
-**v39.4:** Mobile capture avoids Android `ImageCapture.takePhoto()` when native zoom is active, because some devices return a full-frame still that ignores live-preview zoom. It also OCRs the card footer for collector number/set-code clues and uses only the local printing catalog to narrow choices. If title OCR adds a stray leading glyph, the local search retries without it only when the full text has no matches. See `scanner-client/CHANGES_scanner-mobile_v39.4.md`.
+**v39.4:** Mobile capture avoids Android `ImageCapture.takePhoto()` when native zoom is active, because some devices return a full-frame still that ignores live-preview zoom. It also OCRs the card footer for collector number/set-code clues and uses only the local printing catalog to narrow choices. If title OCR adds a stray leading glyph, the local search retries without it only when the full text has no matches. See `docs/CHANGELOG.md`.
 
 
 ## Mobile scanner v39.11
 
-The scanner now corroborates a local set/collector match with the card title before showing one-tap confirmation. If title and footer disagree, it ignores the footer guess and searches by title; if title OCR is weak, it shows footer candidates for manual review without one-tap confirmation. See `scanner-client/CHANGES_scanner-mobile_v39.11.md`.
+The scanner now corroborates a local set/collector match with the card title before showing one-tap confirmation. If title and footer disagree, it ignores the footer guess and searches by title; if title OCR is weak, it shows footer candidates for manual review without one-tap confirmation. See `docs/CHANGELOG.md`.

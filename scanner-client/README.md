@@ -218,4 +218,4 @@ The mobile OCR estimates in-plane card skew from a small, downscaled edge-orient
 
 ### Mobile scanner v39.11: OCR sanity check
 
-Footer set/collector OCR is corroborated against an independently read title before quick-confirm is offered. A conflicting footer is ignored; unreadable titles keep candidate confirmation manual. See `CHANGES_scanner-mobile_v39.11.md`.
+Footer set/collector OCR is corroborated against an independently read title before quick-confirm is offered. A conflicting footer is ignored; unreadable titles keep candidate confirmation manual. See `../docs/CHANGELOG.md`.

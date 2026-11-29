@@ -314,17 +314,17 @@ class PriceHistoryTests(unittest.TestCase):
         db_cursor.fetchone.return_value = {"has_history": True}
         db_conn = Mock()
         db_conn.execute.return_value = db_cursor
-        fake_app_db = ModuleType("postgres_app_db")
+        fake_app_db = ModuleType("postgres.postgres_app_db")
         fake_app_db.connect_app_database = Mock(return_value=db_conn)
-        fake_postgres_db = ModuleType("postgres_db")
+        fake_postgres_db = ModuleType("postgres.postgres_db")
         fake_postgres_db.open_pool = Mock()
 
         with (
             patch.dict(
                 "sys.modules",
                 {
-                    "postgres_app_db": fake_app_db,
-                    "postgres_db": fake_postgres_db,
+                    "postgres.postgres_app_db": fake_app_db,
+                    "postgres.postgres_db": fake_postgres_db,
                 },
             ),
             patch.object(updater, "DATABASE_BACKEND", "postgres"),
@@ -368,16 +368,16 @@ class PriceHistoryTests(unittest.TestCase):
         db_cursor.fetchone.return_value = {"has_history": False}
         db_conn = Mock()
         db_conn.execute.return_value = db_cursor
-        fake_app_db = ModuleType("postgres_app_db")
+        fake_app_db = ModuleType("postgres.postgres_app_db")
         fake_app_db.connect_app_database = Mock(return_value=db_conn)
-        fake_postgres_db = ModuleType("postgres_db")
+        fake_postgres_db = ModuleType("postgres.postgres_db")
         fake_postgres_db.open_pool = Mock()
         with (
             patch.dict(
                 "sys.modules",
                 {
-                    "postgres_app_db": fake_app_db,
-                    "postgres_db": fake_postgres_db,
+                    "postgres.postgres_app_db": fake_app_db,
+                    "postgres.postgres_db": fake_postgres_db,
                 },
             ),
             patch.object(updater, "DATABASE_BACKEND", "postgres"),

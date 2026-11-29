@@ -567,7 +567,7 @@ def check_login_rate_limits(username: str) -> tuple[bool, str]:
     keys = [f"ip:{client_ip()}", f"user:{login_rate_key(username)}"]
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_auth import check_login_rate_limits as pg_check
+        from postgres.postgres_auth import check_login_rate_limits as pg_check
 
         allowed = pg_check(keys, now)
         return (
@@ -594,7 +594,7 @@ def record_failed_login(username: str) -> None:
     keys = [f"ip:{client_ip()}", f"user:{login_rate_key(username)}"]
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_auth import record_failed_login as pg_record
+        from postgres.postgres_auth import record_failed_login as pg_record
 
         pg_record(
             keys,
@@ -647,7 +647,7 @@ def clear_login_failures(username: str) -> None:
     keys = [f"ip:{client_ip()}", f"user:{login_rate_key(username)}"]
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_auth import clear_login_failures as pg_clear
+        from postgres.postgres_auth import clear_login_failures as pg_clear
 
         pg_clear(keys)
         return
@@ -678,7 +678,7 @@ def _load_current_user(username: str) -> sqlite3.Row | None:
 
     try:
         if DATABASE_BACKEND == "postgres":
-            from postgres_auth import load_current_user
+            from postgres.postgres_auth import load_current_user
 
             user = load_current_user(username)
         else:
@@ -740,7 +740,7 @@ def _account_table(name: str) -> str:
 
 def _account_connection():
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
+        from postgres.postgres_app_db import connect_app_database
         return connect_app_database()
     conn = connect_inventory()
     ensure_people_and_auth(conn)
@@ -1249,6 +1249,7 @@ def security_gate():
             "api_price_by_card",
             "api_price",
             "api_price_history",
+            "analytics_history_api",
             "deck_missing_csv",
         } and request.method == "GET":
             return None
@@ -2047,8 +2048,8 @@ def inventory_summary(
     """Calculate totals using a lightweight query without materializing card metadata/aliases."""
     prices = get_tcg_prices()
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_inventory import fetch_inventory_summary_rows
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_inventory import fetch_inventory_summary_rows
 
         conn = connect_app_database()
         try:
@@ -2135,7 +2136,7 @@ def _fetch_inventory_price_trends(conn, rows) -> dict[str, list[dict[str, Any]]]
 
     ordered_ids = sorted(product_ids)
     if DATABASE_BACKEND == "postgres":
-        from postgres_price_history import fetch_latest_price_trends
+        from postgres.postgres_price_history import fetch_latest_price_trends
         return fetch_latest_price_trends(conn, ordered_ids)
 
     trends: dict[str, list[dict[str, Any]]] = {}
@@ -2215,8 +2216,8 @@ def inventory_rows(
     direction_sql = "ASC" if direction == "asc" else "DESC"
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_inventory import fetch_inventory_page_rows
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_inventory import fetch_inventory_page_rows
 
         conn = connect_app_database()
         try:
@@ -2483,8 +2484,8 @@ def _scanner_client_postgres_art_snapshot() -> tuple[Path, dict[str, Any]]:
     global _SCANNER_CLIENT_ART_SNAPSHOT_SIGNATURE
     global _SCANNER_CLIENT_ART_SNAPSHOT_PATH, _SCANNER_CLIENT_ART_SNAPSHOT_INFO
 
-    from postgres_app_db import connect_app_database
-    from postgres_catalog_export import export_mtg_legacy_art_catalog
+    from postgres.postgres_app_db import connect_app_database
+    from postgres.postgres_catalog_export import export_mtg_legacy_art_catalog
 
     with _SCANNER_CLIENT_ART_SNAPSHOT_LOCK:
         conn = connect_app_database()
@@ -2765,8 +2766,8 @@ def _scanner_client_data_manifest() -> dict[str, Any]:
 
 def insert_or_increment_scan(payload: dict[str, Any]) -> dict[str, Any]:
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_scanner import insert_or_increment_scan as save_postgres_scan
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_scanner import insert_or_increment_scan as save_postgres_scan
 
         conn = connect_app_database()
         try:
@@ -2966,7 +2967,7 @@ def login_post():
     conn = None
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_auth import get_login_user, update_last_login
+        from postgres.postgres_auth import get_login_user, update_last_login
 
         user = get_login_user(username)
     else:
@@ -3045,7 +3046,7 @@ def set_collection_visibility():
     is_public = request.form.get("is_public") == "1"
     person_id = int(user["person_id"])
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
+        from postgres.postgres_app_db import connect_app_database
 
         conn = connect_app_database()
         try:
@@ -3085,9 +3086,41 @@ def analytics_page():
         "", "", "", "date", "desc"
     )
     user = current_user()
-    person_name = str(user["person_name"] or "").strip() if user else ""
-    personal_total = owner_totals.get(person_name) if person_name else None
-    personal_counts = owner_counts.get(person_name, {"normal": 0, "foil": 0}) if person_name else None
+    personal_total = None
+    personal_counts = None
+    if user:
+        if DATABASE_BACKEND == "postgres" and user["person_id"] is not None:
+            # The normalized collection link is the ownership boundary for
+            # both current analytics and historical snapshots. Do not infer
+            # ownership from a mutable display label.
+            from postgres.postgres_app_db import connect_app_database
+            from postgres.postgres_inventory import fetch_inventory_summary_rows
+
+            person_id = int(user["person_id"])
+            personal_total = 0.0
+            personal_counts = {"normal": 0, "foil": 0}
+            personal_rows_conn = connect_app_database()
+            try:
+                personal_rows = fetch_inventory_summary_rows(
+                    personal_rows_conn, "", "", "", "date", "desc"
+                )
+            finally:
+                personal_rows_conn.close()
+
+            prices = get_tcg_prices()
+            for source in personal_rows:
+                row = dict(source)
+                if row.get("person_id") is None or int(row["person_id"]) != person_id:
+                    continue
+                finish = normalize_finish(row.get("finish"))
+                quantity = parse_qty(row.get("quantity"))
+                personal_total += card_value(row, prices)[2] * quantity
+                personal_counts[finish] += quantity
+            personal_total = round(personal_total, 2)
+        else:
+            person_name = str(user["person_name"] or "").strip()
+            personal_total = owner_totals.get(person_name) if person_name else None
+            personal_counts = owner_counts.get(person_name, {"normal": 0, "foil": 0}) if person_name else None
     return render_template(
         "analytics.html",
         grand_total=grand_total,
@@ -3096,6 +3129,50 @@ def analytics_page():
         personal_counts=personal_counts,
         postgres_mode=(DATABASE_BACKEND == "postgres"),
     )
+
+
+@app.get("/api/analytics/history")
+@login_required
+def analytics_history_api():
+    """Return aggregate history and only the signed-in account's own collection history."""
+    response_status = 200
+    if DATABASE_BACKEND != "postgres":
+        payload = {
+            "available": False,
+            "reason": "postgres_required",
+            "message": "Historical collection snapshots require PostgreSQL mode.",
+        }
+    else:
+        user = current_user()
+        username = str(user["username"] or "").strip() if user else ""
+        if not username:
+            payload = {"available": False, "reason": "account_unavailable"}
+            response_status = 503
+        else:
+            try:
+                from postgres.collection_snapshots import fetch_analytics_history
+
+                payload = fetch_analytics_history(
+                    username=username,
+                    range_key=request.args.get("range", "1y"),
+                )
+            except ValueError:
+                payload = {"available": False, "reason": "invalid_range"}
+                response_status = 400
+            except Exception:
+                app.logger.exception("Could not load collection analytics history")
+                payload = {
+                    "available": False,
+                    "reason": "history_unavailable",
+                    "message": "Collection history is temporarily unavailable.",
+                }
+                response_status = 503
+
+    response = jsonify(payload)
+    response.status_code = response_status
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Cookie"
+    return response
 
 
 @app.get("/help/search")
@@ -3112,7 +3189,7 @@ def server_info_page():
     postgres_scryfall_status = None
     if DATABASE_BACKEND == "postgres":
         try:
-            from postgres_scryfall_updater import fetch_sync_status
+            from postgres.postgres_scryfall_updater import fetch_sync_status
             postgres_scryfall_status = fetch_sync_status()
         except Exception:
             app.logger.exception("Could not load PostgreSQL Scryfall sync status")
@@ -3144,8 +3221,8 @@ def admin_page():
     postgres_mode = DATABASE_BACKEND == "postgres"
 
     if postgres_mode:
-        from postgres_app_db import connect_app_database
-        from postgres_admin import fetch_admin_page_data
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_admin import fetch_admin_page_data
 
         conn = connect_app_database()
         try:
@@ -3291,8 +3368,8 @@ def _catalog_search_results(q: str, limit: int = 12) -> list[dict[str, Any]]:
         return []
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_catalog_search import fetch_catalog_search_results
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_catalog_search import fetch_catalog_search_results
 
         try:
             conn = connect_app_database()
@@ -3387,8 +3464,8 @@ def search_suggest():
         return jsonify({"success": True, "results": []})
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_inventory_search import fetch_inventory_search_suggestions
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_inventory_search import fetch_inventory_search_suggestions
 
         conn = connect_app_database()
         try:
@@ -3465,8 +3542,8 @@ def list_aliases():
         return jsonify({"success": True, "aliases": []})
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_aliases import fetch_aliases
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_aliases import fetch_aliases
 
         conn = connect_app_database()
         try:
@@ -3503,8 +3580,8 @@ def add_alias():
         )
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_aliases import add_alias as add_postgres_alias
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_aliases import add_alias as add_postgres_alias
 
         conn = connect_app_database()
         try:
@@ -3545,8 +3622,8 @@ def add_alias():
 @admin_required
 def delete_alias(alias_id: int):
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_aliases import delete_alias as delete_postgres_alias
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_aliases import delete_alias as delete_postgres_alias
 
         conn = connect_app_database()
         try:
@@ -3608,8 +3685,8 @@ def manual_add():
     if DATABASE_BACKEND == "postgres":
         conn = None
         try:
-            from postgres_app_db import connect_app_database
-            from postgres_manual_add import add_manual_card
+            from postgres.postgres_app_db import connect_app_database
+            from postgres.postgres_manual_add import add_manual_card
 
             conn = connect_app_database()
             result = add_manual_card(
@@ -3745,8 +3822,8 @@ def add_person():
         return redirect(url_for("admin_page"))
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_people import add_person as postgres_add_person
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_people import add_person as postgres_add_person
 
         conn = connect_app_database()
         try:
@@ -3777,8 +3854,8 @@ def rename_person(person_id: int):
     name = str(request.form.get("name") or "").strip()[:100]
     if name:
         if DATABASE_BACKEND == "postgres":
-            from postgres_app_db import connect_app_database
-            from postgres_people import rename_person as postgres_rename_person
+            from postgres.postgres_app_db import connect_app_database
+            from postgres.postgres_people import rename_person as postgres_rename_person
 
             conn = connect_app_database()
             try:
@@ -3817,8 +3894,8 @@ def toggle_person(person_id: int):
     if not _can_manage_person_name(_person_name_by_id(person_id)):
         return redirect(url_for("admin_page", message="You can only change collections you manage."))
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_people import toggle_person as postgres_toggle_person
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_people import toggle_person as postgres_toggle_person
 
         conn = connect_app_database()
         try:
@@ -3886,8 +3963,8 @@ def delete_person(person_id: int):
     if DATABASE_BACKEND == "postgres":
         conn = None
         try:
-            from postgres_app_db import connect_app_database
-            from postgres_people import delete_person as postgres_delete_person
+            from postgres.postgres_app_db import connect_app_database
+            from postgres.postgres_people import delete_person as postgres_delete_person
 
             conn = connect_app_database()
             result = postgres_delete_person(conn, person_id, transfer_to)
@@ -4073,7 +4150,7 @@ def delete_person(person_id: int):
 @admin_required
 def add_user():
     if DATABASE_BACKEND == "postgres":
-        from postgres_user_admin import handle_add_user
+        from postgres.postgres_user_admin import handle_add_user
         return handle_add_user()
 
     username = " ".join(str(request.form.get("username") or "").strip().split())[:150]
@@ -4148,7 +4225,7 @@ def assign_user_person(username: str):
     if not _can_manage_user_account(username):
         return redirect(url_for("admin_page", message="You can only manage accounts assigned to you."))
     if DATABASE_BACKEND == "postgres":
-        from postgres_user_admin import handle_assign_user_person
+        from postgres.postgres_user_admin import handle_assign_user_person
         return handle_assign_user_person(username)
 
     username = str(username)[:150]
@@ -4206,7 +4283,7 @@ def toggle_user(username):
     if not _can_manage_user_account(username):
         return redirect(url_for("admin_page", message="You can only manage accounts assigned to you."))
     if DATABASE_BACKEND == "postgres":
-        from postgres_user_admin import handle_toggle_user
+        from postgres.postgres_user_admin import handle_toggle_user
         return handle_toggle_user(username)
 
     username = str(username)[:150]
@@ -4232,7 +4309,7 @@ def admin_reset_user_password(username):
     if not _can_manage_user_account(username):
         return redirect(url_for("admin_page", message="You can only manage accounts assigned to you."))
     if DATABASE_BACKEND == "postgres":
-        from postgres_user_admin import handle_admin_reset_user_password
+        from postgres.postgres_user_admin import handle_admin_reset_user_password
         return handle_admin_reset_user_password(username)
 
     password=str(request.form.get("password") or "")
@@ -4248,7 +4325,7 @@ def rename_user(username):
     if not _can_manage_user_account(username):
         return redirect(url_for("admin_page", message="You can only manage accounts assigned to you."))
     if DATABASE_BACKEND == "postgres":
-        from postgres_user_admin import handle_rename_user
+        from postgres.postgres_user_admin import handle_rename_user
         return handle_rename_user(username)
 
     old_username = str(username)[:150]
@@ -4282,7 +4359,7 @@ def rename_user(username):
 def change_user_manager(username):
     """Assign or change an existing account's manager (Superadmin only)."""
     if DATABASE_BACKEND == "postgres":
-        from postgres_user_admin import handle_change_user_manager
+        from postgres.postgres_user_admin import handle_change_user_manager
         return handle_change_user_manager(username)
 
     target_username = str(username)[:150]
@@ -4347,7 +4424,7 @@ def change_user_manager(username):
 @superadmin_required
 def change_user_role(username):
     if DATABASE_BACKEND == "postgres":
-        from postgres_user_admin import handle_change_user_role
+        from postgres.postgres_user_admin import handle_change_user_role
         return handle_change_user_role(username)
 
     username = str(username)[:150]
@@ -4379,7 +4456,7 @@ def delete_user(username):
     if not _can_manage_user_account(username):
         return redirect(url_for("admin_page", message="You can only manage accounts assigned to you."))
     if DATABASE_BACKEND == "postgres":
-        from postgres_user_admin import handle_delete_user
+        from postgres.postgres_user_admin import handle_delete_user
         return handle_delete_user(username)
 
     username = str(username)[:150]
@@ -4417,7 +4494,7 @@ def admin_change_password_legacy():
 @login_required
 def change_password():
     if DATABASE_BACKEND == "postgres":
-        from postgres_user_admin import handle_change_password
+        from postgres.postgres_user_admin import handle_change_password
         return handle_change_password()
 
     password = str(request.form.get("password") or "")
@@ -4453,7 +4530,7 @@ def set_counts():
         return jsonify({"success": False, "error": "You can only edit a collection you manage."}), 403
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_inventory_counts import set_inventory_finish_counts
+        from postgres.postgres_inventory_counts import set_inventory_finish_counts
 
         updated = set_inventory_finish_counts(
             scryfall_id=scryfall_id,
@@ -4606,8 +4683,8 @@ def index():
     )
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_inventory import fetch_inventory_page_options
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_inventory import fetch_inventory_page_options
 
         conn = connect_app_database()
         try:
@@ -4781,7 +4858,7 @@ def update_inventory():
                 return jsonify({"success": False, "error": "Invalid deck."}), 400
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_inventory_update import update_inventory_field
+        from postgres.postgres_inventory_update import update_inventory_field
 
         result = update_inventory_field(
             item_id=item_id,
@@ -4893,7 +4970,7 @@ def bulk_update_inventory():
             if not _can_manage_deck(requested_deck_id):
                 return jsonify({"success": False, "error": "You cannot assign cards to a deck you do not manage."}), 403
 
-        from postgres_inventory_bulk import apply_bulk_inventory_update
+        from postgres.postgres_inventory_bulk import apply_bulk_inventory_update
 
         result = apply_bulk_inventory_update(data)
         if result["status"] == "error":
@@ -5038,7 +5115,7 @@ def move_quantity():
         return jsonify({"success": False, "error": "Quantity must be at least 1."}), 400
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_inventory_move import move_inventory_quantity
+        from postgres.postgres_inventory_move import move_inventory_quantity
 
         try:
             result, details = move_inventory_quantity(
@@ -5144,7 +5221,7 @@ def delete_item(item_id: int):
     if not _can_manage_inventory_row(item_id):
         return jsonify({"success": False, "error": "You can only delete cards in collections you manage."}), 403
     if DATABASE_BACKEND == "postgres":
-        from postgres_inventory_delete import delete_inventory_item
+        from postgres.postgres_inventory_delete import delete_inventory_item
 
         deleted = delete_inventory_item(item_id=item_id)
         return jsonify({"success": deleted})
@@ -5214,8 +5291,8 @@ def import_csv():
         return normalize_finish(finish_value)
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_inventory_import import import_inventory_csv
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_inventory_import import import_inventory_csv
 
         conn = None
         try:
@@ -5384,8 +5461,8 @@ def api_people():
     if not SCANNER_API_KEY or not check_api_key():
         return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_scanner import fetch_active_people
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_scanner import fetch_active_people
 
         conn = connect_app_database()
         try:
@@ -5434,7 +5511,7 @@ def _scanner_person_options(conn: sqlite3.Connection, people_rows=None) -> list[
 
 def _scanner_location_options(conn: sqlite3.Connection, owner: str | None = None) -> list[dict[str, str]]:
     if DATABASE_BACKEND == "postgres":
-        from postgres_scanner import fetch_location_options
+        from postgres.postgres_scanner import fetch_location_options
 
         return fetch_location_options(conn, owner)
 
@@ -5462,8 +5539,8 @@ def api_scanner_options():
     if not SCANNER_API_KEY or not check_api_key():
         return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_scanner import fetch_scanner_options
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_scanner import fetch_scanner_options
 
         conn = connect_app_database()
         try:
@@ -5498,7 +5575,7 @@ def _scanner_user_is_admin(user) -> bool:
 
 def _scanner_mobile_authorized_people(conn: sqlite3.Connection, user) -> list[dict[str, Any]]:
     if DATABASE_BACKEND == "postgres":
-        from postgres_scanner import fetch_mobile_authorized_people
+        from postgres.postgres_scanner import fetch_mobile_authorized_people
 
         return fetch_mobile_authorized_people(
             conn, user, is_superadmin=is_superadmin_user(user)
@@ -5670,7 +5747,7 @@ def api_scanner_mobile_options():
     if str(user["role"] or "").lower() == "vendor" and not _scanner_user_is_admin(user):
         return jsonify({"success": False, "error": "Vendor accounts cannot scan cards."}), 403
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
+        from postgres.postgres_app_db import connect_app_database
 
         conn = connect_app_database()
     else:
@@ -5722,8 +5799,8 @@ def _scanner_mobile_parse_footer_metadata(metadata_text: str) -> dict[str, str |
 
     global _SCANNER_MOBILE_SET_CODES_CACHE_KEY, _SCANNER_MOBILE_SET_CODES_CACHE
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_scanner import fetch_catalog_set_codes
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_scanner import fetch_catalog_set_codes
 
         conn = connect_app_database()
         try:
@@ -5885,8 +5962,8 @@ def _scanner_mobile_cached_card_names() -> list[str]:
     """Distinct local card names for fuzzy OCR correction, cached until DB changes."""
     global _SCANNER_MOBILE_NAMES_CACHE_KEY, _SCANNER_MOBILE_NAMES_CACHE
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_scanner import fetch_catalog_card_names
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_scanner import fetch_catalog_card_names
 
         conn = connect_app_database()
         try:
@@ -6098,8 +6175,8 @@ def _scanner_mobile_catalog_search(name: str, set_code: str = "", collector_numb
     enabling the footer OCR to recover a printing even when title OCR is poor.
     """
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_scanner import fetch_mobile_catalog_search_results
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_scanner import fetch_mobile_catalog_search_results
 
         conn = connect_app_database()
         try:
@@ -6452,8 +6529,8 @@ def api_scanner_mobile_price(scryfall_id: str):
     # when a mapping is missing, which would create network traffic while scanning.
     sid = str(scryfall_id or "").strip()
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_scanner import resolve_printing_price_mapping
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_scanner import resolve_printing_price_mapping
 
         conn = connect_app_database()
         try:
@@ -6498,7 +6575,7 @@ def api_scanner_mobile_scan():
         return jsonify({"success": False, "error": "Select a person/collection before saving."}), 400
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
+        from postgres.postgres_app_db import connect_app_database
 
         conn = connect_app_database()
     else:
@@ -6559,8 +6636,8 @@ def api_price_by_card(scryfall_id: str):
     if not check_api_key():
         return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_scanner import resolve_printing_price_mapping
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_scanner import resolve_printing_price_mapping
 
         conn = connect_app_database()
         try:
@@ -6612,7 +6689,7 @@ def api_price(tcg_id: str):
     if normal is None and foil is None:
         try:
             if DATABASE_BACKEND == "postgres":
-                from postgres_app_db import connect_app_database
+                from postgres.postgres_app_db import connect_app_database
 
                 conn = connect_app_database()
                 try:
@@ -6713,8 +6790,8 @@ def api_price_history(tcg_id: str):
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_price_history import fetch_price_history, has_owned_product
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_price_history import fetch_price_history, has_owned_product
 
         conn = connect_app_database()
         try:
@@ -7352,8 +7429,8 @@ def save_deck(
 def deck_comparison(deck_id: int, owner: str, fuzzy: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Compare deck requirements against every owner's inventory, ordered by allocation priority."""
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_decks import fetch_deck_comparison_data
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_decks import fetch_deck_comparison_data
 
         conn = connect_app_database()
         try:
@@ -7539,8 +7616,8 @@ def decks_page():
     user = current_user()
     editable_owners = _accessible_person_names(user)
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_decks import fetch_deck_list_data
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_decks import fetch_deck_list_data
 
         conn = connect_app_database()
         try:
@@ -7734,9 +7811,9 @@ def decks_import():
             owner = deck_person
 
         if DATABASE_BACKEND == "postgres":
-            from postgres_app_db import connect_app_database
-            from postgres_decks import fetch_active_people
-            from postgres_deck_import import import_deck
+            from postgres.postgres_app_db import connect_app_database
+            from postgres.postgres_decks import fetch_active_people
+            from postgres.postgres_deck_import import import_deck
 
             conn = connect_app_database()
             try:
@@ -7868,8 +7945,8 @@ def update_deck_settings(deck_id: int):
     if not _can_manage_person_name(person_name):
         return redirect(url_for("deck_view", deck_id=deck_id, message="You cannot move this deck to a collection you do not manage."))
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_deck_lifecycle import update_deck_settings as pg_update_deck_settings
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_deck_lifecycle import update_deck_settings as pg_update_deck_settings
 
         conn = connect_app_database()
         status = "error"
@@ -7949,7 +8026,7 @@ def update_deck_cover(deck_id: int):
         return redirect(url_for("decks_page", message="You can only change decks assigned to collections you manage."))
     mode = str(request.form.get("cover_mode") or "none").strip().lower()
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
+        from postgres.postgres_app_db import connect_app_database
 
         conn = connect_app_database()
         new_filename = None
@@ -8089,8 +8166,8 @@ def deck_view(deck_id:int):
     mapped_person = str(user["person_name"] or "").strip() if user else ""
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_decks import fetch_deck_detail_data
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_decks import fetch_deck_detail_data
 
         conn = connect_app_database()
         try:
@@ -8200,8 +8277,8 @@ def edit_deck_card(deck_id:int, card_id:int):
         scryfall_id = str(request.form.get("scryfall_id") or "").strip() or None
         tcgplayer_id = _normalize_tcgplayer_id(request.form.get("tcgplayer_id"))
 
-        from postgres_app_db import connect_app_database
-        from postgres_deck_cards import edit_deck_card as edit_postgres_deck_card
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_deck_cards import edit_deck_card as edit_postgres_deck_card
 
         conn = connect_app_database()
         try:
@@ -8304,8 +8381,8 @@ def add_deck_card(deck_id:int):
         tcgplayer_id = _normalize_tcgplayer_id(request.form.get("tcgplayer_id"))
         scryfall_id = str(request.form.get("scryfall_id") or "").strip() or None
 
-        from postgres_app_db import connect_app_database
-        from postgres_deck_cards import add_deck_card as add_postgres_deck_card
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_deck_cards import add_deck_card as add_postgres_deck_card
 
         conn = connect_app_database()
         try:
@@ -8368,8 +8445,8 @@ def delete_deck_card(deck_id:int, card_id:int):
     if not _can_manage_deck(deck_id):
         return redirect(url_for("decks_page", message="You can only change decks assigned to collections you manage."))
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_deck_cards import delete_deck_card as delete_postgres_deck_card
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_deck_cards import delete_deck_card as delete_postgres_deck_card
 
         conn = connect_app_database()
         try:
@@ -8419,8 +8496,8 @@ def assign_free_to_deck(deck_id:int):
         return redirect(url_for("decks_page", message="You can only change decks assigned to collections you manage."))
     fuzzy=str(request.form.get("fuzzy") or "0").strip().lower() in {"1","true","yes","on"}
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_deck_lifecycle import assign_free_to_deck as pg_assign_free_to_deck
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_deck_lifecycle import assign_free_to_deck as pg_assign_free_to_deck
 
         conn = connect_app_database()
         owner = ""
@@ -8547,8 +8624,8 @@ def move_inventory_to_deck(deck_id: int):
         return redirect(url_for("deck_view", deck_id=deck_id, message="You can only move cards in collections you manage."))
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_deck_lifecycle import move_inventory_to_deck as pg_move_inventory_to_deck
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_deck_lifecycle import move_inventory_to_deck as pg_move_inventory_to_deck
 
         conn = connect_app_database()
         try:
@@ -8681,7 +8758,7 @@ def move_inventory_to_deck(deck_id: int):
 @app.get("/decks/<int:deck_id>/missing.csv")
 def deck_missing_csv(deck_id:int):
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
+        from postgres.postgres_app_db import connect_app_database
 
         conn = connect_app_database()
         try:
@@ -8727,8 +8804,8 @@ def refresh_scryfall_metadata(
             return False
 
         if DATABASE_BACKEND == "postgres":
-            from postgres_app_db import connect_app_database
-            from postgres_scryfall_metadata import save_provider_printing_metadata
+            from postgres.postgres_app_db import connect_app_database
+            from postgres.postgres_scryfall_metadata import save_provider_printing_metadata
 
             own_conn = conn is None
             pg_conn = connect_app_database() if own_conn else conn
@@ -8795,8 +8872,8 @@ def refresh_scryfall_bulk_metadata(force: bool = False) -> dict[str, Any]:
 
     postgres_mode = DATABASE_BACKEND == "postgres"
     if postgres_mode:
-        from postgres_app_db import connect_app_database
-        from postgres_scryfall_metadata import fetch_owned_scryfall_ids
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_scryfall_metadata import fetch_owned_scryfall_ids
 
         conn = connect_app_database()
         try:
@@ -8860,8 +8937,8 @@ def refresh_scryfall_bulk_metadata(force: bool = False) -> dict[str, Any]:
             raise RuntimeError("Scryfall Default Cards bulk download was empty.")
 
         if postgres_mode:
-            from postgres_app_db import connect_app_database
-            from postgres_scryfall_metadata import save_provider_printing_metadata
+            from postgres.postgres_app_db import connect_app_database
+            from postgres.postgres_scryfall_metadata import save_provider_printing_metadata
 
             pg_conn = connect_app_database()
         else:
@@ -8948,8 +9025,8 @@ def api_card_rulings(scryfall_id: str):
 
     postgres_mode = DATABASE_BACKEND == "postgres"
     if postgres_mode:
-        from postgres_app_db import connect_app_database
-        from postgres_card_rulings import fetch_cached_rulings, save_cached_rulings
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_card_rulings import fetch_cached_rulings, save_cached_rulings
 
         conn = connect_app_database()
     else:
@@ -9063,8 +9140,8 @@ def api_card_info(scryfall_id: str):
     sid = scryfall_id.strip()
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_card_info import fetch_card_info
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_card_info import fetch_card_info
 
         conn = connect_app_database()
         try:
@@ -9163,8 +9240,8 @@ def enrich_metadata():
         limit = 500
 
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_scryfall_metadata import fetch_missing_scryfall_ids
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_scryfall_metadata import fetch_missing_scryfall_ids
 
         allowed_owners = (
             None if is_superadmin_user(current_user())
@@ -9230,8 +9307,8 @@ def delete_deck(deck_id: int):
     if not _can_manage_deck(deck_id):
         return redirect(url_for("decks_page", message="You can only change decks assigned to collections you manage."))
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_deck_lifecycle import delete_deck as pg_delete_deck
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_deck_lifecycle import delete_deck as pg_delete_deck
 
         conn = connect_app_database()
         try:
@@ -9316,8 +9393,8 @@ def vending_view():
     inventory,*_=inventory_rows(q,owner,"","price","desc","","","","yes")
     inventory=[i for i in inventory if i["calculated_total_value"]>=min_value] if min_value else inventory
     if DATABASE_BACKEND == "postgres":
-        from postgres_app_db import connect_app_database
-        from postgres_inventory import fetch_inventory_page_options
+        from postgres.postgres_app_db import connect_app_database
+        from postgres.postgres_inventory import fetch_inventory_page_options
 
         conn = connect_app_database()
         try:

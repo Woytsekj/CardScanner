@@ -113,7 +113,7 @@ class Issue28UIFoundationTests(unittest.TestCase):
 
     def test_card_details_support_face_switching_rotation_and_zoom(self):
         source = self.read("templates/index.html")
-        card_info = self.read("postgres_card_info.py")
+        card_info = self.read("postgres/postgres_card_info.py")
         self.assertIn('id="oracleFaceControls"', source)
         self.assertIn("setOracleFace(index)", source)
         self.assertIn("oracleRotateRight", source)
@@ -123,7 +123,7 @@ class Issue28UIFoundationTests(unittest.TestCase):
 
     def test_inventory_price_trends_use_last_two_saved_prices(self):
         app = self.read("app.py")
-        pg_history = self.read("postgres_price_history.py")
+        pg_history = self.read("postgres/postgres_price_history.py")
         inventory = self.read("templates/index.html")
         self.assertIn("def _calculate_price_trend", app)
         self.assertIn("ROW_NUMBER()", app)
@@ -196,12 +196,38 @@ class Issue28UIFoundationTests(unittest.TestCase):
         self.assertIn("Sample Collector", guide)
         self.assertIn("Sample Deck", guide)
 
-    def test_analytics_only_renders_the_signed_in_users_personal_total(self):
+    def test_analytics_uses_owner_scoped_history_api_and_daily_snapshot_charts(self):
         route = self.read("app.py")
         template = self.read("templates/analytics.html")
+        snapshot_backend = self.read("postgres/collection_snapshots.py")
+        inventory = self.read("postgres/postgres_inventory.py")
+        script = self.read("static/analytics.js")
         self.assertIn("owner_totals.get(person_name)", route)
+        self.assertIn("row[\"person_id\"]", route)
+        self.assertIn("int(row[\"person_id\"]) != person_id", route)
+        self.assertIn('@app.get("/api/analytics/history")', route)
+        self.assertIn('username=username', route)
+        self.assertIn('range_key=request.args.get("range", "1y")', route)
+        self.assertIn('Cache-Control', route)
+        self.assertIn("person_id = int(account", snapshot_backend)
+        self.assertIn("WHERE scope = 'collection' AND person_id = ?", snapshot_backend)
+        self.assertIn("i.person_id AS person_id", inventory)
+        self.assertIn("GROUP BY", inventory)
+        self.assertIn('data-analytics-range="1y"', template)
+        self.assertIn('id="analyticsCombinedChart"', template)
+        self.assertIn('id="analyticsPersonalChart"', template)
+        self.assertIn("renderChart", script)
+        self.assertIn("payload.stale", script)
+        self.assertIn("payload.combined_complete", script)
+        self.assertIn("missing days are not estimated", script)
         self.assertNotIn("owner_totals.items()", template)
-        self.assertIn("Historical snapshots are not available yet", template)
+
+    def test_analytics_historical_values_are_not_reconstructed_from_price_history(self):
+        template = self.read("templates/analytics.html")
+        backend = self.read("postgres/collection_snapshots.py")
+        self.assertIn("Daily PostgreSQL collection valuation snapshots", backend)
+        self.assertIn("not a reconstruction from individual card price history", template)
+        self.assertIn("Earlier values are not backfilled", template)
 
 
     def test_card_detail_price_history_is_full_width_resizable_and_expandable(self):

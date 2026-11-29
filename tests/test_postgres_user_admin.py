@@ -9,8 +9,8 @@ from uuid import uuid4
 
 from werkzeug.security import check_password_hash
 
-from postgres_app_db import connect_app_database
-from postgres_db import close_pool, open_pool, run_migrations
+from postgres.postgres_app_db import connect_app_database
+from postgres.postgres_db import close_pool, open_pool, run_migrations
 
 
 @unittest.skipUnless(
@@ -846,7 +846,7 @@ class PostgreSQLUserAdminTests(unittest.TestCase):
         self.assertNotIn(unrelated_name, all_owners)
 
         # PostgreSQL must build an IN filter for the complete scoped owner list.
-        from postgres_inventory import _inventory_filters
+        from postgres.postgres_inventory import _inventory_filters
 
         where, args, _, _ = _inventory_filters("", all_owners, "")
         owner_clause = next(clause for clause in where if "i.owner" in clause)

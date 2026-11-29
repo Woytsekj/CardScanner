@@ -6,9 +6,9 @@ import os
 import unittest
 from uuid import uuid4
 
-from postgres_app_db import connect_app_database
-from postgres_card_info import fetch_card_info
-from postgres_db import close_pool, open_pool, run_migrations
+from postgres.postgres_app_db import connect_app_database
+from postgres.postgres_card_info import fetch_card_info
+from postgres.postgres_db import close_pool, open_pool, run_migrations
 
 
 @unittest.skipUnless(

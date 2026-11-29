@@ -11,10 +11,10 @@ from pathlib import Path
 from uuid import uuid4
 from unittest import mock
 
-from postgres_db import close_pool, connection, open_pool, run_migrations
+from postgres.postgres_db import close_pool, connection, open_pool, run_migrations
 
 try:
-    import scryfall_postgres as importer
+    from postgres import scryfall_postgres as importer
 except ModuleNotFoundError:
     importer = None
 
