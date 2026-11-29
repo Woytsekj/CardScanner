@@ -13,6 +13,7 @@ import resource
 import time
 from pathlib import Path
 
+from postgres_db import close_pool, open_pool
 from postgres_app_db import connect_app_database
 from postgres_catalog_export import export_mtg_legacy_art_catalog
 
@@ -28,13 +29,17 @@ def main(argv: list[str] | None = None) -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
 
     started = time.perf_counter()
-    conn = connect_app_database()
+    open_pool()
     try:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        result = export_mtg_legacy_art_catalog(conn, output)
-        conn.commit()
+        conn = connect_app_database()
+        try:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            result = export_mtg_legacy_art_catalog(conn, output)
+            conn.commit()
+        finally:
+            conn.close()
     finally:
-        conn.close()
+        close_pool()
 
     elapsed = time.perf_counter() - started
     # Linux reports ru_maxrss in KiB. This is the benchmark process's peak RSS,

@@ -66,7 +66,7 @@ class PostgreSQLScryfallWorkerTests(unittest.TestCase):
             "art_tags": {"updated_at": "2026-11-22T00:00:01Z"},
             "oracle_tags": {"updated_at": "2026-11-22T00:00:02Z"},
         }
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             with conn:
                 updater._write_status(

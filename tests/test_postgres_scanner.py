@@ -53,7 +53,7 @@ class PostgreSQLScannerPersistenceTests(unittest.TestCase):
         self.set_code = f"p{self.token[:7]}".lower()
         self.scryfall_id = str(uuid4())
 
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             person = conn.execute(
                 """
@@ -138,7 +138,7 @@ class PostgreSQLScannerPersistenceTests(unittest.TestCase):
         )
 
     def tearDown(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             conn.execute(
                 "DELETE FROM app.inventory WHERE name LIKE ?",
@@ -197,7 +197,7 @@ class PostgreSQLScannerPersistenceTests(unittest.TestCase):
 
     def test_scanner_options_include_active_people_accounts_and_locations(self):
         card_name = f"{self.prefix} Location Card"
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             conn.execute(
                 """
@@ -240,7 +240,7 @@ class PostgreSQLScannerPersistenceTests(unittest.TestCase):
             conn.close()
 
     def test_mobile_person_options_are_scoped_to_linked_account(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             user = {
                 "username": self.username,
@@ -265,7 +265,7 @@ class PostgreSQLScannerPersistenceTests(unittest.TestCase):
             conn.close()
 
     def test_unknown_printing_mapping_returns_empty_without_network_lookup(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             result = resolve_printing_price_mapping(
                 conn, f"missing-scryfall-{self.token}"
@@ -277,7 +277,7 @@ class PostgreSQLScannerPersistenceTests(unittest.TestCase):
             conn.close()
 
     def test_mobile_catalog_search_and_footer_use_postgres_catalog(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             self._add_catalog_printing(conn)
             # The mobile cache helper opens its own connection, so fixture data
@@ -328,7 +328,7 @@ class PostgreSQLScannerPersistenceTests(unittest.TestCase):
             conn.close()
 
     def test_scan_increments_matching_row_and_duplicate_retry_is_idempotent(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             first = insert_or_increment_scan(
                 conn,
@@ -414,7 +414,7 @@ class PostgreSQLScannerPersistenceTests(unittest.TestCase):
             conn.close()
 
     def test_scan_rejects_unknown_owner(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             with self.assertRaisesRegex(ValueError, "not an active person"):
                 insert_or_increment_scan(

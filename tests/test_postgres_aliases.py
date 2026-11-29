@@ -51,7 +51,7 @@ class PostgreSQLAliasHTTPTests(unittest.TestCase):
         self.alias_one = f"Alias fixture one {token}"
         self.alias_two = f"Alias fixture two {token}"
 
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             conn.execute(
                 """
@@ -106,7 +106,7 @@ class PostgreSQLAliasHTTPTests(unittest.TestCase):
             session["csrf_token"] = "csrf-user-test-token"
 
     def tearDown(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             # Delete only aliases inserted by this test. The resolved
             # Scryfall printing is part of the imported catalog and may have
@@ -142,7 +142,7 @@ class PostgreSQLAliasHTTPTests(unittest.TestCase):
         )
 
         if response.status_code == 302 and csrf is not None:
-            conn = connect_app_database(expected_database="cardscanner_dev")
+            conn = connect_app_database()
             try:
                 row = conn.execute(
                     """
@@ -163,7 +163,7 @@ class PostgreSQLAliasHTTPTests(unittest.TestCase):
         return response
 
     def insert_alias_directly(self, sid, alias):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             row = conn.execute(
                 """
@@ -183,7 +183,7 @@ class PostgreSQLAliasHTTPTests(unittest.TestCase):
             conn.close()
 
     def fetch_alias_rows(self, sid):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             return conn.execute(
                 """

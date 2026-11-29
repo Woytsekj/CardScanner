@@ -20,4 +20,39 @@ The JSON report records elapsed export time, generated artifact size, printing/t
 
 The exporter uses named PostgreSQL server-side cursors and fetches bounded 2,000-row batches, so large query results are not buffered in full by the application cursor. The temporary SQLite file and final cached revision still require disk space, and the first export after a catalog update can be I/O intensive. Cache files live under `DATA_DIR/.scanner-client-data`; the server retains the newest two revision artifacts and prunes older revisions after a new snapshot is published.
 
-**Not yet verified in this change:** a production-sized rehearsal database and its resource limits were not available in the repository workflow. Run the command above before treating the scale-validation requirement as complete.
+### Completed rehearsal (2026-11-28)
+
+A production-sized rehearsal export was run against the isolated
+`cardscanner_pr55_dev` database. The rehearsal database measured 1,625 MB;
+the production `cardscanner` database measured 1,504 MB, making the rehearsal
+about 8% larger by database size. The benchmark output was written to the
+same NFS export/storage class used by production. Both production and
+rehearsal web containers had no explicit Docker CPU or memory limits.
+
+| Measurement | Result |
+| --- | ---: |
+| Export duration | 78.792 seconds |
+| SQLite artifact size | 300,613,632 bytes (about 286.7 MiB) |
+| Benchmark process peak RSS | 53,540 KiB (about 52.3 MiB) |
+| Sampled cgroup memory peak | 346,419,200 bytes (about 330.4 MiB) |
+| Highest sampled CPU utilization | 99.47% (approximately one logical CPU) |
+| CPU throttling recorded | None (`nr_throttled` remained 0 in samples) |
+| Container OOM termination | No |
+
+The export at catalog revision 101 contained 120,607 `card_art` rows,
+125,784 `card_art_faces` rows, 120,064 pHashes, 16,491 tags, 515,627
+art-tag assignments, 241,549 Oracle-tag assignments, 2,304 aliases, and
+46,386 tag-closure rows. The generated SQLite file passed
+`PRAGMA integrity_check` and its table counts matched the benchmark report.
+The temporary artifact was removed after validation.
+
+Docker reported zero block I/O and the container's `io.stat` exposed no
+I/O counters during this run. Because the artifact was written over NFS,
+these counters did not provide a reliable NFS throughput measurement; the
+78.792-second wall time includes the export and NFS write. Available NFS
+space remained approximately 1.3 TB before and after the run.
+
+This rehearsal validates export behavior and resource use for a catalog
+with a database footprint close to production. It does not measure
+concurrent-user load, provide an NFS throughput figure, or guarantee
+performance for larger future catalogs.

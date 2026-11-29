@@ -58,7 +58,15 @@ def _json_text(value: Any) -> str:
 def _rows(conn, query: str, params: tuple[Any, ...] = ()):
     """Stream rows from a psycopg or PostgresAppConnection cursor."""
     stream = getattr(conn, "stream", None)
-    cursor = stream(query, params) if callable(stream) else conn.execute(query, params)
+    if callable(stream):
+        cursor = stream(query, params)
+    else:
+        cursor = conn.cursor(name=f"cardscanner_catalog_export_{uuid4().hex}")
+        try:
+            cursor.execute(query, params)
+        except Exception:
+            cursor.close()
+            raise
     try:
         while True:
             batch = cursor.fetchmany(BATCH_SIZE)

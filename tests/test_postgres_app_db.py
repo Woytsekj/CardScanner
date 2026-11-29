@@ -117,7 +117,7 @@ class PostgreSQLApplicationConnectionTests(unittest.TestCase):
         close_pool()
 
     def test_development_connection_search_path_rows_and_placeholders(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             row = conn.execute("""
                 SELECT current_database() AS database,
@@ -126,8 +126,11 @@ class PostgreSQLApplicationConnectionTests(unittest.TestCase):
                        to_regclass('catalog.printings') IS NOT NULL AS printings_visible
             """).fetchone()
 
-            self.assertEqual(row["database"], "cardscanner_dev")
-            self.assertEqual(row[0], "cardscanner_dev")
+            expected_database = os.environ.get(
+                "CARD_SCANNER_POSTGRES_EXPECTED_DATABASE", "cardscanner_dev"
+            ).strip()
+            self.assertEqual(row["database"], expected_database)
+            self.assertEqual(row[0], expected_database)
             self.assertEqual(row["schema"], "app")
             self.assertTrue(row["inventory_visible"])
             self.assertTrue(row["printings_visible"])
@@ -143,7 +146,7 @@ class PostgreSQLApplicationConnectionTests(unittest.TestCase):
             conn.close()
 
     def test_named_server_cursor_streams_result_rows(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             cursor = conn.stream(
                 "SELECT value FROM generate_series(1, 5) AS value",
@@ -174,9 +177,7 @@ class PostgreSQLApplicationConnectionTests(unittest.TestCase):
             baseline_schema = baseline["schema"]
             self.assertIs(type(baseline), dict)
 
-        app_conn = connect_app_database(
-            expected_database="cardscanner_dev"
-        )
+        app_conn = connect_app_database()
         try:
             row = app_conn.execute(
                 "SELECT current_schema() AS schema"
