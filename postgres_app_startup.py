@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from postgres_db import close_pool, connection, open_pool, run_migrations
+from postgres.postgres_db import close_pool, connection, open_pool, run_migrations
 
 
 def expected_database_name() -> str:

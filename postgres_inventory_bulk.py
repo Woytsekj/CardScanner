@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from postgres_app_db import connect_app_database
+from postgres.postgres_app_db import connect_app_database
 
 
 def _error(message: str, http_status: int = 400) -> dict:

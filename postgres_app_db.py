@@ -12,7 +12,7 @@ from typing import Any
 
 from psycopg.pq import TransactionStatus
 
-from postgres_db import get_pool
+from postgres.postgres_db import get_pool
 
 
 class HybridRow(dict):

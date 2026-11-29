@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from postgres_app_db import connect_app_database
+from postgres.postgres_app_db import connect_app_database
 
 
 def load_current_user(username: str):

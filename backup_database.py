@@ -103,7 +103,7 @@ def _create_sqlite_backup() -> Path | None:
 def create_backup() -> Path | None:
     """Create a backup using the configured authoritative database backend."""
     if DATABASE_BACKEND == "postgres":
-        from postgres_backup import create_backup as create_postgres_backup
+        from postgres.postgres_backup import create_backup as create_postgres_backup
 
         return create_postgres_backup(
             backup_dir=BACKUP_DIR,

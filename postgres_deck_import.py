@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from psycopg.types.json import Jsonb
 
-from postgres_deck_cards import _is_basic_land_name, _resolve_card_fields
+from postgres.postgres_deck_cards import _is_basic_land_name, _resolve_card_fields
 
 
 def _tcgplayer_id(value) -> str | None:
