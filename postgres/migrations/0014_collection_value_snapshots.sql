@@ -35,4 +35,7 @@ CREATE INDEX collection_value_snapshots_person_history_idx
     WHERE scope = 'collection';
 
 COMMENT ON TABLE app.collection_value_snapshots IS
-    'Daily aggregate collection valuations. Collection rows are readable only by the account that owns the referenced person_id; combined rows contain only the existing all-collections total.';
+    'Daily aggregate collection valuations. Application history reads must scope collection rows to the authenticated account person_id; combined rows contain only the all-collections total.';
+
+COMMENT ON COLUMN app.collection_value_snapshots.person_id IS
+    'Collection owner key. Application history queries must match this to the signed-in account person_id.';
