@@ -26,7 +26,7 @@ class PostgreSQLCatalogSearchTests(unittest.TestCase):
         close_pool()
 
     def search(self, query, limit=12):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             return fetch_catalog_search_results(conn, query, limit=limit)
         finally:
@@ -121,7 +121,7 @@ class PostgreSQLCatalogSearchHTTPTests(unittest.TestCase):
         self.admin_username = f"pg-catalog-admin-{token}"
         self.user_username = f"pg-catalog-user-{token}"
 
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             conn.execute(
                 """
@@ -156,7 +156,7 @@ class PostgreSQLCatalogSearchHTTPTests(unittest.TestCase):
             session["username"] = self.user_username
 
     def tearDown(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             conn.execute(
                 "DELETE FROM app.users WHERE username IN (?, ?)",

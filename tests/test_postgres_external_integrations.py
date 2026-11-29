@@ -52,7 +52,7 @@ class PostgreSQLExternalIntegrationRouteTests(unittest.TestCase):
         self.prices_path.write_bytes(self.price_payload)
         self._create_art_catalog()
 
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             conn.execute(
                 """
@@ -153,7 +153,7 @@ class PostgreSQLExternalIntegrationRouteTests(unittest.TestCase):
             patcher.stop()
         self._reset_art_snapshot_cache()
 
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             conn.execute(
                 "DELETE FROM app.users WHERE username = ?",

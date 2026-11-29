@@ -77,7 +77,7 @@ class PostgreSQLScryfallMetadataTests(unittest.TestCase):
         self.data_dir = Path(self.temp.name)
         self.bulk_meta_path = self.data_dir / "scryfall_bulk_sync.json"
 
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             owner = conn.execute(
                 "INSERT INTO app.people (name, active) VALUES (?, TRUE) RETURNING id",
@@ -132,7 +132,7 @@ class PostgreSQLScryfallMetadataTests(unittest.TestCase):
         for patcher in reversed(self.patchers):
             patcher.stop()
 
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             conn.execute(
                 "DELETE FROM app.card_aliases WHERE external_printing_id = ?",
@@ -194,14 +194,14 @@ class PostgreSQLScryfallMetadataTests(unittest.TestCase):
         )[0]
 
     def current_owned_scryfall_ids(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             return fetch_owned_scryfall_ids(conn)
         finally:
             conn.close()
 
     def fetch_saved_metadata(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             metadata = conn.execute(
                 """
@@ -232,7 +232,7 @@ class PostgreSQLScryfallMetadataTests(unittest.TestCase):
             conn.close()
 
     def test_provider_metadata_and_price_mapping_upsert_without_catalog_printing(self):
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             owned_ids = fetch_owned_scryfall_ids(conn)
             self.assertIn(self.scryfall_id, owned_ids)
@@ -418,7 +418,7 @@ class PostgreSQLScryfallMetadataTests(unittest.TestCase):
         # record so a small clean CI catalog cannot stop parsing before the
         # deliberately malformed second JSONL line.
         extra_scryfall_id = f"pg-scryfall-invalid-extra-{self.token}"
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         try:
             conn.execute(
                 """
@@ -471,7 +471,7 @@ class PostgreSQLScryfallMetadataTests(unittest.TestCase):
             self.assertIsNone(mapping)
             self.assertFalse(self.bulk_meta_path.exists())
         finally:
-            conn = connect_app_database(expected_database="cardscanner_dev")
+            conn = connect_app_database()
             try:
                 conn.execute(
                     "DELETE FROM app.inventory WHERE scryfall_id = ?",
@@ -489,7 +489,7 @@ class PostgreSQLScryfallMetadataTests(unittest.TestCase):
         outside_name = f"PG Scryfall Outside Owner {token}"
         managed_sid = f"10000000-0000-4000-8000-{token[-12:]}"
         outside_sid = f"f0000000-0000-4000-8000-{token[-12:]}"
-        conn = connect_app_database(expected_database="cardscanner_dev")
+        conn = connect_app_database()
         person_ids = []
         try:
             managed_person = conn.execute(
@@ -589,7 +589,7 @@ class PostgreSQLScryfallMetadataTests(unittest.TestCase):
             self.assertEqual(requested_ids, {self.scryfall_id, managed_sid})
             self.assertNotIn(outside_sid, requested_ids)
         finally:
-            conn = connect_app_database(expected_database="cardscanner_dev")
+            conn = connect_app_database()
             try:
                 test_ids = (self.scryfall_id, managed_sid, outside_sid)
                 marks = ", ".join("?" for _ in test_ids)

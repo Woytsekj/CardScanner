@@ -1172,5 +1172,82 @@ class PostgreSQLScryfallTests(unittest.TestCase):
         self.rollback_fixture(exercise)
 
 
+    def test_bulk_import_reuses_existing_legacy_set_by_code(self):
+        external_set_id = f"legacy-set-{self.token}"
+        set_code = f"lg{self.token[:8]}"
+        printing_id = f"legacy-set-printing-{self.token}"
+        oracle_id = f"legacy-set-oracle-{self.token}"
+        image_uri = f"https://fixture.invalid/legacy-set-{self.token}.jpg"
+
+        source_file = self.write_jsonl("legacy-set.jsonl.gz", [{
+            "id": printing_id,
+            "oracle_id": oracle_id,
+            "set_id": external_set_id,
+            "set": set_code,
+            "set_name": "Legacy Imported Test Set",
+            "set_type": "expansion",
+            "released_at": "2026-01-01",
+            "name": "Legacy Set Test Card",
+            "collector_number": "1",
+            "rarity": "rare",
+            "lang": "en",
+            "finishes": ["nonfoil"],
+            "image_uris": {"normal": image_uri},
+        }])
+
+        def exercise(conn):
+            legacy = conn.execute("""
+                INSERT INTO catalog.sets (game_id, name, set_code)
+                VALUES ('mtg', 'Preexisting Legacy Test Set', %s)
+                RETURNING set_id
+            """, (set_code,)).fetchone()
+            legacy_set_id = legacy["set_id"]
+
+            stats = importer.import_printings(
+                conn, source_file, "2026-11-14T15:00:00Z"
+            )
+            self.assertEqual(stats, {"printings": 1, "with_images": 1})
+
+            mapped = conn.execute("""
+                SELECT set_id
+                FROM catalog.external_ids
+                WHERE game_id = 'mtg'
+                  AND provider_id = 'scryfall'
+                  AND entity_type = 'set'
+                  AND external_id_type = 'set_id'
+                  AND external_id = %s
+            """, (external_set_id,)).fetchone()
+
+            self.assertIsNotNone(mapped)
+            self.assertEqual(mapped["set_id"], legacy_set_id)
+
+            printing = conn.execute("""
+                SELECT p.set_id
+                FROM catalog.external_ids AS e
+                JOIN catalog.printings AS p
+                  ON p.printing_id = e.printing_id
+                 AND p.game_id = e.game_id
+                WHERE e.game_id = 'mtg'
+                  AND e.provider_id = 'scryfall'
+                  AND e.entity_type = 'printing'
+                  AND e.external_id_type = 'scryfall_id'
+                  AND e.external_id = %s
+            """, (printing_id,)).fetchone()
+
+            self.assertIsNotNone(printing)
+            self.assertEqual(printing["set_id"], legacy_set_id)
+
+            matching_sets = conn.execute("""
+                SELECT COUNT(*) AS count
+                FROM catalog.sets
+                WHERE game_id = 'mtg'
+                  AND lower(btrim(set_code)) = lower(btrim(%s))
+            """, (set_code,)).fetchone()["count"]
+
+            self.assertEqual(matching_sets, 1)
+
+        self.rollback_fixture(exercise)
+
+
 if __name__ == "__main__":
     unittest.main()

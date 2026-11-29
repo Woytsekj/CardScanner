@@ -827,36 +827,73 @@ def _merge_printing_batch(conn, build_timestamp: datetime) -> None:
 
     # Sets: insert missing identities, then refresh their source metadata.
     conn.execute("""
-        WITH inserted AS (
+        WITH matched_legacy AS (
+            SELECT
+                source.external_set_id,
+                legacy.set_id
+            FROM _scryfall_set_stage AS source
+            JOIN catalog.sets AS legacy
+              ON legacy.game_id = %s
+             AND lower(btrim(legacy.set_code)) = lower(btrim(source.set_code))
+            WHERE NULLIF(btrim(source.set_code), '') IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM catalog.external_ids AS existing
+                  WHERE existing.game_id = %s
+                    AND existing.provider_id = %s
+                    AND existing.external_id_type = 'set_id'
+                    AND existing.external_id = source.external_set_id
+              )
+        ),
+        inserted AS (
             INSERT INTO catalog.sets (
                 game_id, name, set_code, set_type, released_at, metadata
             )
             SELECT
-                %s, s.name, s.set_code, s.set_type, s.released_at,
+                %s, source.name, source.set_code,
+                source.set_type, source.released_at,
                 jsonb_build_object(
                     'source', 'scryfall',
-                    'external_set_id', s.external_set_id
+                    'external_set_id', source.external_set_id
                 )
-            FROM _scryfall_set_stage AS s
+            FROM _scryfall_set_stage AS source
             WHERE NOT EXISTS (
                 SELECT 1
-                FROM catalog.external_ids AS e
-                WHERE e.game_id = %s
-                  AND e.provider_id = %s
-                  AND e.external_id_type = 'set_id'
-                  AND e.external_id = s.external_set_id
+                FROM catalog.external_ids AS existing
+                WHERE existing.game_id = %s
+                  AND existing.provider_id = %s
+                  AND existing.external_id_type = 'set_id'
+                  AND existing.external_id = source.external_set_id
             )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM catalog.sets AS legacy
+                  WHERE legacy.game_id = %s
+                    AND NULLIF(btrim(source.set_code), '') IS NOT NULL
+                    AND lower(btrim(legacy.set_code)) = lower(btrim(source.set_code))
+              )
             RETURNING set_id, metadata->>'external_set_id' AS external_id
+        ),
+        resolved AS (
+            SELECT external_set_id AS external_id, set_id
+            FROM matched_legacy
+            UNION ALL
+            SELECT external_id, set_id
+            FROM inserted
         )
         INSERT INTO catalog.external_ids (
             game_id, provider_id, entity_type,
             external_id_type, external_id, set_id
         )
         SELECT %s, %s, 'set', 'set_id', external_id, set_id
-        FROM inserted
+        FROM resolved
         ON CONFLICT (game_id, provider_id, external_id_type, external_id)
         DO NOTHING
-    """, (GAME_ID, GAME_ID, PROVIDER_ID, GAME_ID, PROVIDER_ID))
+    """, (
+        GAME_ID, GAME_ID, PROVIDER_ID,
+        GAME_ID, GAME_ID, PROVIDER_ID, GAME_ID,
+        GAME_ID, PROVIDER_ID,
+    ))
 
     conn.execute("""
         UPDATE catalog.sets AS target
