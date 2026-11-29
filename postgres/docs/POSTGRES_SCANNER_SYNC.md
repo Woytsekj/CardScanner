@@ -13,7 +13,7 @@ The Android/PWA routes query and save through the PostgreSQL catalog/application
 Do not use unit fixtures as proof of full production load capacity. Before enabling desktop synchronization for a large production catalog, run the benchmark against a disposable production-sized rehearsal database:
 
 ```bash
-docker compose exec web python postgres/scripts/benchmark_postgres_catalog_export.py --output /data/.scanner-client-data/benchmark-mtg-art.db
+docker compose exec web python -m postgres.scripts.benchmark_postgres_catalog_export --output /data/.scanner-client-data/benchmark-mtg-art.db
 ```
 
 The JSON report records elapsed export time, generated artifact size, printing/tag/hash row counts, and the benchmark process's peak resident memory. Also record the container's cgroup peak memory, CPU usage, free disk space, and available I/O while the run is active; process RSS does not include the rest of the container. Use the same `DATA_DIR` storage class and Docker memory/CPU limits planned for production. Remove the benchmark artifact after capturing the report.
