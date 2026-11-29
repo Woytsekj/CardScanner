@@ -13,9 +13,9 @@ import resource
 import time
 from pathlib import Path
 
-from postgres_db import close_pool, open_pool
-from postgres_app_db import connect_app_database
-from postgres_catalog_export import export_mtg_legacy_art_catalog
+from postgres.postgres_db import close_pool, open_pool
+from postgres.postgres_app_db import connect_app_database
+from postgres.postgres_catalog_export import export_mtg_legacy_art_catalog
 
 
 def main(argv: list[str] | None = None) -> int:

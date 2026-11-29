@@ -11,7 +11,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from unittest import mock
 
-import postgres_backup
+import postgres.postgres_backup
 
 
 DSN = "postgresql://cardscanner:top%3Asecret%5Cpass@db.example.test:5432/cardscanner"

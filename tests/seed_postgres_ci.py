@@ -9,7 +9,7 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
-from postgres_db import close_pool, connection, open_pool, run_migrations
+from postgres.postgres_db import close_pool, connection, open_pool, run_migrations
 
 
 def main() -> None:

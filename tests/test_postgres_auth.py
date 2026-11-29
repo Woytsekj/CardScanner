@@ -6,8 +6,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from postgres_app_db import connect_app_database
-from postgres_auth import load_current_user
+from postgres.postgres_app_db import connect_app_database
+from postgres.postgres_auth import load_current_user
 
 
 @unittest.skipUnless(
@@ -18,7 +18,7 @@ from postgres_auth import load_current_user
 class PostgreSQLAuthenticationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from postgres_db import open_pool
+        from postgres.postgres_db import open_pool
 
         open_pool()
 
@@ -32,7 +32,7 @@ class PostgreSQLAuthenticationTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        from postgres_db import close_pool
+        from postgres.postgres_db import close_pool
 
         close_pool()
 
@@ -221,7 +221,7 @@ class PostgreSQLAuthenticationTests(unittest.TestCase):
             self.assertNotIn("username", session)
 
     def test_login_failure_can_be_cleared_after_success(self):
-        from postgres_auth import record_failed_login
+        from postgres.postgres_auth import record_failed_login
 
         now = datetime.now(timezone.utc).timestamp()
         record_failed_login(
