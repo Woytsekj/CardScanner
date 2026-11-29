@@ -7,7 +7,7 @@ import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from migrate_sqlite_backup import (
+from postgres.scripts.migrate_sqlite_backup import (
     GAME,
     SCRYFALL,
     TARGET_TABLES,
