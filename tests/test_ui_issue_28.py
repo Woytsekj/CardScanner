@@ -223,7 +223,7 @@ class Issue28UIFoundationTests(unittest.TestCase):
     def test_analytics_historical_values_are_not_reconstructed_from_price_history(self):
         template = self.read("templates/analytics.html")
         backend = self.read("postgres/collection_snapshots.py")
-        self.assertIn("saved daily collection valuation", backend)
+        self.assertIn("Daily PostgreSQL collection valuation snapshots", backend)
         self.assertIn("not a reconstruction from individual card price history", template)
         self.assertIn("Earlier values are not backfilled", template)
 

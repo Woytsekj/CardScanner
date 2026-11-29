@@ -12,7 +12,7 @@ from typing import Any
 import scryfall_updater as http
 from postgres.postgres_app_db import connect_app_database
 from postgres.postgres_db import close_pool, open_pool, run_migrations
-from scryfall_postgres import fill_missing_hashes, import_printings, import_tag_snapshots
+from postgres.scryfall_postgres import fill_missing_hashes, import_printings, import_tag_snapshots
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 CHECK_INTERVAL = max(3600, int(os.environ.get("SCRYFALL_CATALOG_CHECK_INTERVAL", "86400")))

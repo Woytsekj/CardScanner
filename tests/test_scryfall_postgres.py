@@ -14,7 +14,7 @@ from unittest import mock
 from postgres.postgres_db import close_pool, connection, open_pool, run_migrations
 
 try:
-    import scryfall_postgres as importer
+    from postgres import scryfall_postgres as importer
 except ModuleNotFoundError:
     importer = None
 

@@ -83,6 +83,7 @@
         " · " + dateFormat.format(new Date(last.date + "T12:00:00"));
     }
 
+    wrap.querySelectorAll(".analytics-chart-warning").forEach(note => note.remove());
     const plot = svg.querySelector(".analytics-chart-plot");
     plot.replaceChildren();
     const width = 900;
