@@ -26,6 +26,7 @@ class PostgreSQLRouteCoverageTests(unittest.TestCase):
             "preferences_page",
             "server_info_page",
             "analytics_page",
+            "analytics_history_api",
             "search_guide",
             "catalog_search",
             "catalog_suggest",
