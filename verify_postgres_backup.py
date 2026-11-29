@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from postgres_backup import verify_main
+from postgres.postgres_backup import verify_main
 
 
 if __name__ == "__main__":

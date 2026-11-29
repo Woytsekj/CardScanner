@@ -69,7 +69,7 @@ def connection():
 
 def run_migrations(migrations_dir: str | Path | None = None) -> list[str]:
     """Apply ordered *.sql migrations exactly once, transactionally."""
-    directory = Path(migrations_dir) if migrations_dir else Path(__file__).parent / "db" / "migrations"
+    directory = Path(migrations_dir) if migrations_dir else Path(__file__).parent / "migrations"
     applied_now: list[str] = []
     with connection() as conn:
         # Serialize migration runners before even creating the tracking table.

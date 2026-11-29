@@ -5,7 +5,7 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-import postgres_app_startup as startup
+import postgres.postgres_app_startup as startup
 
 
 class PostgreSQLStartupSafetyTests(unittest.TestCase):
@@ -53,7 +53,7 @@ class PostgreSQLStartupSafetyTests(unittest.TestCase):
 )
 class PostgreSQLStartupIntegrationTests(unittest.TestCase):
     def test_worker_startup_verifies_development_database(self):
-        from postgres_db import close_pool, connection
+        from postgres.postgres_db import close_pool, connection
 
         try:
             result = startup.initialize_postgres_worker()
