@@ -34,12 +34,17 @@ def _local_timezone():
         return ZoneInfo("UTC")
 
 
-def _complete_series(rows: list[dict]) -> bool:
-    if len(rows) < 2:
-        return True
+def _complete_series(rows: list[dict], *, start_date: date | None, today: date) -> bool:
+    """Whether every expected daily date in the selected range is present."""
+    if not rows:
+        return False
     first = date.fromisoformat(str(rows[0]["date"]))
     last = date.fromisoformat(str(rows[-1]["date"]))
-    return len(rows) == (last - first).days + 1
+    expected_start = start_date or first
+    expected_days = (today - expected_start).days + 1
+    if expected_days <= 0 or first != expected_start or last != today:
+        return False
+    return len(rows) == expected_days
 
 
 def fetch_analytics_history(*, username: str, range_key: str = "1y") -> dict:
@@ -48,7 +53,7 @@ def fetch_analytics_history(*, username: str, range_key: str = "1y") -> dict:
     if range_key not in RANGE_DAYS:
         raise ValueError("Unsupported analytics history range")
 
-    from postgres_app_db import connect_app_database
+    from postgres.postgres_app_db import connect_app_database
 
     today = datetime.now(_local_timezone()).date()
     days = RANGE_DAYS[range_key]
@@ -130,8 +135,10 @@ def fetch_analytics_history(*, username: str, range_key: str = "1y") -> dict:
         "combined": combined,
         "personal": personal,
         "personal_available": person_id is not None,
-        "combined_complete": _complete_series(combined),
-        "personal_complete": _complete_series(personal),
+        "combined_complete": _complete_series(combined, start_date=start_date, today=today),
+        "personal_complete": _complete_series(personal, start_date=start_date, today=today),
+        "history_start": combined[0]["date"] if combined else None,
+        "history_end": combined[-1]["date"] if combined else None,
         "latest_snapshot_at": latest_at.isoformat() if latest_at else None,
         "stale": stale,
     }
@@ -140,13 +147,17 @@ def fetch_analytics_history(*, username: str, range_key: str = "1y") -> dict:
 def capture_daily_snapshot() -> dict:
     """Capture the current combined value and each collection's aggregate."""
     from app import card_value, get_tcg_prices, normalize_finish, parse_qty
-    from postgres_app_db import connect_app_database
-    from postgres_inventory import fetch_inventory_summary_rows
-    from postgres_db import connection
+    from postgres.postgres_app_db import connect_app_database
+    from postgres.postgres_inventory import fetch_inventory_summary_rows
+    from postgres.postgres_db import connection
 
     prices = get_tcg_prices()
     read_conn = connect_app_database()
     try:
+        # Keep the inventory rows and collection list on one MVCC snapshot. A
+        # concurrent inventory edit cannot make the combined and personal values
+        # describe different moments in time.
+        read_conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         rows = fetch_inventory_summary_rows(
             read_conn, "", "", "", "date", "desc"
         )
@@ -238,7 +249,7 @@ def capture_daily_snapshot() -> dict:
 
 
 def _initialize_database() -> None:
-    from postgres_app_startup import initialize_postgres_worker
+    from postgres.postgres_app_startup import initialize_postgres_worker
     initialize_postgres_worker()
 
 

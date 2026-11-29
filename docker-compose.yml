@@ -120,3 +120,24 @@ services:
       BACKUP_RETENTION: ${BACKUP_RETENTION:-2}
       BACKUP_CHECK_INTERVAL: ${BACKUP_CHECK_INTERVAL:-30}
     restart: unless-stopped
+
+  collection-snapshots:
+    build: .
+    container_name: mtg-scanner-collection-snapshots
+    user: "${APP_UID:-0}:${APP_GID:-0}"
+    command: ["python", "-m", "postgres.collection_snapshots"]
+    volumes:
+      - ./data:/data
+      - ${DB_HOST_DIR:-/var/lib/cardscanner/db}:/db
+    environment:
+      DATA_DIR: /data
+      DB_DIR: /db
+      CARD_SCANNER_DATABASE_BACKEND: ${CARD_SCANNER_DATABASE_BACKEND:-sqlite}
+      CARD_SCANNER_POSTGRES_DSN: ${CARD_SCANNER_POSTGRES_DSN:-}
+      CARD_SCANNER_POSTGRES_EXPECTED_DATABASE: ${CARD_SCANNER_POSTGRES_EXPECTED_DATABASE:-cardscanner_dev}
+      DISPLAY_TIMEZONE: ${DISPLAY_TIMEZONE:-America/New_York}
+      COLLECTION_SNAPSHOT_TIMEZONE: ${COLLECTION_SNAPSHOT_TIMEZONE:-America/New_York}
+      COLLECTION_SNAPSHOT_HOUR: ${COLLECTION_SNAPSHOT_HOUR:-3}
+      COLLECTION_SNAPSHOT_MINUTE: ${COLLECTION_SNAPSHOT_MINUTE:-0}
+      COLLECTION_SNAPSHOT_CHECK_INTERVAL: ${COLLECTION_SNAPSHOT_CHECK_INTERVAL:-60}
+    restart: unless-stopped

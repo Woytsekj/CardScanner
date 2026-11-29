@@ -527,6 +527,7 @@ def fetch_inventory_summary_rows(
             SUM({quantity_expr}) AS quantity,
             COUNT(*) AS row_count,
             i.price AS scanned_price,
+            i.person_id AS person_id,
             {tcg_id_expr} AS tcgplayer_id
         FROM app.inventory AS i
         {_INVENTORY_JOINS}
@@ -536,6 +537,7 @@ def fetch_inventory_summary_rows(
             {owner_expr},
             {finish_expr},
             i.price,
+            i.person_id,
             {tcg_id_expr}
     """
     return conn.execute(sql, args).fetchall()

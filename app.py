@@ -3098,6 +3098,50 @@ def analytics_page():
     )
 
 
+@app.get("/api/analytics/history")
+@login_required
+def analytics_history_api():
+    """Return aggregate history and only the signed-in account's own collection history."""
+    response_status = 200
+    if DATABASE_BACKEND != "postgres":
+        payload = {
+            "available": False,
+            "reason": "postgres_required",
+            "message": "Historical collection snapshots require PostgreSQL mode.",
+        }
+    else:
+        user = current_user()
+        username = str(user["username"] or "").strip() if user else ""
+        if not username:
+            payload = {"available": False, "reason": "account_unavailable"}
+            response_status = 503
+        else:
+            try:
+                from postgres.collection_snapshots import fetch_analytics_history
+
+                payload = fetch_analytics_history(
+                    username=username,
+                    range_key=request.args.get("range", "1y"),
+                )
+            except ValueError:
+                payload = {"available": False, "reason": "invalid_range"}
+                response_status = 400
+            except Exception:
+                app.logger.exception("Could not load collection analytics history")
+                payload = {
+                    "available": False,
+                    "reason": "history_unavailable",
+                    "message": "Collection history is temporarily unavailable.",
+                }
+                response_status = 503
+
+    response = jsonify(payload)
+    response.status_code = response_status
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Cookie"
+    return response
+
+
 @app.get("/help/search")
 @login_required
 def search_guide():
