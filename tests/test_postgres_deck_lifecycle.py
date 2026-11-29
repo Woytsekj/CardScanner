@@ -7,9 +7,9 @@ import unittest
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from postgres_app_db import connect_app_database
-from postgres_db import close_pool, open_pool, run_migrations
-from postgres_deck_lifecycle import (
+from postgres.postgres_app_db import connect_app_database
+from postgres.postgres_db import close_pool, open_pool, run_migrations
+from postgres.postgres_deck_lifecycle import (
     assign_free_to_deck,
     delete_deck,
     move_inventory_to_deck,

@@ -11,8 +11,8 @@ from pathlib import Path
 from unittest import mock
 from uuid import uuid4
 
-from postgres_db import close_pool, connection, open_pool, run_migrations
-from postgres_catalog_export import export_mtg_legacy_art_catalog
+from postgres.postgres_db import close_pool, connection, open_pool, run_migrations
+from postgres.postgres_catalog_export import export_mtg_legacy_art_catalog
 
 try:
     import scryfall_postgres as importer
