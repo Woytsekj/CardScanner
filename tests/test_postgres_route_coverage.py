@@ -124,6 +124,12 @@ class PostgreSQLRouteCoverageTests(unittest.TestCase):
             "the PostgreSQL security-gate policy and its coverage test.",
         )
 
+    def test_analytics_history_api_is_enabled_in_the_postgres_read_gate(self):
+        import inspect
+
+        source = inspect.getsource(self.app_module.security_gate)
+        self.assertIn('"analytics_history_api"', source)
+
     def test_postgres_mode_refuses_the_legacy_inventory_sqlite_connection(self):
         with self.assertRaisesRegex(
             RuntimeError,

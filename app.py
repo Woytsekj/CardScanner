@@ -1249,6 +1249,7 @@ def security_gate():
             "api_price_by_card",
             "api_price",
             "api_price_history",
+            "analytics_history_api",
             "deck_missing_csv",
         } and request.method == "GET":
             return None
