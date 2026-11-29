@@ -285,3 +285,204 @@ Access is unchanged: LAN `http://SERVER-IP:5000` and the Cloudflare tunnel both 
 - Archives are written to `data/backups/` and the newest two are retained.
 - Default schedule is 2:00 AM `America/New_York`; all settings are configurable in `.env`.
 - SQLite's backup API is used so WAL-mode changes are captured safely.
+
+---
+
+## scanner-client/CHANGES_scanner-client_v39.md
+
+# CardScanner v39 — scanner integration change summary
+
+## Desktop scanner
+
+- Added a storage-location selector and an independent **Mark for vending** checkbox.
+- Person options now retain the server's person ID and current linked-account username; the UI shows the mapped account when available.
+- Scanner requests include `person_id`, `account_id`, `location`, `location_id`, `storage_location`, vending metadata, and a stable scan ID for safe retries.
+- Added matching desktop options route and server validation/persistence in the main Flask application. Physical location, deck assignment, and vending status remain independent.
+- Local fallback inventory tracks account/person, location, and vending separately.
+- 4xx validation/authorization failures are shown as rejected scans rather than being treated as offline saves. Later queue rejections are preserved in `scan_queue_rejected.jsonl` and do not block later queued scans.
+- The Fish launcher defaults to the local desktop camera instead of automatically starting `scrcpy`; set `MTG_SCRCPY_CAMERA=1` to opt into the legacy phone-as-PC-camera workflow.
+
+## Android PWA
+
+- Added `mobile-app/`, an installable same-origin PWA at `/scanner/mobile/`.
+- Uses the phone camera directly, with Tesseract.js title OCR as a suggestion, manual name correction, Scryfall printing selection, finish/quantity, person, location, and vending options.
+- Uses the CardScanner login session plus CSRF validation; does not ship the scanner API key or a Cloudflare service-token secret to the browser.
+- The PWA caches only static assets; authenticated HTML containing a CSRF token and all API/inventory responses are not cached.
+- The mobile routes are implemented in `app.py`, including person authorization, price lookup, and safe scan writes.
+
+## Important account-model limitation
+
+The current main app's schema maps each web login to at most one default person through `users.person_id`. This release scopes non-admin mobile access to that person. Supporting multiple people under a single login will require a deliberate one-to-many account/people schema migration and admin UI change; it is not inferred from the current schema.
+
+## Validation
+
+- Python syntax compilation passed for the edited Flask app, scanner modules, and tests.
+- The environment used for this artifact did not have Flask installed and could not access PyPI, so the Flask route/test suite could not be executed here. The new regression tests are included under `tests/test_scanner_mobile_api.py` and should run in the repository's normal CI/container environment.
+- Desktop GUI camera flow and Android camera/PWA install still require device-level testing. No live Cloudflare deployment was available to verify Access policy configuration end-to-end.
+
+
+## Production data synchronization
+
+- Added scanner-key-authenticated server endpoints for a small client-data manifest and allow-listed downloads of `mtg_art_hashes.db` and `tcg_prices.json`.
+- Art-catalog downloads use a consistent SQLite backup snapshot, including committed WAL data. The server reports source modification time, printing count, non-empty image-hash count, byte size, and SHA256.
+- Desktop sync compares hashes and downloads only changed files. It stages files beside the local copy, validates SHA256 plus SQLite integrity/schema or TCGCSV JSON structure, then atomically replaces the local file.
+- Added automatic synchronization at startup (configurable with `MTG_SCANNER_SYNC_ON_STARTUP`) and a **Sync Server Data** button for manual refresh.
+- Failed or incomplete downloads leave the last valid local data intact. The scanner continues to use its local copies when the production server is unavailable.
+- The existing TCGCSV updater continues its hourly checks. This change distributes the current production art-hash database; it does not create an art-hash builder or schedule catalog regeneration. The current repository still has no automatic art-hash generation job.
+
+
+---
+
+## scanner-client/CHANGES_scanner-mobile_v39.1.md
+
+# CardScanner Mobile v39.1
+
+## Improvements
+
+- Added camera zoom slider and +/- controls. Devices with a supported camera zoom use the camera track's zoom capability; others use a digital crop fallback. Captured images use the same crop the user sees in the preview.
+- Added Continuous scan mode (enabled by default). Capturing a card leaves the camera active, starts OCR automatically, and searches for matching printings; after a successful save the camera remains ready for the next card. Each capture still requires the user to confirm the exact printing and explicitly save it.
+- Added collector-number parsing and an optional set-code filter. Queries such as `Forest 304 C21` are translated to Scryfall `name`, `cn`, and `set` search terms. Search results show set name, set code, collector number, rarity, and reference prices for printing confirmation.
+- Bumped the app-reported version to `39.1` and the PWA service-worker cache to `cardscanner-mobile-v3` so browsers refresh the static shell.
+
+## Validation
+
+- Inline mobile JavaScript passes `node --check`.
+- Search parser spot checks passed for `Forest 304 C21`, `Sol Ring 123`, and the separate set-code filter.
+- Real-device zoom support varies by Android browser/camera. A digital crop fallback is used where track zoom is unavailable.
+
+
+---
+
+## scanner-client/CHANGES_scanner-mobile_v39.10.md
+
+# CardScanner Mobile v39.10 — one-tap unique-match confirmation
+
+## Changes
+- Adds a compact sticky confirmation bar near the top of the viewport when the local printing search returns exactly one result.
+- The bar shows the card name, set code, and collector number, with a **Yes — use this card** action.
+- Tapping Yes selects the unique printing and enables the existing sticky **Save & next** control. It does not save automatically, preserving an explicit inventory-write action.
+- When there are zero or multiple results, the quick Yes bar remains hidden; the user can scroll to review and select the candidate list.
+- The quick bar disappears after a candidate is selected or a new search begins.
+- Bumps the mobile service-worker cache so the updated scanner assets reload.
+
+## Validation
+- Mobile UI regression assertions cover the quick-confirm element, unique-result condition, and select-only handler.
+- Test on an Android device to verify the sticky top action remains reachable while the camera/candidate list is scrolled.
+
+
+---
+
+## scanner-client/CHANGES_scanner-mobile_v39.11.md
+
+# CardScanner Mobile v39.11 — title-corroborated metadata
+
+## Why
+A single OCR read of the collector footer could produce a valid-looking set/number pair for a different card. The client then treated one local result as definitive and displayed the one-tap confirmation without reading the title.
+
+## Changes
+- Footer metadata is now an early clue, not a sufficient standalone reason to auto-confirm a card.
+- The mobile client always reads the title before accepting a unique footer candidate. A strong title disagreement discards the OCR set/collector pair and searches the local catalog by title instead.
+- If the title OCR is too weak to corroborate or reject footer metadata, the scanner may display local footer candidates for manual selection, but it suppresses the one-tap Yes confirmation.
+- Local EasyOCR fallback now reads both footer and title even when the footer query returns one result. It returns metadata as verified only when the independently recognized title agrees with that catalog card.
+- The local search endpoint no longer falls back to a footer-only result when a non-empty title query conflicts; footer-only recovery remains available when the client explicitly has no usable title.
+- Added regression coverage for a wrong unique footer match (e.g. `FRA #367` returning a different card than the visible title).
+- Bumped the PWA service-worker cache so Android browsers fetch the updated scanner JavaScript.
+
+## Performance / behavior
+The browser reuses its existing OCR worker and does one title crop after the footer pass. This adds one lightweight title check to unique-footer scans, intentionally trading a small amount of latency for protection against confidently wrong card selection. There are still no live Scryfall search calls.
+
+
+---
+
+## scanner-client/CHANGES_scanner-mobile_v39.6.md
+
+# CardScanner Mobile v39.6 — metadata-first, faster OCR
+
+## Recognition changes
+
+- Read the bottom footer first, where the collector number and printed set code usually appear.
+- When local catalog data resolves an exact set-code + collector-number pair to one printing, use the catalog name as the title guidance and skip title OCR.
+- When metadata is incomplete or ambiguous, use the title as supporting evidence and constrain local printing search with any detected set/collector values.
+- Permit a metadata-only local search only when both set code and collector number were recovered. It cannot save a scan automatically; the user must still select the printing and save it.
+- Cache the local set-code vocabulary by database path/mtime/size so footer parsing doesn't scan all distinct set codes for every card.
+
+## Speed improvements
+
+- Reuse a single Tesseract.js worker rather than creating and tearing down an OCR worker for every crop.
+- Read the footer first and skip title OCR for a unique exact metadata match.
+- Reduce normal browser OCR to one footer pass and one title pass, with one alternate title crop only for low-confidence results.
+- Warm the browser OCR worker when starting the camera, while the user frames a card.
+- Coarsen the low-resolution card-border search grid to reduce JavaScript work on phones.
+- Server-side EasyOCR fallback now reads metadata first, returns after one pass for a unique set/collector match, and otherwise uses one title pass instead of testing three title variants on every request.
+- Added processing time and OCR-pass fields to the optional local EasyOCR endpoint for diagnostics.
+
+## Set symbol note
+
+This release prioritizes printed set-code text plus collector number. Some older/alternate cards show only a set symbol, not a text set code. True symbol-only recognition is not enabled yet; it needs a local set-symbol template/reference library and image matching. No Scryfall search is added to the scan path.
+
+## Testing
+
+- Added regression tests for metadata-only search and a single-pass server fast path.
+- `app.py` compiles and the inline mobile JavaScript passes `node --check` in the build environment.
+- The full Flask test suite could not be executed in the build environment because Flask is not installed and package downloads are unavailable; run both test suites in the local `.venv` before merging.
+
+
+---
+
+## scanner-client/CHANGES_scanner-mobile_v39.7.md
+
+# CardScanner Mobile v39.7
+
+- Reduced the camera view's portrait height and shrank its guide so one physical card is easier to fit on screen.
+- Footer OCR now crops the lower-left collector-info rows rather than the entire bottom of the card, reducing interference from rules text, the artist credit, and copyright numbers.
+- Preserves OCR row boundaries and validates that a set code is paired with a language marker and a plausible collector number before treating the footer as definitive. A noisy result such as `REN 1` is rejected rather than allowed to select a wrong printing.
+- The set and collector fields returned to the UI are exposed only when a local catalog result corroborates the pair.
+- Bumped the mobile static-asset cache to v10 and app version to 39.7.
+
+Reality Fracture cards such as Screeching Soulbreaker have printed set code `FRA` and collector number `65` (often rendered `0065`). The recognition path now looks for that specific footer structure. This change does not yet perform set-symbol image matching; if a card has no printed set code, title/local-catalog guidance and manual confirmation remain the fallback.
+
+
+---
+
+## scanner-client/CHANGES_scanner-mobile_v39.8.2.md
+
+# CardScanner Mobile v39.8.2 — compact prediction banner
+
+## Changes
+- Removed the large “CardScanner Mobile” header and subtitle to reclaim portrait screen space.
+- Repurposed the green information panel as a compact scanner prediction banner: the headline shows “Scanner thinks: [card name]” after recognition, with footer/set/collector or confidence/timing details beneath.
+- Errors stay visible in the same panel with a red warning style; progress and ready states stay compact.
+- Metadata-first recognition only short-circuits title OCR when the local catalog returns exactly one printing. Multiple or ambiguous footer matches continue to title recognition instead of prematurely claiming a match.
+- Includes v39.8.1’s sticky Save & next button and batch-persistent vending setting; quantity resets after each successful save.
+- Bumped the service-worker cache name to force updated static assets to load.
+
+## Validation
+- Updated the mobile page regression assertions for the compact prediction UI and uniqueness requirement for the metadata fast path.
+- Run the Python test suites and test on a real Android browser before deployment.
+
+
+---
+
+## scanner-client/CHANGES_scanner-mobile_v39.8.md
+
+# CardScanner Mobile v39.8 — batch capture workflow
+
+## Changes
+- Added a fixed, safe-area-aware mobile save dock that appears when a printing is selected, so Save does not require scrolling to the bottom of the inventory form.
+- Added a “Save & next” action for continuous mode and “Save card” when continuous mode is off.
+- Reuses the existing authenticated save handler and CSRF-aware API call; no additional endpoint or browser-held credential was introduced.
+- After a successful save in continuous mode, clears the selected printing and scan fields, keeps the camera active, and scrolls the capture area back into view for the next card.
+- Preserves the selected person, location, and finish between scans; quantity resets to 1 and vending status resets to unchecked.
+- Bumped the service-worker cache so the PWA fetches the updated client.
+
+## Validation
+- Python test assertion added for the sticky-save markup and event flow.
+- JavaScript syntax and Python compilation should be rerun in the local development environment.
+
+
+## v39.8.1 correction — batch vending mode
+
+- Vending status is no longer cleared after a successful save. It remains selected for the current scan batch while quantity resets to 1.
+- Added a vending toggle and explicit on/off state to the sticky dock, available during an active camera session. The main form checkbox and dock checkbox stay synchronized.
+- Updated guidance to say the setting applies to every card until manually changed.
+- The vending mode is session-level and resets when the page is reloaded, reducing the risk of accidentally carrying a vending setting into a later deck batch.
