@@ -6,7 +6,7 @@ import unittest
 from uuid import uuid4
 
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
-from postgres_db import close_pool, connection, open_pool, run_migrations
+from postgres.postgres_db import close_pool, connection, open_pool, run_migrations
 
 
 @unittest.skipUnless(

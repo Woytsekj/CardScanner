@@ -8,11 +8,11 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from uuid import uuid4
 
-from postgres_app_db import connect_app_database
-from postgres_db import close_pool, open_pool, run_migrations
+from postgres.postgres_app_db import connect_app_database
+from postgres.postgres_db import close_pool, open_pool, run_migrations
 import price_updater
 
-from postgres_price_history import (
+from postgres.postgres_price_history import (
     fetch_owned_products,
     fetch_latest_price_trends,
     fetch_price_history,

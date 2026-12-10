@@ -29,6 +29,7 @@ jobs:
         run: |
           node --check static/multi-select.js
           node --check static/price-history.js
+          node --check static/analytics.js
 
       - name: Set up Python for regression tests
         uses: actions/setup-python@v5
@@ -46,13 +47,13 @@ jobs:
         run: python -m unittest discover -s scanner-client/tests -p 'test_server_data_sync.py' -v
 
       - name: Check desktop scanner Python syntax
-        run: python -m py_compile scanner-client/Scanner.py scanner-client/scanner_engine.py scanner-client/camera_probe.py scripts/benchmark_postgres_catalog_export.py
+        run: python -m py_compile scanner-client/Scanner.py scanner-client/scanner_engine.py scanner-client/camera_probe.py postgres/scripts/benchmark_postgres_catalog_export.py
 
 
       - name: Build web and PostgreSQL backup Docker images
         run: |
           docker build --pull -t mtg-scanner-web:test .
-          docker build --pull --file Dockerfile.backup -t mtg-scanner-backup:test .
+          docker build --pull --file postgres/Dockerfile.backup -t mtg-scanner-backup:test .
 
       - name: Scan Docker image for HIGH and CRITICAL vulnerabilities (report only)
         run: |

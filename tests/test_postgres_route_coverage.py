@@ -26,6 +26,7 @@ class PostgreSQLRouteCoverageTests(unittest.TestCase):
             "preferences_page",
             "server_info_page",
             "analytics_page",
+            "analytics_history_api",
             "search_guide",
             "catalog_search",
             "catalog_suggest",
@@ -122,6 +123,12 @@ class PostgreSQLRouteCoverageTests(unittest.TestCase):
             "A route was added, removed, or changed methods without updating "
             "the PostgreSQL security-gate policy and its coverage test.",
         )
+
+    def test_analytics_history_api_is_enabled_in_the_postgres_read_gate(self):
+        import inspect
+
+        source = inspect.getsource(self.app_module.security_gate)
+        self.assertIn('"analytics_history_api"', source)
 
     def test_postgres_mode_refuses_the_legacy_inventory_sqlite_connection(self):
         with self.assertRaisesRegex(

@@ -5,22 +5,24 @@
   <meta name="csrf-token" content="{{ csrf_token }}">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Collection analytics · CardScanner</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.17.0') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.18.0') }}">
   <script src="{{ url_for('static', filename='security.js') }}" defer></script>
   <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
+  <script src="{{ url_for('static', filename='analytics.js', v='1.0.0') }}" defer></script>
 </head>
 <body>
   {% set page_title = 'Collection analytics' %}
-  {% set page_subtitle = 'Collection value and finish breakdown.' %}
+  {% set page_subtitle = 'Current collection values and daily valuation history.' %}
   {% set active_page = 'analytics' %}
   {% include '_app_header.html' %}
   <main class="analytics-page">
-    <section class="analytics-current-grid">
+    <section class="analytics-current-grid" aria-label="Current collection values">
       <article class="analytics-total-card">
         <div class="panel-eyebrow">All collections</div>
-        <span class="analytics-label">Current combined value</span>
+        <span class="analytics-label">Current combined database value</span>
         <strong class="analytics-value">${{ '%.2f'|format(grand_total) }}</strong>
         <div class="analytics-breakdown">{{ global_finish_totals.normal }} normal · {{ global_finish_totals.foil }} foil cards</div>
+        <p class="analytics-card-note">Combined value across all collections in the database.</p>
       </article>
       {% if personal_total is not none %}
       <article class="analytics-personal-card">
@@ -28,33 +30,71 @@
         <span class="analytics-label">Current collection value</span>
         <strong class="analytics-value">${{ '%.2f'|format(personal_total) }}</strong>
         <div class="analytics-breakdown">{{ personal_counts.normal }} normal · {{ personal_counts.foil }} foil cards</div>
+        <p class="analytics-card-note">Your account's collection only. Other personal totals are not shown.</p>
       </article>
       {% endif %}
     </section>
-    <section class="analytics-chart-panel admin-panel">
-      <div class="analytics-chart-heading">
-        <div><h2>Combined collection value</h2><p class="subtle">Historical value across all collections in the database.</p></div>
-        <div class="analytics-ranges">Planned ranges: 3D · 1W · 1M · 3M · 6M · 1Y · ALL</div>
+
+    <section class="analytics-history-toolbar" aria-label="Historical chart controls">
+      <div>
+        <h2>Collection value over time</h2>
+        <p class="subtle">Each point is a saved daily collection valuation, not a reconstruction from individual card price history.</p>
       </div>
-      <div class="analytics-empty-chart" role="status">
-        <div class="chart-placeholder-line" aria-hidden="true"></div>
-        <strong>Historical snapshots are not available yet</strong>
-        <p class="subtle">A trustworthy graph needs periodic collection-value snapshots. Current totals are available above; the graph will appear after snapshot recording is introduced.</p>
+      <div class="analytics-range-controls" role="group" aria-label="History time range">
+        <button type="button" class="analytics-range-button" data-analytics-range="3d" aria-pressed="false">3D</button>
+        <button type="button" class="analytics-range-button" data-analytics-range="1w" aria-pressed="false">1W</button>
+        <button type="button" class="analytics-range-button" data-analytics-range="1m" aria-pressed="false">1M</button>
+        <button type="button" class="analytics-range-button" data-analytics-range="3m" aria-pressed="false">3M</button>
+        <button type="button" class="analytics-range-button" data-analytics-range="6m" aria-pressed="false">6M</button>
+        <button type="button" class="analytics-range-button" data-analytics-range="1y" aria-pressed="true">1Y</button>
+        <button type="button" class="analytics-range-button" data-analytics-range="all" aria-pressed="false">ALL</button>
       </div>
     </section>
-    {% if personal_total is not none %}
-    <section class="analytics-chart-panel admin-panel">
+    <p id="analyticsHistoryStatus" class="analytics-history-status subtle" role="status" aria-live="polite">Loading collection history…</p>
+
+    <section class="analytics-chart-panel admin-panel" aria-labelledby="analyticsCombinedHeading">
       <div class="analytics-chart-heading">
-        <div><h2>Your collection value</h2><p class="subtle">Only your own collection is shown here.</p></div>
-        <div class="analytics-ranges">Planned ranges: 3D · 1W · 1M · 3M · 6M · 1Y · ALL</div>
+        <div>
+          <h2 id="analyticsCombinedHeading">Combined collection value</h2>
+          <p class="subtle">Daily combined valuation across all collections. This is an aggregate total, not a list of other users' values.</p>
+        </div>
+        <span id="analyticsCombinedLatest" class="analytics-chart-latest"></span>
       </div>
-      <div class="analytics-empty-chart" role="status">
-        <div class="chart-placeholder-line" aria-hidden="true"></div>
-        <strong>Personal history will appear after snapshot recording is introduced</strong>
-        <p class="subtle">This page does not display another collector's personal value or history.</p>
+      <div id="analyticsCombinedState" class="analytics-empty-chart" role="status" aria-live="polite">
+        <strong>Loading historical snapshots…</strong>
+      </div>
+      <div id="analyticsCombinedChartWrap" class="analytics-chart-wrap" hidden>
+        <svg id="analyticsCombinedChart" class="analytics-chart-svg" viewBox="0 0 900 300" role="img" aria-labelledby="analyticsCombinedTitle analyticsCombinedDescription">
+          <title id="analyticsCombinedTitle">Combined collection value history</title>
+          <desc id="analyticsCombinedDescription">Daily historical combined collection valuations.</desc>
+          <g class="analytics-chart-plot"></g>
+        </svg>
+      </div>
+    </section>
+
+    {% if personal_total is not none %}
+    <section class="analytics-chart-panel admin-panel" aria-labelledby="analyticsPersonalHeading">
+      <div class="analytics-chart-heading">
+        <div>
+          <h2 id="analyticsPersonalHeading">Your collection value</h2>
+          <p class="subtle">Only the collection linked to your signed-in account is included here.</p>
+        </div>
+        <span id="analyticsPersonalLatest" class="analytics-chart-latest"></span>
+      </div>
+      <div id="analyticsPersonalState" class="analytics-empty-chart" role="status" aria-live="polite">
+        <strong>Loading your collection history…</strong>
+      </div>
+      <div id="analyticsPersonalChartWrap" class="analytics-chart-wrap" hidden>
+        <svg id="analyticsPersonalChart" class="analytics-chart-svg" viewBox="0 0 900 300" role="img" aria-labelledby="analyticsPersonalTitle analyticsPersonalDescription">
+          <title id="analyticsPersonalTitle">Your collection value history</title>
+          <desc id="analyticsPersonalDescription">Daily historical valuations for your own collection only.</desc>
+          <g class="analytics-chart-plot"></g>
+        </svg>
       </div>
     </section>
     {% endif %}
+
+    <p class="analytics-history-footnote subtle">History begins when daily snapshots are enabled. Earlier values are not backfilled from card price history. Current market prices can change between snapshots; card-level price history remains available in each card's details.</p>
   </main>
 </body>
 </html>

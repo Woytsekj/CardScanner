@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import Mock
 
-from migrate_tcgcsv_catalog import (
+from postgres.scripts.migrate_tcgcsv_catalog import (
     decimal_value,
     external_id,
     group_records,

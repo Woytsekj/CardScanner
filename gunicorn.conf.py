@@ -15,7 +15,7 @@ def post_fork(server, worker):
     if backend != "postgres":
         return
 
-    from postgres_app_startup import initialize_postgres_worker
+    from postgres.postgres_app_startup import initialize_postgres_worker
 
     result = initialize_postgres_worker()
     server.log.info(
@@ -36,6 +36,6 @@ def worker_exit(server, worker):
     if backend != "postgres":
         return
 
-    from postgres_app_startup import shutdown_postgres_worker
+    from postgres.postgres_app_startup import shutdown_postgres_worker
 
     shutdown_postgres_worker()
