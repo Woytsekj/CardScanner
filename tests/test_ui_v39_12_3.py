@@ -42,7 +42,7 @@ class UIRelease39123Tests(unittest.TestCase):
         source = self.read("templates/vending.html")
         self.assertIn('class="button secondary price-history-button"', source)
         self.assertIn('id="priceHistoryDialog"', source)
-        self.assertIn("filename='price-history.js', v='39.12.4'", source)
+        self.assertIn("filename='price-history.js', v='39.18.0'", source)
 
     def test_vendor_history_api_is_scoped_to_vending_inventory(self):
         source = self.read("app.py")
