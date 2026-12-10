@@ -51,25 +51,73 @@ function appendSvg(target, tag, attributes, text) {
   return node;
 }
 
-// Change-event data is reconstructed into daily values by the API. Use a
-// horizontal-then-vertical path so prices are shown as held/step values.
+// Draw gently smoothed monotone cubic paths. Missing observations split runs,
+// and Fritsch-Carlson tangent limiting avoids artificial overshoot.
 function seriesPath(points, metric, xFn, yFn) {
   let path = '';
-  let drawing = false;
+  let run = [];
+
+  const flushRun = () => {
+    if (!run.length) return;
+    const coords = run.map(point => ({
+      x: xFn(point.index),
+      y: yFn(point.value)
+    }));
+    path += `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)} `;
+    if (coords.length === 1) {
+      run = [];
+      return;
+    }
+
+    const secants = [];
+    for (let i = 0; i < coords.length - 1; i++) {
+      const dx = coords[i + 1].x - coords[i].x;
+      secants.push(dx ? (coords[i + 1].y - coords[i].y) / dx : 0);
+    }
+
+    const tangents = new Array(coords.length);
+    tangents[0] = secants[0];
+    tangents[coords.length - 1] = secants[secants.length - 1];
+    for (let i = 1; i < coords.length - 1; i++) {
+      const before = secants[i - 1], after = secants[i];
+      tangents[i] = before === 0 || after === 0 || Math.sign(before) !== Math.sign(after)
+        ? 0 : (2 * before * after) / (before + after);
+    }
+
+    for (let i = 0; i < coords.length - 1; i++) {
+      const start = coords[i], end = coords[i + 1];
+      const dx = end.x - start.x;
+      const slope = secants[i];
+      if (!dx || !slope) {
+        path += `L ${end.x.toFixed(2)} ${end.y.toFixed(2)} `;
+        continue;
+      }
+      let alpha = tangents[i] / slope;
+      let beta = tangents[i + 1] / slope;
+      const magnitude = alpha * alpha + beta * beta;
+      if (magnitude > 9) {
+        const scale = 3 / Math.sqrt(magnitude);
+        alpha *= scale;
+        beta *= scale;
+      }
+      const firstX = start.x + dx / 3;
+      const firstY = start.y + alpha * slope * dx / 3;
+      const secondX = end.x - dx / 3;
+      const secondY = end.y - beta * slope * dx / 3;
+      path += `C ${firstX.toFixed(2)} ${firstY.toFixed(2)} ${secondX.toFixed(2)} ${secondY.toFixed(2)} ${end.x.toFixed(2)} ${end.y.toFixed(2)} `;
+    }
+    run = [];
+  };
+
   points.forEach((point, index) => {
     const value = point[metric];
     if (!point.available || value == null || !Number.isFinite(Number(value))) {
-      drawing = false;
+      flushRun();
       return;
     }
-    const x = xFn(index), y = yFn(Number(value));
-    if (!drawing) {
-      path += `M ${x.toFixed(2)} ${y.toFixed(2)} `;
-    } else {
-      path += `H ${x.toFixed(2)} V ${y.toFixed(2)} `;
-    }
-    drawing = true;
+    run.push({index, value: Number(value)});
   });
+  flushRun();
   return path.trim();
 }
 

@@ -317,6 +317,7 @@ def edit_deck_card(
             tcgplayer_id = ?,
             role_tags_json = ?,
             any_printing = ?,
+            proxy_status = COALESCE(?, proxy_status),
             card_id = ?,
             printing_id = ?
         WHERE id = ?
@@ -334,6 +335,7 @@ def edit_deck_card(
             resolved["tcgplayer_id"],
             Jsonb(values["role_tags"]),
             values["any_printing"],
+            values.get("proxy_status"),
             resolved["card_id"],
             resolved["printing_id"],
             card_id,

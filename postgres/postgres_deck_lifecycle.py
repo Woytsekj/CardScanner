@@ -258,8 +258,9 @@ def update_deck_settings(
     name: str,
     tags: list[str],
     person_name: str,
+    format_name: str | None = None,
 ) -> str:
-    """Update deck name, tags, and its one active owner."""
+    """Update deck name, tags, format, and its one active owner."""
     person = conn.execute(
         """
         SELECT id, name
@@ -289,10 +290,10 @@ def update_deck_settings(
         """
         UPDATE app.decklists
         SET name = ?, tags_json = ?, person_id = ?, person_name = ?,
-            updated_at = now()
+            format = ?, updated_at = now()
         WHERE id = ? AND game_id = 'mtg'
         """,
-        (name, Jsonb(tags), int(person["id"]), str(person["name"]), deck_id),
+        (name, Jsonb(tags), int(person["id"]), str(person["name"]), format_name, deck_id),
     )
     return "updated"
 

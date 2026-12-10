@@ -1107,7 +1107,7 @@ def admin_required(view):
             "update_deck_settings", "update_deck_cover", "deck_view",
             "edit_deck_card", "add_deck_card", "delete_deck_card",
             "assign_free_to_deck", "move_inventory_to_deck", "delete_deck",
-            "deck_missing_csv",
+            "deck_missing_csv", "bulk_update_deck_cards", "deck_proxy_csv",
         }
         if not is_admin_user(user) and not (
             role in {"user", "member"} and request.endpoint in collection_endpoints
@@ -1251,6 +1251,7 @@ def security_gate():
             "api_price_history",
             "analytics_history_api",
             "deck_missing_csv",
+            "deck_proxy_csv",
         } and request.method == "GET":
             return None
 
@@ -1287,6 +1288,7 @@ def security_gate():
             "add_deck_card": "POST",
             "delete_deck_card": "POST",
             "edit_deck_card": "POST",
+            "bulk_update_deck_cards": "POST",
             "update_deck_settings": "POST",
             "update_deck_cover": "POST",
             "assign_free_to_deck": "POST",
@@ -1541,6 +1543,7 @@ def migrate_db() -> None:
         ("tcgplayer_id", "ALTER TABLE deck_cards ADD COLUMN tcgplayer_id TEXT"),
         ("role_tags_json", "ALTER TABLE deck_cards ADD COLUMN role_tags_json TEXT NOT NULL DEFAULT '[]'"),
         ("any_printing", "ALTER TABLE deck_cards ADD COLUMN any_printing INTEGER NOT NULL DEFAULT 0"),
+        ("proxy_status", "ALTER TABLE deck_cards ADD COLUMN proxy_status TEXT NOT NULL DEFAULT 'none' CHECK (proxy_status IN ('none','wanted','proxied'))"),
     ):
         try:
             c.execute(ddl)
@@ -1548,6 +1551,7 @@ def migrate_db() -> None:
             pass
     for _column, ddl in (
         ("tags_json", "ALTER TABLE decklists ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'"),
+        ("format", "ALTER TABLE decklists ADD COLUMN format TEXT"),
         ("person_name", "ALTER TABLE decklists ADD COLUMN person_name TEXT"),
         ("cover_filename", "ALTER TABLE decklists ADD COLUMN cover_filename TEXT"),
         ("cover_scryfall_id", "ALTER TABLE decklists ADD COLUMN cover_scryfall_id TEXT"),
@@ -7404,12 +7408,13 @@ def resolve_local_printing(name: str, scryfall_id: str|None=None, set_code: str|
 def save_deck(
     name: str, source: str, source_url: str | None, cards: list[dict[str, Any]],
     *, deck_tags: list[str] | None = None, person_name: str | None = None,
+    format_name: str | None = None,
 ) -> int:
     now = datetime.now(timezone.utc).isoformat()
     conn = connect_inventory()
     conn.execute(
-        "INSERT INTO decklists(name,source,source_url,created_at,updated_at,tags_json,person_name) VALUES (?,?,?,?,?,?,?)",
-        (name, source, source_url, now, now, json.dumps(_clean_tag_list(deck_tags or []), ensure_ascii=False), person_name or "Jonathan"),
+        "INSERT INTO decklists(name,source,source_url,created_at,updated_at,tags_json,person_name,format) VALUES (?,?,?,?,?,?,?,?)",
+        (name, source, source_url, now, now, json.dumps(_clean_tag_list(deck_tags or []), ensure_ascii=False), person_name or "Jonathan", format_name),
     )
     deck_id = int(conn.execute("SELECT last_insert_rowid() FROM decklists").fetchone()[0])
     conn.executemany(
@@ -7447,6 +7452,7 @@ def deck_comparison(deck_id: int, owner: str, fuzzy: bool = False) -> tuple[list
             cards = conn.execute(
                 """SELECT dc.id,dc.name,dc.quantity,dc.scryfall_id,dc.set_code,dc.collector_number,
                           dc.category,dc.finish,COALESCE(dc.any_printing,0) AS any_printing,
+                          COALESCE(dc.proxy_status,'none') AS proxy_status,
                           COALESCE(NULLIF(dc.tcgplayer_id,''), NULLIF(cpm.tcgplayer_id,'')) AS resolved_tcgplayer_id,
                           dc.role_tags_json,cm.oracle_id AS card_oracle_id
                    FROM deck_cards dc
@@ -7588,6 +7594,7 @@ def deck_comparison(deck_id: int, owner: str, fuzzy: bool = False) -> tuple[list
             "scryfall_id": card.get("scryfall_id"), "set_code": card.get("set_code"),
             "collector_number": card.get("collector_number"), "finish": normalize_finish(card.get("finish")),
             "any_printing": bool(card.get("any_printing")),
+            "proxy_status": str(card.get("proxy_status") or "none"),
             "tcgplayer_id": card.get("resolved_tcgplayer_id"),
             "image_url": scryfall_image_url(card.get("scryfall_id")), "fuzzy": fuzzy,
             "sources": sources, "availability_status": row_status,
@@ -7713,6 +7720,7 @@ def decks_import():
     source_url = str(request.form.get("source_url") or "").strip()
     pasted = request.form.get("deck_text") or ""
     deck_name = str(request.form.get("deck_name") or "").strip()[:200]
+    deck_format = " ".join(str(request.form.get("deck_format") or "").split())[:40]
     include_extra = bool(request.form.get("include_extra"))
     add_inventory = bool(request.form.get("add_inventory"))
     store_free = bool(request.form.get("store_free"))
@@ -7722,6 +7730,7 @@ def decks_import():
     source_file = request.files.get("deck_file")
     imported_tags: list[str] = []
     uploaded_payload: dict[str, Any] | None = None
+    payload: dict[str, Any] | None = None
     try:
         if source_url:
             archidekt_id = _extract_archidekt_id(source_url)
@@ -7778,6 +7787,14 @@ def decks_import():
             cards = parse_text_decklist(pasted)
             source = "text"
             deck_name = deck_name or "Imported Deck"
+        if payload is None and uploaded_payload is not None:
+            payload = uploaded_payload
+        if not deck_format and isinstance(payload, dict):
+            source_format = payload.get("format") or payload.get("formatName") or payload.get("format_name")
+            if isinstance(source_format, dict):
+                source_format = source_format.get("name") or source_format.get("label")
+            if isinstance(source_format, str):
+                deck_format = " ".join(source_format.split())[:40]
         if not cards:
             raise ValueError("No cards were found in the decklist.")
         deck_tags = _clean_tag_list(imported_tags + _clean_tag_list(request.form.get("deck_tags") or ""))
@@ -7842,6 +7859,7 @@ def decks_import():
                     cards=cards,
                     deck_tags=deck_tags,
                     person_name=deck_person,
+                    format_name=deck_format or None,
                     add_inventory=add_inventory,
                     inventory_owner=owner,
                     location=location or "Free",
@@ -7884,7 +7902,7 @@ def decks_import():
             merged["role_tags"] = _clean_tag_list(card.get("role_tags") or [])
             resolved_cards.append(merged)
         cards = resolved_cards
-        deck_db_id = save_deck(deck_name, source, source_url or None, cards, deck_tags=deck_tags, person_name=deck_person or None)
+        deck_db_id = save_deck(deck_name, source, source_url or None, cards, deck_tags=deck_tags, person_name=deck_person or None, format_name=deck_format or None)
         if add_inventory:
             target_location = location or "Free"
             target_deck_id = None if store_free else deck_db_id
@@ -7941,6 +7959,7 @@ def update_deck_settings(deck_id: int):
     if not name:
         return redirect(url_for("deck_view", deck_id=deck_id, message="Deck name cannot be empty."))
     tags = _clean_tag_list(request.form.get("deck_tags") or "")
+    deck_format = " ".join(str(request.form.get("format") or "").split())[:40] or None
     person_name = str(request.form.get("person_name") or "").strip()[:100]
     if not _can_manage_person_name(person_name):
         return redirect(url_for("deck_view", deck_id=deck_id, message="You cannot move this deck to a collection you do not manage."))
@@ -7952,7 +7971,8 @@ def update_deck_settings(deck_id: int):
         status = "error"
         try:
             status = pg_update_deck_settings(
-                conn, deck_id, name=name, tags=tags, person_name=person_name
+                conn, deck_id, name=name, tags=tags, person_name=person_name,
+                format_name=deck_format,
             )
             if status == "updated":
                 conn.commit()
@@ -7980,8 +8000,8 @@ def update_deck_settings(deck_id: int):
         conn.close()
         return redirect(url_for("deck_view", deck_id=deck_id, message="Every deck must have exactly one active owner."))
     conn.execute(
-        "UPDATE decklists SET name=?, tags_json=?, person_name=?, updated_at=? WHERE id=?",
-        (name, json.dumps(tags, ensure_ascii=False), person_name, datetime.now(timezone.utc).isoformat(), deck_id),
+        "UPDATE decklists SET name=?, tags_json=?, person_name=?, format=?, updated_at=? WHERE id=?",
+        (name, json.dumps(tags, ensure_ascii=False), person_name, deck_format, datetime.now(timezone.utc).isoformat(), deck_id),
     )
     conn.commit()
     conn.close()
@@ -8274,6 +8294,10 @@ def edit_deck_card(deck_id:int, card_id:int):
         role_tags = _clean_tag_list(request.form.get("role_tags") or "")
         finish = normalize_finish(request.form.get("finish"))
         any_printing = str(request.form.get("any_printing") or "0").strip().lower() in {"1", "true", "yes", "on"}
+        proxy_status_raw = str(request.form.get("proxy_status") or "").strip().lower()
+        if proxy_status_raw and proxy_status_raw not in {"none", "wanted", "proxied"}:
+            return redirect(url_for("deck_view", deck_id=deck_id, message="Choose a valid proxy status."))
+        proxy_status = proxy_status_raw or None
         scryfall_id = str(request.form.get("scryfall_id") or "").strip() or None
         tcgplayer_id = _normalize_tcgplayer_id(request.form.get("tcgplayer_id"))
 
@@ -8293,6 +8317,7 @@ def edit_deck_card(deck_id:int, card_id:int):
                     "role_tags": role_tags,
                     "finish": finish,
                     "any_printing": any_printing,
+                    "proxy_status": proxy_status,
                     "scryfall_id": scryfall_id,
                     "tcgplayer_id": tcgplayer_id,
                 },
@@ -8329,6 +8354,10 @@ def edit_deck_card(deck_id:int, card_id:int):
     role_tags = _clean_tag_list(request.form.get("role_tags") or "")
     finish=normalize_finish(request.form.get("finish"))
     any_printing = request.form.get("any_printing", "0").strip().lower() in {"1", "true", "yes", "on"}
+    proxy_status_raw = str(request.form.get("proxy_status") or "").strip().lower()
+    if proxy_status_raw and proxy_status_raw not in {"none", "wanted", "proxied"}:
+        return redirect(url_for("deck_view", deck_id=deck_id, message="Choose a valid proxy status."))
+    proxy_status = proxy_status_raw or None
     scryfall_id=str(request.form.get("scryfall_id") or "").strip() or None
     tcgplayer_id=_normalize_tcgplayer_id(request.form.get("tcgplayer_id"))
 
@@ -8346,9 +8375,9 @@ def edit_deck_card(deck_id:int, card_id:int):
     if not conn.execute("SELECT 1 FROM decklists WHERE id=?",(deck_id,)).fetchone():
         conn.close(); return redirect(url_for("decks_page",message="Deck not found."))
     conn.execute(
-        """UPDATE deck_cards SET name=?,quantity=?,scryfall_id=?,set_code=?,collector_number=?,category=?,finish=?,tcgplayer_id=?,role_tags_json=?,any_printing=?
+        """UPDATE deck_cards SET name=?,quantity=?,scryfall_id=?,set_code=?,collector_number=?,category=?,finish=?,tcgplayer_id=?,role_tags_json=?,any_printing=?,proxy_status=COALESCE(?,proxy_status)
            WHERE id=? AND deck_id=?""",
-        (name,qty,scryfall_id,set_code,collector,category,finish,tcgplayer_id,json.dumps(role_tags, ensure_ascii=False),int(any_printing),card_id,deck_id),
+        (name,qty,scryfall_id,set_code,collector,category,finish,tcgplayer_id,json.dumps(role_tags, ensure_ascii=False),int(any_printing),proxy_status,card_id,deck_id),
     )
     conn.execute("UPDATE decklists SET updated_at=? WHERE id=?",(datetime.now(timezone.utc).isoformat(),deck_id))
     conn.commit(); conn.close()
@@ -8473,6 +8502,122 @@ def delete_deck_card(deck_id:int, card_id:int):
         conn.execute("UPDATE decklists SET updated_at=? WHERE id=?",(datetime.now(timezone.utc).isoformat(),deck_id))
     conn.commit(); conn.close()
     return redirect(url_for("deck_view",deck_id=deck_id,message=("Removed card from deck." if cur.rowcount else "Deck card not found.")))
+
+
+
+@app.post("/decks/<int:deck_id>/cards/bulk")
+@admin_required
+def bulk_update_deck_cards(deck_id: int):
+    """Apply deck-card-only bulk edits; client IDs are always scoped to this deck."""
+    if not _can_manage_deck(deck_id):
+        return redirect(url_for("decks_page", message="You can only change decks assigned to collections you manage."))
+
+    requested_ids = request.form.getlist("card_ids")
+    card_ids: list[int] = []
+    for raw in requested_ids[:500]:
+        try:
+            card_id = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if card_id > 0 and card_id not in card_ids:
+            card_ids.append(card_id)
+    if not card_ids:
+        return redirect(url_for("deck_view", deck_id=deck_id, message="Select at least one deck card first."))
+
+    action = str(request.form.get("action") or "").strip().lower()
+    if action == "proxy_status":
+        value = str(request.form.get("proxy_status") or "").strip().lower()
+        if value not in {"none", "wanted", "proxied"}:
+            return redirect(url_for("deck_view", deck_id=deck_id, message="Choose a valid proxy status."))
+        column, update_value = "proxy_status", value
+    elif action == "section":
+        value = " ".join(str(request.form.get("category") or "").replace("\x00", "").split())[:100]
+        if not value:
+            return redirect(url_for("deck_view", deck_id=deck_id, message="Choose a deck section."))
+        column, update_value = "category", value
+    else:
+        return redirect(url_for("deck_view", deck_id=deck_id, message="Choose a supported bulk action."))
+
+    conn = _account_connection()
+    try:
+        table = _account_table("deck_cards")
+        game_filter = " AND game_id='mtg'" if DATABASE_BACKEND == "postgres" else ""
+        marks = ", ".join("?" for _ in card_ids)
+        cursor = conn.execute(
+            f"UPDATE {table} SET {column} = ? WHERE deck_id = ? AND id IN ({marks}){game_filter}",
+            [update_value, deck_id, *card_ids],
+        )
+        updated = max(0, int(cursor.rowcount or 0))
+        if updated:
+            if DATABASE_BACKEND == "postgres":
+                conn.execute(
+                    "UPDATE app.decklists SET updated_at = now() WHERE id = ? AND game_id = 'mtg'",
+                    (deck_id,),
+                )
+            else:
+                conn.execute(
+                    "UPDATE decklists SET updated_at = ? WHERE id = ?",
+                    (datetime.now(timezone.utc).isoformat(), deck_id),
+                )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        app.logger.exception("Deck-card bulk update failed")
+        return redirect(url_for("deck_view", deck_id=deck_id, message="The bulk update failed; no changes were saved."))
+    finally:
+        conn.close()
+
+    action_label = "proxy status" if action == "proxy_status" else "deck section"
+    return redirect(url_for(
+        "deck_view", deck_id=deck_id,
+        message=f"Updated {updated} selected card row(s): {action_label} set to {update_value}.",
+    ))
+
+
+@app.get("/decks/<int:deck_id>/proxies.csv")
+@admin_required
+def deck_proxy_csv(deck_id: int):
+    """Export only cards explicitly marked wanted for proxying."""
+    if not _can_access_deck(deck_id):
+        return "You do not have access to this deck.", 403
+
+    conn = _account_connection()
+    try:
+        table = _account_table("deck_cards")
+        game_filter = " AND game_id='mtg'" if DATABASE_BACKEND == "postgres" else ""
+        rows = conn.execute(
+            f"""
+            SELECT name, quantity, scryfall_id, set_code, collector_number,
+                   category, finish, proxy_status
+            FROM {table}
+            WHERE deck_id = ? AND proxy_status = 'wanted'{game_filter}
+            ORDER BY lower(COALESCE(category, '')), lower(name), id
+            """,
+            (deck_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow([
+        "quantity", "name", "set_code", "collector_number",
+        "scryfall_id", "finish", "section",
+    ])
+    for row in rows:
+        writer.writerow([
+            row["quantity"], row["name"], row["set_code"] or "",
+            row["collector_number"] or "", row["scryfall_id"] or "",
+            normalize_finish(row["finish"]), row["category"] or "Mainboard",
+        ])
+    response = send_file(
+        io.BytesIO(output.getvalue().encode("utf-8-sig")),
+        mimetype="text/csv; charset=utf-8",
+        as_attachment=True,
+        download_name=f"deck_{deck_id}_proxy-list.csv",
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _deck_available_free_rows(conn: sqlite3.Connection, deck_card: sqlite3.Row, owner: str, fuzzy: bool = False):
