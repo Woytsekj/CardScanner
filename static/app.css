@@ -2123,3 +2123,36 @@ tr.is-active { outline: 2px solid var(--cyan); outline-offset: 1px; border-radiu
   .deck-card-workspace-grid[data-view="list"] .deck-workspace-card-copy { grid-template-columns:minmax(0,1fr); }
   .deck-card-workspace-grid[data-view="list"] .deck-card-edit-button { grid-column:1; grid-row:auto; width:100%; }
 }
+
+
+/* On narrow screens, the contextual controls become a thumb-friendly bottom sheet. */
+.deck-context-mobile-toggle { display:none; }
+@media (max-width:850px) {
+  .deck-workspace { padding-bottom:58px; }
+  .deck-context-panel {
+    position:fixed;
+    z-index:1100;
+    left:10px;
+    right:10px;
+    bottom:max(10px,env(safe-area-inset-bottom));
+    top:auto;
+    max-height:min(72dvh,560px);
+    overflow:auto;
+    order:initial;
+    transform:translateY(calc(100% - 58px));
+    transition:transform .2s ease;
+  }
+  .deck-context-panel.is-expanded { transform:translateY(0); }
+  .deck-context-mobile-toggle {
+    display:flex;
+    width:100%;
+    min-height:42px;
+    justify-content:center;
+    margin:0 0 12px;
+  }
+  .deck-context-panel:not(.is-expanded) > section { display:none; }
+  .deck-context-panel.is-expanded > section { display:block; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .deck-context-panel { transition:none; }
+}

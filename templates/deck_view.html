@@ -158,6 +158,7 @@
     <p id="deckWorkspaceSearchEmpty" class="empty" hidden>No deck cards match the current search and proxy filter.</p>
   </div>
   <aside class="deck-context-panel" aria-label="Deck actions and selected-card actions">
+    <button type="button" class="button secondary deck-context-mobile-toggle" id="deckContextMobileToggle" aria-expanded="false">Deck actions</button>
     <section id="deckContextEmpty"><span class="panel-eyebrow">Deck workspace</span><h3>Deck overview</h3>
       <div class="deck-context-stats"><div><span>Required</span><strong>{{ stats.required }}</strong></div><div><span>Assigned</span><strong>{{ stats.assigned }}</strong></div><div><span>Still need</span><strong>{{ stats.missing }}</strong></div></div>
       <div class="deck-context-actions">
@@ -194,7 +195,18 @@
   const bulkAction = document.getElementById('deckBulkAction');
   const proxyField = document.getElementById('deckBulkProxyField');
   const sectionField = document.getElementById('deckBulkSectionField');
+  const contextPanel = document.querySelector('.deck-context-panel');
+  const mobileToggle = document.getElementById('deckContextMobileToggle');
   const selectedBoxes = () => boxes.filter(box => box.checked);
+  const setMobileContextExpanded = expanded => {
+    if (!contextPanel || !mobileToggle) return;
+    contextPanel.classList.toggle('is-expanded', expanded);
+    mobileToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    mobileToggle.textContent = expanded ? 'Hide deck actions' : 'Deck actions';
+  };
+  mobileToggle?.addEventListener('click', () => {
+    setMobileContextExpanded(!contextPanel?.classList.contains('is-expanded'));
+  });
   function syncSelection() {
     const selected = selectedBoxes();
     if (count) count.textContent = String(selected.length);
@@ -202,6 +214,7 @@
     if (contextEmpty) contextEmpty.hidden = selected.length > 0;
     if (contextSelection) contextSelection.hidden = selected.length === 0;
     if (editSelected) editSelected.hidden = selected.length !== 1;
+    if (window.matchMedia('(max-width: 850px)').matches) setMobileContextExpanded(selected.length > 0);
     if (bulkApply) bulkApply.disabled = selected.length === 0;
     if (contextNames) contextNames.textContent = selected.length === 1
       ? (selected[0].closest('[data-deck-card]')?.querySelector('.deck-workspace-card-name')?.textContent || 'One card selected')

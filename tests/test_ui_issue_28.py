@@ -182,6 +182,49 @@ class Issue28UIFoundationTests(unittest.TestCase):
         self.assertIn('<section class="admin-panel stored-decks-panel">', source)
         self.assertIn("deck-dashboard-grid", source)
 
+
+    def test_deck_workspace_supports_separate_card_details_and_selection(self):
+        source = self.read("templates/deck_view.html")
+        inventory = self.read("templates/index.html")
+        self.assertIn('data-deck-view="grid"', source)
+        self.assertIn('data-deck-view="list"', source)
+        self.assertIn('data-deck-card-select', source)
+        self.assertIn('id="deckContextEmpty"', source)
+        self.assertIn('id="deckContextSelection"', source)
+        self.assertIn('id="deckBulkForm"', source)
+        self.assertIn("card_detail=item.scryfall_id", source)
+        self.assertIn("deckRequestedCardId", inventory)
+
+    def test_deck_workspace_mobile_context_drawer_and_proxy_states_are_present(self):
+        source = self.read("templates/deck_view.html")
+        css = self.read("static/app.css")
+        for state in ("none", "wanted", "proxied"):
+            with self.subTest(state=state):
+                self.assertIn(state, source)
+        self.assertIn('id="deckContextMobileToggle"', source)
+        self.assertIn("deck-context-panel.is-expanded", css)
+        self.assertIn("translateY(calc(100% - 58px))", css)
+        self.assertIn("safe-area-inset-bottom", css)
+        self.assertIn('id="deckProxyFilter"', source)
+        self.assertIn("deck_proxy_csv", source)
+
+    def test_deck_dashboard_keeps_all_import_options_and_exposes_format(self):
+        source = self.read("templates/decks.html")
+        self.assertIn('name="source_url"', source)
+        self.assertIn('name="deck_file"', source)
+        self.assertIn('name="deck_text"', source)
+        self.assertIn("Archidekt", source)
+        self.assertIn("Moxfield", source)
+        self.assertIn('name="deck_format"', source)
+        self.assertIn("deck-format-pill", source)
+
+    def test_price_history_curves_are_smooth_and_preserve_missing_gaps(self):
+        history = self.read("static/price-history.js")
+        self.assertIn("Fritsch-Carlson", history)
+        self.assertIn("flushRun()", history)
+        self.assertIn("path += " + chr(96) + "C ", history)
+        self.assertNotIn("path += " + chr(96) + "H ", history)
+
     def test_search_guide_documents_supported_local_operators(self):
         guide = self.read("templates/search_guide.html")
         for operator in ("set:", "cn:", "name:", "t:", "o:", "c:g", "r&gt;=", "is:foil",
