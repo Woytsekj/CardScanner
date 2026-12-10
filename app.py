@@ -8354,6 +8354,10 @@ def edit_deck_card(deck_id:int, card_id:int):
     role_tags = _clean_tag_list(request.form.get("role_tags") or "")
     finish=normalize_finish(request.form.get("finish"))
     any_printing = request.form.get("any_printing", "0").strip().lower() in {"1", "true", "yes", "on"}
+    proxy_status_raw = str(request.form.get("proxy_status") or "").strip().lower()
+    if proxy_status_raw and proxy_status_raw not in {"none", "wanted", "proxied"}:
+        return redirect(url_for("deck_view", deck_id=deck_id, message="Choose a valid proxy status."))
+    proxy_status = proxy_status_raw or None
     scryfall_id=str(request.form.get("scryfall_id") or "").strip() or None
     tcgplayer_id=_normalize_tcgplayer_id(request.form.get("tcgplayer_id"))
 
