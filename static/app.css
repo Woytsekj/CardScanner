@@ -2220,7 +2220,23 @@ tr.is-active { outline: 2px solid var(--cyan); outline-offset: 1px; border-radiu
 }
 .deck-card-inspector .oracle-detail-image {
   max-height:42vh;
-  cursor:default;
+  cursor:zoom-in;
+}
+.deck-card-inspector .card-image-zoom-trigger {
+  display:block;
+  width:100%;
+  padding:0;
+  border:0;
+  border-radius:10px;
+  background:transparent;
+  cursor:zoom-in;
+}
+.deck-card-inspector .card-image-zoom-trigger:focus-visible {
+  outline:2px solid var(--cyan);
+  outline-offset:3px;
+}
+.deck-card-inspector .card-image-zoom-trigger[hidden] {
+  display:none !important;
 }
 .deck-card-inspector .deck-inspector-image-placeholder {
   display:grid;
