@@ -125,6 +125,13 @@
       </div>
     </div>
     <div class="deck-select-all-row"><label class="check-row"><input id="deckSelectAllVisible" type="checkbox"> Select visible cards</label><span class="subtle"><strong id="deckSelectedCount">0</strong> selected</span></div>
+    <div class="deck-source-legend deck-workspace-availability-legend" aria-label="Inventory source color legend">
+      <span class="deck-state current"><i aria-hidden="true"></i>Green · Assigned to this deck</span>
+      <span class="deck-state free"><i aria-hidden="true"></i>Yellow · Owner's free pool</span>
+      <span class="deck-state other-deck"><i aria-hidden="true"></i>Blue · Owner's other deck</span>
+      <span class="deck-state other-owner"><i aria-hidden="true"></i>Purple · Another person's card</span>
+      <span class="deck-state missing"><i aria-hidden="true"></i>Red · Need to buy</span>
+    </div>
     <div id="deckCardGrid" class="deck-card-workspace-grid" data-view="grid">
       {% for item in comparison %}
       <article class="deck-workspace-card" data-deck-card data-card-id="{{ item.id }}" data-proxy-status="{{ item.proxy_status or 'none' }}"
@@ -142,7 +149,23 @@
           <div class="deck-tag-list">{% for tag in item.role_tags %}<span class="deck-tag">{{ tag }}</span>{% endfor %}</div>
           <div class="deck-workspace-card-status">
             {% if item.proxy_status == 'wanted' %}<span class="deck-proxy-status wanted">Proxy wanted</span>{% elif item.proxy_status == 'proxied' %}<span class="deck-proxy-status proxied">Already proxied</span>{% else %}<span class="deck-proxy-status none">No proxy status</span>{% endif %}
-            <span class="deck-availability-status status-{{ item.availability_status }}">{{ item.availability_label }}</span>
+          </div>
+          <div class="deck-availability-sources" aria-label="Inventory sources for {{ item.name }}">
+            {% if item.assigned %}
+            <span class="deck-availability-chip current" title="{% for source in item.sources if source.status == 'current' %}{{ source.allocated }} × {{ source.owner }} · {{ source.location }}; {% endfor %}"><i aria-hidden="true"></i><strong>{{ item.assigned }}</strong> Assigned</span>
+            {% endif %}
+            {% if item.free_available %}
+            <span class="deck-availability-chip free" title="{% for source in item.sources if source.status == 'free' %}{{ source.quantity }} × {{ source.owner }} · Free pool · {{ source.location }}; {% endfor %}"><i aria-hidden="true"></i><strong>{{ item.free_available }}</strong> Free</span>
+            {% endif %}
+            {% if item.other_deck_available %}
+            <span class="deck-availability-chip other-deck" title="{% for source in item.sources if source.status == 'other-deck' %}{{ source.quantity }} × {{ source.owner }} · {{ source.deck_name }} · {{ source.location }}; {% endfor %}"><i aria-hidden="true"></i><strong>{{ item.other_deck_available }}</strong> Other deck</span>
+            {% endif %}
+            {% if item.other_people_available %}
+            <span class="deck-availability-chip other-owner" title="{% for source in item.sources if source.status == 'other-owner' %}{{ source.quantity }} × {{ source.owner }} · {{ source.location }}; {% endfor %}"><i aria-hidden="true"></i><strong>{{ item.other_people_available }}</strong> Other owner</span>
+            {% endif %}
+            {% if item.missing %}
+            <span class="deck-availability-chip missing"><i aria-hidden="true"></i><strong>{{ item.missing }}</strong> Need to buy</span>
+            {% endif %}
           </div>
           {% if deck_editable %}<button type="button" class="button secondary deck-card-edit-button" data-deck-edit
             data-card-id="{{ item.id }}" data-name="{{ item.name }}" data-quantity="{{ item.required }}"
