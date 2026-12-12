@@ -119,6 +119,7 @@ def fetch_deck_comparison_data(conn, deck_id: int):
             dc.category,
             dc.finish,
             dc.any_printing,
+            dc.proxy_status,
             COALESCE(
                 NULLIF(dc.tcgplayer_id, ''),
                 NULLIF(tcg.target_external_product_id, ''),

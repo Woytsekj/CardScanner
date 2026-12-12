@@ -1,0 +1,123 @@
+<div id="deckCardInspectorBackdrop" class="deck-card-inspector-backdrop" hidden></div>
+<aside id="deckCardInspector" class="oracle-dialog deck-card-inspector" data-display-mode="sidebar"
+       role="dialog" aria-modal="true" aria-labelledby="oracleTitle" aria-hidden="true" hidden>
+  <div class="card-detail-panel-heading">
+    <div><span class="panel-eyebrow">{{ card_inspector_eyebrow|default("Card") }}</span><h2 id="oracleTitle">Card Details</h2></div>
+    <button class="dialog-close" id="closeDeckCardInspector" type="button" aria-label="Close card details">×</button>
+  </div>
+  <div class="oracle-detail-layout">
+    <div class="oracle-detail-image-column">
+      <div class="oracle-detail-image-wrap">
+        <button type="button" id="oracleImageZoomTrigger" class="card-image-zoom-trigger"
+                aria-label="Enlarge card artwork" title="Click to enlarge artwork" hidden>
+          <img id="oracleCardImage" class="oracle-detail-image" src="" alt="" hidden>
+        </button>
+        <div id="oracleCardImagePlaceholder" class="deck-inspector-image-placeholder">Loading card artwork…</div>
+      </div>
+      <div id="oracleFaceControls" class="oracle-face-controls" hidden aria-label="Card face"></div>
+      <div class="oracle-rotate-controls" role="group" aria-label="Rotate card image">
+        <button type="button" class="button secondary" id="oracleRotateLeft" title="Rotate left">↶</button>
+        <button type="button" class="button secondary" id="oracleRotateReset">Reset</button>
+        <button type="button" class="button secondary" id="oracleRotateRight" title="Rotate right">↷</button>
+      </div>
+    </div>
+    <div class="oracle-detail-content">
+      <div id="oracleSubtitle" class="subtle"></div>
+      <div class="card-detail-printing">
+        <div id="oraclePrintingLine" class="subtle"></div>
+        <div id="oracleCollectionLine" class="subtle"></div>
+        <div class="card-detail-price-row">
+          <strong id="oracleUnitPrice">Per-card price unavailable</strong>
+          <a id="oracleTcgplayerLink" class="button secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>View on TCGplayer ↗</a>
+        </div>
+      </div>
+
+    </div>
+  </div>
+        <section id="deckInspectorInventoryPanel" class="deck-inspector-inventory-panel" hidden aria-label="Matching inventory copies">
+        <div class="deck-inspector-inventory-heading">
+          <div><h3>Where copies are located</h3><p class="subtle">Owner, deck assignment, and physical storage location.</p></div>
+        </div>
+        <div class="deck-inspector-source-filters" role="group" aria-label="Filter inventory sources">
+          <button type="button" class="button secondary active" data-inspector-source-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="button secondary" data-inspector-source-filter="current" aria-pressed="false">This deck</button>
+          <button type="button" class="button secondary" data-inspector-source-filter="free" aria-pressed="false">Free pool</button>
+          <button type="button" class="button secondary" data-inspector-source-filter="other-deck" aria-pressed="false">Other decks</button>
+          <button type="button" class="button secondary" data-inspector-source-filter="other-owner" aria-pressed="false">Other owners</button>
+        </div>
+        <div id="deckInspectorInventoryList" class="deck-inspector-inventory-list"></div>
+      </section>
+  <section class="card-detail-history-panel" aria-label="Card price history">
+    <div class="card-detail-history-heading">
+      <div><h3>Price history</h3><span class="subtle">TCGCSV market observations</span></div>
+      <button type="button" class="button secondary history-expand-button" id="expandCardDetailHistory" aria-haspopup="dialog">Expand chart ↗</button>
+    </div>
+    <div class="history-range-buttons" id="cardDetailHistoryRanges">
+      <button type="button" class="button secondary card-detail-history-range" data-days="3">3 Days</button>
+      <button type="button" class="button secondary card-detail-history-range" data-days="7">1 Week</button>
+      <button type="button" class="button secondary card-detail-history-range" data-days="30">1 Month</button>
+      <button type="button" class="button secondary card-detail-history-range active" data-days="90">3 Months</button>
+      <button type="button" class="button secondary card-detail-history-range" data-days="180">6 Months</button>
+      <button type="button" class="button secondary card-detail-history-range" data-days="365">1 Year</button>
+    </div>
+    <label class="history-metric-control">Price metric
+      <select id="cardDetailHistoryMetric">
+        <option value="market" selected>Market</option><option value="low">Low</option>
+        <option value="mid">Mid</option><option value="high">High</option>
+        <option value="direct_low">Direct low</option>
+      </select>
+    </label>
+    <div id="cardDetailHistoryStats" class="history-stats"></div>
+    <div id="cardDetailHistoryStatus" class="status" role="status" aria-live="polite"></div>
+    <div class="history-chart-wrap"><svg id="cardDetailPriceHistoryChart" viewBox="0 0 820 360" role="group" aria-label="Selected card price history chart"></svg></div>
+    <div id="cardDetailHistoryLegend" class="chart-legend"></div>
+  </section>
+  <div class="oracle-detail-content oracle-detail-secondary-content">
+    <div id="oracleTypeLine" class="oracle-type-line"></div>
+    <div id="oracleManaCost" class="oracle-mana-cost"></div>
+    <pre id="oracleText" class="oracle-text"></pre>
+    <details id="oracleRulingsSection" class="oracle-rulings-section">
+      <summary><span>Rulings &amp; Rules Notes</span><span id="oracleRulingsCount" class="oracle-rulings-count">Expand to load</span></summary>
+      <div id="oracleRulingsList" class="oracle-rulings-list"><div class="subtle">Expand to load this card’s rulings.</div></div>
+    </details>
+    <h3>Tags</h3>
+    <div class="oracle-tag-section"><strong>Art tags</strong><div id="oracleArtTags" class="oracle-tag-list"></div></div>
+    <div class="oracle-tag-section"><strong>Oracle tags</strong><div id="oracleOracleTags" class="oracle-tag-list"></div></div>
+    <h3>Legality</h3>
+    <div id="oracleLegalities" class="legality-grid"></div>
+    <div id="oracleUpdated" class="subtle"></div>
+    <div id="oracleStatus" class="status" role="status" aria-live="polite"></div>
+  </div>
+</aside>
+<dialog id="deckCardImageZoomDialog" class="image-dialog" aria-label="Expanded card artwork">
+  <button class="dialog-close" type="button" id="closeDeckCardImageZoom" aria-label="Close enlarged card artwork">×</button>
+  <img id="deckCardLargeImage" src="" alt="">
+  <div id="deckCardLargeImageCaption" class="image-caption"></div>
+</dialog>
+<dialog id="cardDetailHistoryExpanded" class="history-expanded-dialog" aria-labelledby="cardDetailHistoryExpandedTitle">
+  <div class="history-expanded-heading">
+    <div><span class="panel-eyebrow">Card price history</span><h2 id="cardDetailHistoryExpandedTitle">Price history</h2></div>
+    <button type="button" class="dialog-close" id="closeCardDetailHistoryExpanded" aria-label="Close expanded price history">×</button>
+  </div>
+  <div class="history-expanded-controls">
+    <div class="history-range-buttons" aria-label="Expanded chart time range">
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="3">3 Days</button>
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="7">1 Week</button>
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="30">1 Month</button>
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="90">3 Months</button>
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="180">6 Months</button>
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="365">1 Year</button>
+    </div>
+    <label class="history-metric-control">Price metric
+      <select id="cardDetailExpandedHistoryMetric">
+        <option value="market" selected>Market</option><option value="low">Low</option>
+        <option value="mid">Mid</option><option value="high">High</option>
+        <option value="direct_low">Direct low</option>
+      </select>
+    </label>
+  </div>
+  <div id="cardDetailExpandedHistoryStats" class="history-stats"></div>
+  <div id="cardDetailExpandedHistoryStatus" class="status" role="status" aria-live="polite"></div>
+  <div class="history-chart-wrap expanded-history-chart-wrap"><svg id="cardDetailExpandedPriceHistoryChart" viewBox="0 0 820 360" role="group" aria-label="Expanded selected card price history chart"></svg></div>
+  <div id="cardDetailExpandedHistoryLegend" class="chart-legend"></div>
+</dialog>

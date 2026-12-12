@@ -59,6 +59,7 @@ def import_deck(
     cards: list[dict],
     deck_tags: list[str],
     person_name: str,
+    format_name: str | None = None,
     add_inventory: bool = False,
     inventory_owner: str = "Me",
     location: str = "Free",
@@ -109,9 +110,9 @@ def import_deck(
         """
         INSERT INTO app.decklists (
             game_id, name, source, source_url, created_at, updated_at,
-            tags_json, person_id, person_name
+            tags_json, person_id, person_name, format
         )
-        VALUES ('mtg', ?, ?, ?, ?, ?, ?::jsonb, ?, ?)
+        VALUES ('mtg', ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)
         RETURNING id
         """,
         (
@@ -123,6 +124,7 @@ def import_deck(
             Jsonb(clean_tags),
             deck_person["id"],
             deck_person["name"],
+            format_name,
         ),
     ).fetchone()
     deck_id = int(deck_row["id"])

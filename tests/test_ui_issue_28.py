@@ -182,6 +182,124 @@ class Issue28UIFoundationTests(unittest.TestCase):
         self.assertIn('<section class="admin-panel stored-decks-panel">', source)
         self.assertIn("deck-dashboard-grid", source)
 
+
+    def test_deck_workspace_supports_separate_card_details_and_selection(self):
+        source = self.read("templates/deck_view.html") + self.read("templates/_card_inspector.html")
+        inventory = self.read("templates/index.html")
+        self.assertIn('data-deck-view="grid"', source)
+        self.assertIn('data-deck-view="list"', source)
+        self.assertIn('data-deck-card-select', source)
+        self.assertIn('id="deckContextEmpty"', source)
+        self.assertIn('id="deckContextSelection"', source)
+        self.assertIn('id="deckBulkForm"', source)
+        self.assertIn('data-card-details-open', source)
+        self.assertIn('id="deckCardInspector"', source)
+        self.assertNotIn("card_detail=item.scryfall_id", source)
+        self.assertIn("deckRequestedCardId", inventory)
+
+    def test_deck_workspace_mobile_context_drawer_and_proxy_states_are_present(self):
+        source = self.read("templates/deck_view.html")
+        css = self.read("static/app.css")
+        for state in ("none", "wanted", "proxied"):
+            with self.subTest(state=state):
+                self.assertIn(state, source)
+        self.assertIn('id="deckContextMobileToggle"', source)
+        self.assertIn("deck-context-panel.is-expanded", css)
+        self.assertIn("translateY(calc(100% - 58px))", css)
+        self.assertIn("safe-area-inset-bottom", css)
+        self.assertIn('id="deckProxyFilter"', source)
+        self.assertIn("deck_proxy_csv", source)
+
+
+    def test_deck_cards_open_shared_details_in_place_and_hide_neutral_proxy_badge(self):
+        source = self.read("templates/deck_view.html") + self.read("templates/_card_inspector.html")
+        inspector = self.read("static/deck-card-inspector.js")
+        css = self.read("static/app.css")
+        self.assertIn('data-card-details-open', source)
+        self.assertIn('id="deckCardInspector"', source)
+        self.assertIn('id="deckCardInspectorBackdrop"', source)
+        self.assertIn("api/card-info/", inspector)
+        self.assertIn("api/card-rulings/", inspector)
+        self.assertIn("openCardDetailPriceHistory", inspector)
+        self.assertIn("api/card-rulings/", inspector)
+        self.assertIn(".deck-card-inspector.oracle-dialog", css)
+        app = self.read("app.py")
+        self.assertIn('item["price"] = price_row.get(normalize_finish(item.get("finish")))', app)
+        self.assertNotIn('<span class="deck-proxy-status none">No proxy status</span>', source)
+        self.assertNotIn('Proxy wanted</span>', source)
+        self.assertIn('Already proxied', source)
+        self.assertIn('To be proxied', source)
+        self.assertIn('class="deck-proxy-status wanted"', source)
+        proxy_filter = source.split('id="deckProxyFilter"', 1)[1].split("</select>", 1)[0]
+        self.assertNotIn('value="none"', proxy_filter)
+
+
+    def test_deck_inventory_source_chips_open_owner_and_deck_details(self):
+        source = self.read("templates/deck_view.html") + self.read("templates/_card_inspector.html")
+        inspector = self.read("static/deck-card-inspector.js")
+        css = self.read("static/app.css")
+        self.assertIn('data-sources="{{ item.sources|tojson|forceescape }}"', source)
+        self.assertIn('data-source-filter="other-deck"', source)
+        self.assertIn('data-source-filter="other-owner"', source)
+        self.assertIn('id="deckInspectorInventoryPanel"', source)
+        self.assertIn('data-inspector-source-filter="other-deck"', source)
+        self.assertIn('data-inspector-source-filter="other-owner"', source)
+        self.assertIn("source.deck_name", inspector)
+        self.assertIn("source.owner", inspector)
+        self.assertIn("source.location", inspector)
+        self.assertIn('id="oracleImageZoomTrigger"', source)
+        self.assertIn('id="deckCardImageZoomDialog"', source)
+        self.assertIn('id="deckCardLargeImage"', source)
+        self.assertIn("openEnlargedArtwork", inspector)
+        self.assertIn("imageZoomDialog.showModal()", inspector)
+        self.assertIn("closeImageZoomButton", inspector)
+        self.assertIn(".card-image-zoom-trigger", css)
+        self.assertIn("cursor:zoom-in", css)
+        self.assertIn(".deck-inspector-image-placeholder[hidden]", css)
+        self.assertIn("backdrop-filter:none", css)
+
+    def test_vending_uses_the_shared_card_details_sidebar(self):
+        source = self.read("templates/vending.html")
+        self.assertIn("deck-card-inspector.js", source)
+        self.assertIn("data-card-inspector-card", source)
+        self.assertIn("data-card-details-open", source)
+        self.assertIn("include '_card_inspector.html'", source)
+        self.assertNotIn('id="vendorOracleDialog"', source)
+
+    def test_deck_workspace_shows_color_coded_inventory_sources_on_cards(self):
+        source = self.read("templates/deck_view.html")
+        css = self.read("static/app.css")
+        self.assertIn('class="deck-source-legend deck-workspace-availability-legend"', source)
+        self.assertIn('class="deck-availability-sources"', source)
+        for field in ("item.assigned", "item.free_available", "item.other_deck_available",
+                      "item.other_people_available", "item.missing"):
+            with self.subTest(field=field):
+                self.assertIn(field, source)
+        for state in ("current", "free", "other-deck", "other-owner", "missing"):
+            with self.subTest(state=state):
+                self.assertIn(f'deck-availability-chip {state}', source)
+                self.assertIn(f'.deck-availability-chip.{state}', css)
+        self.assertIn('title="{% for source in item.sources', source)
+        self.assertIn('<details class="deck-allocation-details">', source)
+        self.assertNotIn('<details class="deck-allocation-details" open>', source)
+
+    def test_deck_dashboard_keeps_all_import_options_and_exposes_format(self):
+        source = self.read("templates/decks.html")
+        self.assertIn('name="source_url"', source)
+        self.assertIn('name="deck_file"', source)
+        self.assertIn('name="deck_text"', source)
+        self.assertIn("Archidekt", source)
+        self.assertIn("Moxfield", source)
+        self.assertIn('name="deck_format"', source)
+        self.assertIn("deck-format-pill", source)
+
+    def test_price_history_curves_are_smooth_and_preserve_missing_gaps(self):
+        history = self.read("static/price-history.js")
+        self.assertIn("Fritsch-Carlson", history)
+        self.assertIn("flushRun()", history)
+        self.assertIn("path += " + chr(96) + "C ", history)
+        self.assertNotIn("path += " + chr(96) + "H ", history)
+
     def test_search_guide_documents_supported_local_operators(self):
         guide = self.read("templates/search_guide.html")
         for operator in ("set:", "cn:", "name:", "t:", "o:", "c:g", "r&gt;=", "is:foil",

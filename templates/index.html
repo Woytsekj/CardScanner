@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.20.0') }}">
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
 <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
-<script src="{{ url_for('static', filename='price-history.js', v='39.15.0') }}" defer></script>
+<script src="{{ url_for('static', filename='price-history.js', v='39.18.0') }}" defer></script>
 </head>
 <body data-inventory-mode="browse">
   {% set page_title = 'Inventory' %}
@@ -1011,6 +1011,12 @@ async function openOracle(sid, name, imageUrl = '', cardMeta = {}) {
   } catch (_) {
     if (requestId === activeOracleRequest) oracleStatus.textContent = 'Could not load cached metadata.';
   }
+}
+const deckRequestedParams = new URLSearchParams(window.location.search);
+const deckRequestedCardId = deckRequestedParams.get('card_detail');
+if (deckRequestedCardId) {
+  const deckRequestedCardName = deckRequestedParams.get('card_name') || 'Selected card';
+  window.requestAnimationFrame(() => openOracle(deckRequestedCardId, deckRequestedCardName));
 }
 const cardDetailResizeHandle = document.getElementById('cardDetailResizeHandle');
 const CARD_DETAIL_WIDTH_MIN = 400;

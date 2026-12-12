@@ -334,6 +334,126 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
         self.assertEqual(conn.execute("SELECT person_name FROM decklists WHERE id=?", (deck_id,)).fetchone()[0], "Friend")
         conn.close()
 
+    def test_proxy_status_bulk_update_is_deck_scoped_and_export_preserves_identity(self) -> None:
+        deck_id = self.add_deck("Proxy workflow deck")
+        other_deck_id = self.add_deck("Unrelated proxy deck")
+        self.add_requirement(deck_id, name="Sol Ring", quantity=2, sid="sol-ring-printing")
+        self.add_requirement(deck_id, name="Arcane Signet", quantity=1, sid="arcane-signet-printing")
+        self.add_requirement(other_deck_id, name="Protected card", quantity=3, sid="protected-printing")
+
+        conn = self.connect()
+        first_id = int(conn.execute(
+            "SELECT id FROM deck_cards WHERE deck_id=? AND name='Sol Ring'", (deck_id,)
+        ).fetchone()["id"])
+        second_id = int(conn.execute(
+            "SELECT id FROM deck_cards WHERE deck_id=? AND name='Arcane Signet'", (deck_id,)
+        ).fetchone()["id"])
+        other_id = int(conn.execute(
+            "SELECT id FROM deck_cards WHERE deck_id=? AND name='Protected card'", (other_deck_id,)
+        ).fetchone()["id"])
+        conn.close()
+
+        response = self.client.post(
+            f"/decks/{deck_id}/cards/bulk",
+            data={
+                "csrf_token": self.csrf,
+                "action": "proxy_status",
+                "proxy_status": "wanted",
+                "card_ids": [str(first_id), str(second_id), str(other_id)],
+            },
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 302)
+
+        conn = self.connect()
+        statuses = {
+            int(row["id"]): row["proxy_status"]
+            for row in conn.execute(
+                "SELECT id,proxy_status FROM deck_cards WHERE id IN (?,?,?)",
+                (first_id, second_id, other_id),
+            ).fetchall()
+        }
+        conn.close()
+        self.assertEqual(statuses[first_id], "wanted")
+        self.assertEqual(statuses[second_id], "wanted")
+        self.assertEqual(statuses[other_id], "none")
+
+        export = self.client.get(f"/decks/{deck_id}/proxies.csv", base_url="http://localhost")
+        self.assertEqual(export.status_code, 200)
+        self.assertEqual(export.mimetype, "text/csv")
+        self.assertEqual(export.headers.get("Cache-Control"), "private, no-store")
+        payload = export.get_data(as_text=True)
+        self.assertIn("Sol Ring", payload)
+        self.assertIn("Arcane Signet", payload)
+        self.assertIn("sol-ring-printing", payload)
+        self.assertIn("arcane-signet-printing", payload)
+        self.assertIn("2", payload)
+        self.assertNotIn("Protected card", payload)
+
+    def test_proxy_status_validation_and_csrf_are_enforced(self) -> None:
+        deck_id = self.add_deck("Proxy security deck")
+        self.add_requirement(deck_id, name="Sol Ring", quantity=1, sid="sol-ring-security")
+        conn = self.connect()
+        card_id = int(conn.execute(
+            "SELECT id FROM deck_cards WHERE deck_id=? AND name='Sol Ring'", (deck_id,)
+        ).fetchone()["id"])
+        conn.close()
+
+        invalid = self.client.post(
+            f"/decks/{deck_id}/cards/bulk",
+            data={
+                "csrf_token": self.csrf,
+                "action": "proxy_status",
+                "proxy_status": "inventory-owned",
+                "card_ids": [str(card_id)],
+            },
+            base_url="http://localhost",
+        )
+        self.assertEqual(invalid.status_code, 302)
+        missing_csrf = self.client.post(
+            f"/decks/{deck_id}/cards/bulk",
+            data={"action": "proxy_status", "proxy_status": "wanted", "card_ids": [str(card_id)]},
+            base_url="http://localhost",
+        )
+        self.assertEqual(missing_csrf.status_code, 400)
+
+        conn = self.connect()
+        status = conn.execute(
+            "SELECT proxy_status FROM deck_cards WHERE id=?", (card_id,)
+        ).fetchone()["proxy_status"]
+        conn.close()
+        self.assertEqual(status, "none")
+
+    def test_proxy_status_individual_edit_accepts_only_known_values(self) -> None:
+        deck_id = self.add_deck("Single proxy edit")
+        self.add_requirement(deck_id, name="Sol Ring", quantity=1, sid="sol-ring-single")
+        conn = self.connect()
+        card_id = int(conn.execute(
+            "SELECT id FROM deck_cards WHERE deck_id=? AND name='Sol Ring'", (deck_id,)
+        ).fetchone()["id"])
+        conn.close()
+
+        response = self.client.post(
+            f"/decks/{deck_id}/cards/{card_id}/edit",
+            data={
+                "csrf_token": self.csrf,
+                "name": "Sol Ring",
+                "quantity": "1",
+                "category": "Mainboard",
+                "role_tags": "",
+                "finish": "normal",
+                "proxy_status": "proxied",
+            },
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 302)
+        conn = self.connect()
+        status = conn.execute(
+            "SELECT proxy_status FROM deck_cards WHERE id=?", (card_id,)
+        ).fetchone()["proxy_status"]
+        conn.close()
+        self.assertEqual(status, "proxied")
+
 
 if __name__ == "__main__":
     unittest.main()

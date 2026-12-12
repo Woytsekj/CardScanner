@@ -3,10 +3,11 @@
 <meta charset="utf-8">
 <meta name="csrf-token" content="{{ csrf_token }}"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vending · MTG Scanner Inventory</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.17.0') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.26.0') }}">
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
 <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
-<script src="{{ url_for('static', filename='price-history.js', v='39.12.4') }}" defer></script>
+<script src="{{ url_for('static', filename='price-history.js', v='39.26.0') }}" defer></script>
+<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.26.0') }}" defer></script>
 </head><body data-vending-mode="browse">
 {% set page_title = 'Vending' %}
 {% set page_subtitle = 'Sale-eligible cards across storage locations · ' ~ result_count|string ~ ' matching rows' %}
@@ -52,11 +53,17 @@
 {% endif %}
 <section class="vending-grid grid-view">
 {% for item in inventory %}
-<article class="grid-card vending-card" data-item-id="{{ item.id }}">
+<article class="grid-card vending-card" data-item-id="{{ item.id }}" data-card-inspector-card
+  data-scryfall-id="{{ item.scryfall_id or '' }}" data-card-name="{{ item.name }}"
+  data-image-url="{{ item.image_url or '' }}" data-tcgplayer-id="{{ item.tcgplayer_id or '' }}"
+  data-set-code="{{ item.set_code or '' }}" data-collector-number="{{ item.collector_number or '' }}"
+  data-finish="{{ item.finish or 'normal' }}" data-category="Vending" data-required="{{ item.quantity }}"
+  data-quantity="{{ item.quantity }}" data-owner="{{ item.owner }}" data-location="{{ item.location or 'Free' }}"
+  data-rarity="{{ item.rarity or '' }}" data-price="{{ '%.2f'|format(item.calculated_unit_price) }}">
   <label class="vendor-card-select"><input type="checkbox" class="vendor-select-checkbox" value="{{ item.id }}" aria-label="Select {{ item.name }} for printing"><span>Select</span></label>
-  <div class="grid-image-wrap">{% if item.image_url %}<img src="{{ item.image_url }}" class="grid-card-image vendor-oracle-image" alt="{{ item.name }}" data-scryfall="{{ item.scryfall_id or '' }}" data-name="{{ item.name|e }}" loading="lazy">{% else %}<div class="grid-card-image placeholder-thumb">—</div>{% endif %}</div>
+  <div class="grid-image-wrap"><button type="button" class="vendor-card-detail-trigger" data-card-details-open aria-label="View details for {{ item.name }}">{% if item.image_url %}<img src="{{ item.image_url }}" class="grid-card-image" alt="{{ item.name }}" loading="lazy">{% else %}<div class="grid-card-image placeholder-thumb">—</div>{% endif %}</button></div>
   <div class="grid-card-body">
-    <h3>{{ item.name }}</h3>
+    <h3><button type="button" class="vendor-card-name-trigger" data-card-details-open>{{ item.name }}</button></h3>
     {% if item.alternate_names %}<div class="alternate-name">{{ item.alternate_names }}</div>{% endif %}
     <div class="subtle">{{ item.set_code or '—' }} #{{ item.collector_number or '—' }} · {{ item.finish|capitalize }}</div>
     <div class="subtle">Storage: {{ item.location or 'Free' }}</div>
@@ -74,24 +81,8 @@
 {% else %}<div class="empty">No vending cards match the current filters.</div>{% endfor %}
 </section>
 </main>
-<dialog id="vendorOracleDialog" class="price-history-dialog oracle-dialog">
-  <button class="dialog-close" type="button" onclick="document.getElementById('vendorOracleDialog').close()">×</button>
-  <h2 id="vendorOracleTitle">Card Details</h2>
-  <div class="oracle-detail-layout">
-    <div class="oracle-detail-image-wrap"><img id="vendorOracleImage" class="oracle-detail-image" src="" alt=""></div>
-    <div class="oracle-detail-content">
-      <div id="vendorOracleSubtitle" class="subtle"></div>
-      <div id="vendorOracleTypeLine" class="oracle-type-line"></div>
-      <div id="vendorOracleManaCost" class="oracle-mana-cost"></div>
-      <pre id="vendorOracleText" class="oracle-text"></pre>
-      <h3>Tags</h3>
-      <div class="oracle-tag-section"><strong>Art tags</strong><div id="vendorOracleArtTags" class="oracle-tag-list"></div></div>
-      <div class="oracle-tag-section"><strong>Oracle tags</strong><div id="vendorOracleOracleTags" class="oracle-tag-list"></div></div>
-      <h3>Legality</h3><div id="vendorOracleLegalities" class="legality-grid"></div>
-      <div id="vendorOracleStatus" class="status"></div>
-    </div>
-  </div>
-</dialog>
+{% set card_inspector_eyebrow = 'Vending card' %}
+{% include '_card_inspector.html' %}
 <dialog id="priceHistoryDialog" class="price-history-dialog">
   <button class="dialog-close" type="button" onclick="closePriceHistory()">×</button>
   <h2 id="priceHistoryTitle">Price History</h2>
@@ -286,35 +277,6 @@ if (vendorSelectAll) vendorSelectAll.addEventListener('click', () => { if(docume
 if (vendorClearSelected) vendorClearSelected.addEventListener('click', () => { if(document.body.dataset.vendingMode!=='select') return; saveVendorSelection(new Set()); vendorSelection.resetAnchor(); syncVendorSelectionUI(); vendorSelection.refresh(); });
 if (vendorPrintLabels) vendorPrintLabels.addEventListener('click', () => { const ids=[...loadVendorSelection()]; if(!ids.length)return; window.location.href='{{ url_for("vending_labels") }}?ids='+encodeURIComponent(ids.join(',')); });
 
-// Vending uses the same compact, click-to-switch card detail panel as Inventory.
-const vd=document.getElementById('vendorOracleDialog');
-const vTitle=document.getElementById('vendorOracleTitle'), vSub=document.getElementById('vendorOracleSubtitle');
-const vType=document.getElementById('vendorOracleTypeLine'), vMana=document.getElementById('vendorOracleManaCost');
-const vText=document.getElementById('vendorOracleText'), vLeg=document.getElementById('vendorOracleLegalities');
-const vStatus=document.getElementById('vendorOracleStatus'), vTextPanel=document.getElementById('vendorOracleTextPanel');
-const vImagePanel=document.getElementById('vendorOracleImagePanel'), vImage=document.getElementById('vendorOracleImage'), vSwitch=document.getElementById('vendorOracleSwitch');
-function escapeVendorDetails(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function renderVendorTagList(container,tags,kind){
-  const values=Array.isArray(tags)?tags:[];
-  container.innerHTML=values.length?values.map(tag=>`<span class="oracle-tag-chip ${kind}">${escapeVendorDetails(tag)}</span>`).join(''):'<span class="subtle">No tags available.</span>';
-}
-document.querySelectorAll('.vendor-oracle-image').forEach(img=>img.addEventListener('click',async()=>{
-  if(document.body.dataset.vendingMode==='select')return;
-  const sid=img.dataset.scryfall||'';
-  vTitle.textContent=img.dataset.name||img.alt||'Card Details';
-  vSub.textContent='Loading cached metadata…';vType.textContent='';vMana.textContent='';vText.textContent='';
-  vLeg.innerHTML='';document.getElementById('vendorOracleArtTags').innerHTML='';document.getElementById('vendorOracleOracleTags').innerHTML='';
-  vStatus.textContent='';vImage.src=img.currentSrc||img.src;vImage.alt=img.alt||'';vd.showModal();
-  if(!sid){vSub.textContent='No Scryfall ID is available for this card.';return;}
-  try{
-    const r=await fetch('/api/card-info/'+encodeURIComponent(sid));const data=await r.json().catch(()=>({}));
-    if(!r.ok||!data.success){vStatus.textContent=data.error||'No cached Oracle metadata.';return;}
-    const c=data.card||{};vSub.textContent=c.colors?'Colors: '+c.colors:'';vType.textContent=c.type_line||'';vMana.textContent=c.mana_cost||'';vText.textContent=c.oracle_text||'No Oracle text.';
-    renderVendorTagList(document.getElementById('vendorOracleArtTags'),c.art_tags,'art');
-    renderVendorTagList(document.getElementById('vendorOracleOracleTags'),c.oracle_tags,'oracle');
-    const legal=c.legalities||{};vLeg.innerHTML=Object.keys(legal).sort((a,b)=>a.localeCompare(b)).map(k=>`<div class="legality-chip ${escapeVendorDetails(legal[k])}"><strong>${escapeVendorDetails(k)}</strong><span>${escapeVendorDetails(String(legal[k]).replace(/^./,m=>m.toUpperCase()))}</span></div>`).join('');
-  }catch(_){vStatus.textContent='Could not load cached metadata.';}
-}));
 const vendorBulkButton=document.getElementById('vendorApplyBulkEdit');
 if (vendorBulkButton) vendorBulkButton.addEventListener('click', async () => {
   const ids=[...loadVendorSelection()].map(Number).filter(Number.isFinite);
