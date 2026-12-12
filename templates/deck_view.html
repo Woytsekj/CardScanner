@@ -3,9 +3,11 @@
 <meta charset="utf-8">
 <meta name="csrf-token" content="{{ csrf_token }}"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ deck.name }} · MTG Scanner Inventory</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.22.0') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.23.0') }}">
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
 <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
+<script src="{{ url_for('static', filename='price-history.js', v='39.23.0') }}" defer></script>
+<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.23.0') }}" defer></script>
 </head><body>
 {% set page_title = deck.name %}
 {% set page_subtitle = (deck.format or 'Format not set') ~ ' · ' ~ deck.source|capitalize ~ ' · Deck for ' ~ (deck.person_name or selected_owner or 'Unassigned') %}
@@ -135,21 +137,26 @@
     <div id="deckCardGrid" class="deck-card-workspace-grid" data-view="grid">
       {% for item in comparison %}
       <article class="deck-workspace-card" data-deck-card data-card-id="{{ item.id }}" data-proxy-status="{{ item.proxy_status or 'none' }}"
+        data-scryfall-id="{{ item.scryfall_id or '' }}" data-card-name="{{ item.name }}" data-image-url="{{ item.image_url or '' }}"
+        data-tcgplayer-id="{{ item.tcgplayer_id or '' }}" data-set-code="{{ item.set_code or '' }}"
+        data-collector-number="{{ item.collector_number or '' }}" data-finish="{{ item.finish or 'normal' }}"
+        data-category="{{ item.category }}" data-required="{{ item.required }}"
+        data-price="{{ item.price or '' }}"
         data-search="{{ (item.name ~ ' ' ~ item.category ~ ' ' ~ (item.set_code or '') ~ ' ' ~ (item.collector_number or '') ~ ' ' ~ (item.role_tags|join(' ')))|lower }}"
         data-proxy-line="{{ item.required }} {{ item.name }}{% if item.set_code %} ({{ item.set_code }}){% endif %}{% if item.collector_number %} #{{ item.collector_number }}{% endif %}{% if item.finish == 'foil' %} [Foil]{% endif %}{% if item.scryfall_id %} [Scryfall: {{ item.scryfall_id }}]{% endif %}">
         <label class="deck-card-select" title="Select {{ item.name }}"><input type="checkbox" value="{{ item.id }}" data-deck-card-select aria-label="Select {{ item.name }}"><span>Select</span></label>
-        {% if item.scryfall_id %}<a class="deck-workspace-art" href="{{ url_for('index', card_detail=item.scryfall_id, card_name=item.name) }}" target="_blank" rel="noopener noreferrer" aria-label="Open details for {{ item.name }}">
-        {% else %}<a class="deck-workspace-art" href="{{ url_for('index', q=item.name) }}" target="_blank" rel="noopener noreferrer" aria-label="Search inventory for {{ item.name }}">{% endif %}
+        <button type="button" class="deck-workspace-art deck-card-detail-trigger" data-card-details-open aria-label="View details for {{ item.name }}">
           {% if item.image_url %}<img src="{{ item.image_url }}" alt="{{ item.name }}" loading="lazy">{% else %}<span class="deck-card-art-placeholder">No artwork</span>{% endif %}
-        </a>
+        </button>
         <div class="deck-workspace-card-copy">
-          {% if item.scryfall_id %}<a class="deck-workspace-card-name" href="{{ url_for('index', card_detail=item.scryfall_id, card_name=item.name) }}" target="_blank" rel="noopener noreferrer">{{ item.name }}</a>
-          {% else %}<a class="deck-workspace-card-name" href="{{ url_for('index', q=item.name) }}" target="_blank" rel="noopener noreferrer">{{ item.name }}</a>{% endif %}
+          <button type="button" class="deck-workspace-card-name deck-card-detail-trigger" data-card-details-open>{{ item.name }}</button>
           <div class="deck-workspace-card-meta">{{ item.required }} required · {{ item.category }} · {{ item.finish|capitalize }}</div>
           <div class="deck-tag-list">{% for tag in item.role_tags %}<span class="deck-tag">{{ tag }}</span>{% endfor %}</div>
+          {% if item.proxy_status == 'wanted' or item.proxy_status == 'proxied' %}
           <div class="deck-workspace-card-status">
-            {% if item.proxy_status == 'wanted' %}<span class="deck-proxy-status wanted">Proxy wanted</span>{% elif item.proxy_status == 'proxied' %}<span class="deck-proxy-status proxied">Already proxied</span>{% else %}<span class="deck-proxy-status none">No proxy status</span>{% endif %}
+            {% if item.proxy_status == 'wanted' %}<span class="deck-proxy-status wanted">Proxy wanted</span>{% elif item.proxy_status == 'proxied' %}<span class="deck-proxy-status proxied">Already proxied</span>{% endif %}
           </div>
+          {% endif %}
           <div class="deck-availability-sources" aria-label="Inventory sources for {{ item.name }}">
             {% if item.assigned %}
             <span class="deck-availability-chip current" title="{% for source in item.sources if source.status == 'current' %}{{ source.allocated }} × {{ source.owner }} · {{ source.location }}; {% endfor %}"><i aria-hidden="true"></i><strong>{{ item.assigned }}</strong> Assigned</span>
@@ -382,6 +389,109 @@
     </tbody></table>
   </div></section>
 </details>
+
+
+<div id="deckCardInspectorBackdrop" class="deck-card-inspector-backdrop" hidden></div>
+<aside id="deckCardInspector" class="oracle-dialog deck-card-inspector" data-display-mode="sidebar"
+       role="dialog" aria-modal="true" aria-labelledby="oracleTitle" aria-hidden="true" hidden>
+  <div class="card-detail-panel-heading">
+    <div><span class="panel-eyebrow">Deck card</span><h2 id="oracleTitle">Card Details</h2></div>
+    <button class="dialog-close" id="closeDeckCardInspector" type="button" aria-label="Close card details">×</button>
+  </div>
+  <div class="oracle-detail-layout">
+    <div class="oracle-detail-image-column">
+      <div class="oracle-detail-image-wrap">
+        <img id="oracleCardImage" class="oracle-detail-image" src="" alt="" hidden>
+        <div id="oracleCardImagePlaceholder" class="deck-inspector-image-placeholder">Loading card artwork…</div>
+      </div>
+      <div id="oracleFaceControls" class="oracle-face-controls" hidden aria-label="Card face"></div>
+      <div class="oracle-rotate-controls" role="group" aria-label="Rotate card image">
+        <button type="button" class="button secondary" id="oracleRotateLeft" title="Rotate left">↶</button>
+        <button type="button" class="button secondary" id="oracleRotateReset">Reset</button>
+        <button type="button" class="button secondary" id="oracleRotateRight" title="Rotate right">↷</button>
+      </div>
+    </div>
+    <div class="oracle-detail-content">
+      <div id="oracleSubtitle" class="subtle"></div>
+      <div class="card-detail-printing">
+        <div id="oraclePrintingLine" class="subtle"></div>
+        <div id="oracleCollectionLine" class="subtle"></div>
+        <div class="card-detail-price-row">
+          <strong id="oracleUnitPrice">Per-card price unavailable</strong>
+          <a id="oracleTcgplayerLink" class="button secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>View on TCGplayer ↗</a>
+        </div>
+      </div>
+    </div>
+  </div>
+  <section class="card-detail-history-panel" aria-label="Card price history">
+    <div class="card-detail-history-heading">
+      <div><h3>Price history</h3><span class="subtle">TCGCSV market observations</span></div>
+      <button type="button" class="button secondary history-expand-button" id="expandCardDetailHistory" aria-haspopup="dialog">Expand chart ↗</button>
+    </div>
+    <div class="history-range-buttons" id="cardDetailHistoryRanges">
+      <button type="button" class="button secondary card-detail-history-range" data-days="3">3 Days</button>
+      <button type="button" class="button secondary card-detail-history-range" data-days="7">1 Week</button>
+      <button type="button" class="button secondary card-detail-history-range" data-days="30">1 Month</button>
+      <button type="button" class="button secondary card-detail-history-range active" data-days="90">3 Months</button>
+      <button type="button" class="button secondary card-detail-history-range" data-days="180">6 Months</button>
+      <button type="button" class="button secondary card-detail-history-range" data-days="365">1 Year</button>
+    </div>
+    <label class="history-metric-control">Price metric
+      <select id="cardDetailHistoryMetric">
+        <option value="market" selected>Market</option><option value="low">Low</option>
+        <option value="mid">Mid</option><option value="high">High</option>
+        <option value="direct_low">Direct low</option>
+      </select>
+    </label>
+    <div id="cardDetailHistoryStats" class="history-stats"></div>
+    <div id="cardDetailHistoryStatus" class="status" role="status" aria-live="polite"></div>
+    <div class="history-chart-wrap"><svg id="cardDetailPriceHistoryChart" viewBox="0 0 820 360" role="group" aria-label="Selected card price history chart"></svg></div>
+    <div id="cardDetailHistoryLegend" class="chart-legend"></div>
+  </section>
+  <div class="oracle-detail-content oracle-detail-secondary-content">
+    <div id="oracleTypeLine" class="oracle-type-line"></div>
+    <div id="oracleManaCost" class="oracle-mana-cost"></div>
+    <pre id="oracleText" class="oracle-text"></pre>
+    <details id="oracleRulingsSection" class="oracle-rulings-section">
+      <summary><span>Rulings &amp; Rules Notes</span><span id="oracleRulingsCount" class="oracle-rulings-count">Expand to load</span></summary>
+      <div id="oracleRulingsList" class="oracle-rulings-list"><div class="subtle">Expand to load this card’s rulings.</div></div>
+    </details>
+    <h3>Tags</h3>
+    <div class="oracle-tag-section"><strong>Art tags</strong><div id="oracleArtTags" class="oracle-tag-list"></div></div>
+    <div class="oracle-tag-section"><strong>Oracle tags</strong><div id="oracleOracleTags" class="oracle-tag-list"></div></div>
+    <h3>Legality</h3>
+    <div id="oracleLegalities" class="legality-grid"></div>
+    <div id="oracleUpdated" class="subtle"></div>
+    <div id="oracleStatus" class="status" role="status" aria-live="polite"></div>
+  </div>
+</aside>
+<dialog id="cardDetailHistoryExpanded" class="history-expanded-dialog" aria-labelledby="cardDetailHistoryExpandedTitle">
+  <div class="history-expanded-heading">
+    <div><span class="panel-eyebrow">Card price history</span><h2 id="cardDetailHistoryExpandedTitle">Price history</h2></div>
+    <button type="button" class="dialog-close" id="closeCardDetailHistoryExpanded" aria-label="Close expanded price history">×</button>
+  </div>
+  <div class="history-expanded-controls">
+    <div class="history-range-buttons" aria-label="Expanded chart time range">
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="3">3 Days</button>
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="7">1 Week</button>
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="30">1 Month</button>
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="90">3 Months</button>
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="180">6 Months</button>
+      <button type="button" class="button secondary card-detail-expanded-range" data-days="365">1 Year</button>
+    </div>
+    <label class="history-metric-control">Price metric
+      <select id="cardDetailExpandedHistoryMetric">
+        <option value="market" selected>Market</option><option value="low">Low</option>
+        <option value="mid">Mid</option><option value="high">High</option>
+        <option value="direct_low">Direct low</option>
+      </select>
+    </label>
+  </div>
+  <div id="cardDetailExpandedHistoryStats" class="history-stats"></div>
+  <div id="cardDetailExpandedHistoryStatus" class="status" role="status" aria-live="polite"></div>
+  <div class="history-chart-wrap expanded-history-chart-wrap"><svg id="cardDetailExpandedPriceHistoryChart" viewBox="0 0 820 360" role="group" aria-label="Expanded selected card price history chart"></svg></div>
+  <div id="cardDetailExpandedHistoryLegend" class="chart-legend"></div>
+</dialog>
 
 {% if deck_editable %}
 <dialog id="deckCardEditDialog" class="deck-card-edit-dialog" aria-labelledby="deckCardEditTitle">
