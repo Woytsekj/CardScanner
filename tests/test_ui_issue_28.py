@@ -184,7 +184,7 @@ class Issue28UIFoundationTests(unittest.TestCase):
 
 
     def test_deck_workspace_supports_separate_card_details_and_selection(self):
-        source = self.read("templates/deck_view.html")
+        source = self.read("templates/deck_view.html") + self.read("templates/_card_inspector.html")
         inventory = self.read("templates/index.html")
         self.assertIn('data-deck-view="grid"', source)
         self.assertIn('data-deck-view="list"', source)
@@ -212,7 +212,7 @@ class Issue28UIFoundationTests(unittest.TestCase):
 
 
     def test_deck_cards_open_shared_details_in_place_and_hide_neutral_proxy_badge(self):
-        source = self.read("templates/deck_view.html")
+        source = self.read("templates/deck_view.html") + self.read("templates/_card_inspector.html")
         inspector = self.read("static/deck-card-inspector.js")
         css = self.read("static/app.css")
         self.assertIn('data-card-details-open', source)
