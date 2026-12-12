@@ -8257,7 +8257,12 @@ def deck_view(deck_id:int):
     comparison, stats = deck_comparison(deck_id, owner, fuzzy=fuzzy)
     deck_editable = _can_manage_deck(deck_id, user)
     editable_owners = _accessible_person_names(user)
-    price_summary = deck_price_summary(comparison, get_tcg_prices())
+    price_snapshot = get_tcg_prices()
+    for item in comparison:
+        tcg_id = str(item.get("tcgplayer_id") or "").strip()
+        price_row = price_snapshot.get(tcg_id, {}) if tcg_id else {}
+        item["price"] = price_row.get(normalize_finish(item.get("finish")))
+    price_summary = deck_price_summary(comparison, price_snapshot)
     price_meta = get_price_meta()
     return render_template(
         "deck_view.html", deck=deck, deck_cards=deck_cards, comparison=comparison, stats=stats,
