@@ -3,11 +3,11 @@
 <meta charset="utf-8">
 <meta name="csrf-token" content="{{ csrf_token }}"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ deck.name }} · MTG Scanner Inventory</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.23.0') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.24.0') }}">
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
 <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
-<script src="{{ url_for('static', filename='price-history.js', v='39.23.0') }}" defer></script>
-<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.23.0') }}" defer></script>
+<script src="{{ url_for('static', filename='price-history.js', v='39.24.0') }}" defer></script>
+<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.24.0') }}" defer></script>
 </head><body>
 {% set page_title = deck.name %}
 {% set page_subtitle = (deck.format or 'Format not set') ~ ' · ' ~ deck.source|capitalize ~ ' · Deck for ' ~ (deck.person_name or selected_owner or 'Unassigned') %}
@@ -122,7 +122,7 @@
       <div><h2>Cards <span class="deck-workspace-count">{{ comparison|length }}</span></h2><p class="subtle">Select cards with the checkbox. Open artwork or a card name to view shared card details in a new tab.</p></div>
       <div class="deck-workspace-controls">
         <label class="deck-search-control">Search cards<input id="deckCardSearch" type="search" placeholder="Card, printing, tag, or section…" autocomplete="off"></label>
-        <label class="deck-proxy-filter-control">Proxy status<select id="deckProxyFilter"><option value="all">All cards</option><option value="wanted">Wanted</option><option value="proxied">Already proxied</option><option value="none">No proxy status</option></select></label>
+        <label class="deck-proxy-filter-control">Proxy status<select id="deckProxyFilter"><option value="all">All cards</option><option value="wanted">Wanted</option><option value="proxied">Already proxied</option></select></label>
         <div class="deck-view-toggle" role="group" aria-label="Card presentation"><button type="button" class="button secondary active" data-deck-view="grid" aria-pressed="true">Grid</button><button type="button" class="button secondary" data-deck-view="list" aria-pressed="false">List</button></div>
       </div>
     </div>
@@ -152,10 +152,8 @@
           <button type="button" class="deck-workspace-card-name deck-card-detail-trigger" data-card-details-open>{{ item.name }}</button>
           <div class="deck-workspace-card-meta">{{ item.required }} required · {{ item.category }} · {{ item.finish|capitalize }}</div>
           <div class="deck-tag-list">{% for tag in item.role_tags %}<span class="deck-tag">{{ tag }}</span>{% endfor %}</div>
-          {% if item.proxy_status == 'wanted' or item.proxy_status == 'proxied' %}
-          <div class="deck-workspace-card-status">
-            {% if item.proxy_status == 'wanted' %}<span class="deck-proxy-status wanted">Proxy wanted</span>{% elif item.proxy_status == 'proxied' %}<span class="deck-proxy-status proxied">Already proxied</span>{% endif %}
-          </div>
+          {% if item.proxy_status == 'proxied' %}
+          <div class="deck-workspace-card-status"><span class="deck-proxy-status proxied">Already proxied</span></div>
           {% endif %}
           <div class="deck-availability-sources" aria-label="Inventory sources for {{ item.name }}">
             {% if item.assigned %}
