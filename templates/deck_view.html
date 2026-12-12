@@ -380,19 +380,19 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="inventory_id" value="{{ source.inventory_id }}">
             <input class="deck-source-quantity" type="number" name="quantity" min="1" max="{{ source.quantity }}" value="1" aria-label="Copies to move">
             <input type="hidden" name="fuzzy" value="{{ '1' if fuzzy else '0' }}"><button class="button secondary deck-source-action" type="submit">{% if source.status == 'other-deck' %}Move here{% else %}Assign here{% endif %}</button>
-          </form>{% elif source.status == 'other-ow{% set card_inspector_eyebrow = 'Deck card' %}
-{% include '_card_inspector.html' %}pandedHistoryMetric">
-        <option value="market" selected>Market</option><option value="low">Low</option>
-        <option value="mid">Mid</option><option value="high">High</option>
-        <option value="direct_low">Direct low</option>
-      </select>
-    </label>
-  </div>
-  <div id="cardDetailExpandedHistoryStats" class="history-stats"></div>
-  <div id="cardDetailExpandedHistoryStatus" class="status" role="status" aria-live="polite"></div>
-  <div class="history-chart-wrap expanded-history-chart-wrap"><svg id="cardDetailExpandedPriceHistoryChart" viewBox="0 0 820 360" role="group" aria-label="Expanded selected card price history chart"></svg></div>
-  <div id="cardDetailExpandedHistoryLegend" class="chart-legend"></div>
-</dialog>
+          </form>{% elif source.status == 'other-owner' %}<span class="deck-source-protected">Owner: {{ source.owner }} · no automatic transfer</span>{% endif %}
+        </div>{% endfor %}
+        {% if item.missing %}<div class="deck-source-row source-missing"><div class="deck-source-copy"><span class="deck-source-badge">Need to buy</span><strong>{{ item.missing }} × {{ item.name }}</strong><span class="deck-source-meta">No matching copy exists anywhere in tracked inventory.</span></div></div>{% endif %}
+        {% if not item.sources and not item.missing %}<span class="subtle">Already satisfied.</span>{% endif %}</div></td>
+      </tr>
+    {% else %}<tr><td colspan="10" class="empty">No cards in this deck.</td></tr>{% endfor %}
+    </tbody></table>
+  </div></section>
+</details>
+
+
+{% set card_inspector_eyebrow = 'Deck card' %}
+{% include '_card_inspector.html' %}
 
 {% if deck_editable %}
 <dialog id="deckCardEditDialog" class="deck-card-edit-dialog" aria-labelledby="deckCardEditTitle">
