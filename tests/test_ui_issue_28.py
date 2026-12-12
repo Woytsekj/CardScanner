@@ -192,7 +192,9 @@ class Issue28UIFoundationTests(unittest.TestCase):
         self.assertIn('id="deckContextEmpty"', source)
         self.assertIn('id="deckContextSelection"', source)
         self.assertIn('id="deckBulkForm"', source)
-        self.assertIn("card_detail=item.scryfall_id", source)
+        self.assertIn('data-card-details-open', source)
+        self.assertIn('id="deckCardInspector"', source)
+        self.assertNotIn("card_detail=item.scryfall_id", source)
         self.assertIn("deckRequestedCardId", inventory)
 
     def test_deck_workspace_mobile_context_drawer_and_proxy_states_are_present(self):
@@ -207,6 +209,22 @@ class Issue28UIFoundationTests(unittest.TestCase):
         self.assertIn("safe-area-inset-bottom", css)
         self.assertIn('id="deckProxyFilter"', source)
         self.assertIn("deck_proxy_csv", source)
+
+
+    def test_deck_cards_open_shared_details_in_place_and_hide_neutral_proxy_badge(self):
+        source = self.read("templates/deck_view.html")
+        inspector = self.read("static/deck-card-inspector.js")
+        css = self.read("static/app.css")
+        self.assertIn('data-card-details-open', source)
+        self.assertIn('id="deckCardInspector"', source)
+        self.assertIn('id="deckCardInspectorBackdrop"', source)
+        self.assertIn("api/card-info/", inspector)
+        self.assertIn("api/card-rulings/", inspector)
+        self.assertIn("openCardDetailPriceHistory", inspector)
+        self.assertIn(".deck-card-inspector.oracle-dialog", css)
+        self.assertNotIn('<span class="deck-proxy-status none">No proxy status</span>', source)
+        self.assertIn('Proxy wanted', source)
+        self.assertIn('Already proxied', source)
 
     def test_deck_workspace_shows_color_coded_inventory_sources_on_cards(self):
         source = self.read("templates/deck_view.html")
