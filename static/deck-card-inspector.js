@@ -318,7 +318,7 @@
       const payload = await response.json().catch(() => ({}));
       if (requestId !== requestSequence) return;
       if (!response.ok || !payload.success) {
-        subtitle.textContent = 'Cached card metadata is unavailable.';
+        subtitle.textContent = 'Card artwork is available, but cached Oracle details are unavailable for this printing.';
         status.textContent = payload.error || 'No cached metadata is available for this printing.';
         return;
       }
