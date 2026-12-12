@@ -2062,6 +2062,15 @@ tr.is-active { outline: 2px solid var(--cyan); outline-offset: 1px; border-radiu
 .deck-proxy-status.wanted { color:var(--gold); border-color:color-mix(in srgb,var(--gold) 52%,var(--border)); background:color-mix(in srgb,var(--gold) 10%,var(--panel)); }
 .deck-proxy-status.proxied { color:var(--green); border-color:color-mix(in srgb,var(--green) 52%,var(--border)); background:color-mix(in srgb,var(--green) 10%,var(--panel)); }
 .deck-proxy-status.none, .deck-availability-status { color:var(--muted); }
+.deck-workspace-availability-legend { margin:0 0 12px; }
+.deck-availability-sources { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin-top:6px; }
+.deck-availability-chip { display:inline-flex; align-items:center; gap:4px; max-width:100%; padding:3px 6px; border:1px solid var(--border); border-left-width:3px; border-radius:5px; font-size:10px; line-height:1.25; font-weight:700; overflow-wrap:anywhere; }
+.deck-availability-chip i { display:inline-block; flex:0 0 7px; width:7px; height:7px; border-radius:50%; background:currentColor; }
+.deck-availability-chip.current { color:#28b878; border-color:color-mix(in srgb,#28b878 58%,var(--border)); background:color-mix(in srgb,#28b878 10%,var(--panel)); }
+.deck-availability-chip.free { color:#e0b72d; border-color:color-mix(in srgb,#f0c643 58%,var(--border)); background:color-mix(in srgb,#f0c643 10%,var(--panel)); }
+.deck-availability-chip.other-deck { color:#439de5; border-color:color-mix(in srgb,#439de5 58%,var(--border)); background:color-mix(in srgb,#439de5 10%,var(--panel)); }
+.deck-availability-chip.other-owner { color:#ad79e7; border-color:color-mix(in srgb,#ad79e7 58%,var(--border)); background:color-mix(in srgb,#ad79e7 10%,var(--panel)); }
+.deck-availability-chip.missing { color:#e45b5b; border-color:color-mix(in srgb,#e45b5b 58%,var(--border)); background:color-mix(in srgb,#e45b5b 10%,var(--panel)); }
 .deck-card-edit-button { margin-top:auto; width:100%; min-height:32px; font-size:11px; }
 .deck-workspace-empty { grid-column:1/-1; padding:25px; border:1px dashed var(--border); border-radius:10px; color:var(--muted); text-align:center; background:var(--panel); }
 .deck-card-workspace-grid[data-view="list"] { display:flex; flex-direction:column; gap:7px; }
