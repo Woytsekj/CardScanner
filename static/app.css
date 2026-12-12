@@ -2269,3 +2269,5 @@ tr.is-active { outline: 2px solid var(--cyan); outline-offset: 1px; border-radiu
 }
 
 .deck-card-inspector #oracleCardImage[hidden] { display:none !important; }
+
+.deck-card-inspector.oracle-dialog:not([hidden])[data-display-mode="sidebar"] { z-index:1201; }
