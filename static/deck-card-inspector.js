@@ -6,6 +6,11 @@
   const byId = id => document.getElementById(id);
   const image = byId('oracleCardImage');
   const imagePlaceholder = byId('oracleCardImagePlaceholder');
+  const imageZoomTrigger = byId('oracleImageZoomTrigger');
+  const imageZoomDialog = byId('deckCardImageZoomDialog');
+  const enlargedImage = byId('deckCardLargeImage');
+  const enlargedCaption = byId('deckCardLargeImageCaption');
+  const closeImageZoomButton = byId('closeDeckCardImageZoom');
   const title = byId('oracleTitle');
   const subtitle = byId('oracleSubtitle');
   const typeLine = byId('oracleTypeLine');
@@ -54,6 +59,7 @@
     if (!url) {
       image.removeAttribute('src');
       image.hidden = true;
+      if (imageZoomTrigger) imageZoomTrigger.hidden = true;
       if (imagePlaceholder) {
         imagePlaceholder.hidden = false;
         imagePlaceholder.textContent = 'No card artwork available';
@@ -62,15 +68,32 @@
     }
     image.alt = alt || '';
     image.hidden = false;
+    if (imageZoomTrigger) imageZoomTrigger.hidden = false;
     if (imagePlaceholder) imagePlaceholder.hidden = true;
     image.onerror = () => {
       image.hidden = true;
+      if (imageZoomTrigger) imageZoomTrigger.hidden = true;
       if (imagePlaceholder) {
         imagePlaceholder.hidden = false;
         imagePlaceholder.textContent = 'Card artwork could not be loaded';
       }
     };
     image.src = url;
+  }
+
+  function openEnlargedArtwork() {
+    if (!image || image.hidden || !imageZoomDialog || !enlargedImage) return;
+    const source = image.currentSrc || image.src;
+    if (!source) return;
+    enlargedImage.src = source;
+    enlargedImage.alt = image.alt || title.textContent || 'Card artwork';
+    enlargedImage.style.transform = 'rotate(' + activeRotation + 'deg)';
+    if (enlargedCaption) enlargedCaption.textContent = enlargedImage.alt;
+    if (!imageZoomDialog.open) imageZoomDialog.showModal();
+  }
+
+  function closeEnlargedArtwork() {
+    if (imageZoomDialog?.open) imageZoomDialog.close();
   }
 
   function setRotation(value) {
@@ -249,6 +272,7 @@
     const requestId = ++requestSequence;
 
     lastTrigger = trigger;
+    closeEnlargedArtwork();
     activeScryfallId = sid;
     loadedRulingsId = '';
     activeFaces = [];
@@ -350,6 +374,15 @@
       }
     }
   }
+
+  imageZoomTrigger?.addEventListener('click', event => {
+    event.preventDefault();
+    openEnlargedArtwork();
+  });
+  closeImageZoomButton?.addEventListener('click', closeEnlargedArtwork);
+  imageZoomDialog?.addEventListener('click', event => {
+    if (event.target === imageZoomDialog) closeEnlargedArtwork();
+  });
 
   sourcePanel?.addEventListener('click', event => {
     const button = event.target.closest('[data-inspector-source-filter]');
