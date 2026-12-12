@@ -28,6 +28,9 @@
   const rotateLeft = byId('oracleRotateLeft');
   const rotateRight = byId('oracleRotateRight');
   const rotateReset = byId('oracleRotateReset');
+  const sourcePanel = byId('deckInspectorInventoryPanel');
+  const sourceList = byId('deckInspectorInventoryList');
+  let activeSourceRecords = [];
 
   let requestSequence = 0;
   let activeScryfallId = '';
@@ -114,6 +117,61 @@
       : '<span class="subtle">No tags available.</span>';
   }
 
+  function renderInventorySources(records, filter = 'all', show = true) {
+    if (!sourcePanel || !sourceList) return;
+    activeSourceRecords = Array.isArray(records) ? records : [];
+    if (!show || !activeSourceRecords.length) {
+      sourcePanel.hidden = true;
+      sourceList.innerHTML = '';
+      return;
+    }
+    sourcePanel.hidden = false;
+    const knownFilters = new Set(['all', 'current', 'free', 'other-deck', 'other-owner']);
+    const selectedFilter = knownFilters.has(filter) ? filter : 'all';
+    sourcePanel.querySelectorAll('[data-inspector-source-filter]').forEach(button => {
+      const active = button.dataset.inspectorSourceFilter === selectedFilter;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const visible = selectedFilter === 'all'
+      ? activeSourceRecords
+      : activeSourceRecords.filter(source => source && source.status === selectedFilter);
+    const labels = {
+      current: 'Assigned to this deck',
+      free: 'Owner’s free pool',
+      'other-deck': 'Owner’s other deck',
+      'other-owner': 'Another owner’s collection'
+    };
+    if (!visible.length) {
+      sourceList.innerHTML = '<div class="subtle">No inventory copies are listed for this source.</div>';
+      return;
+    }
+    sourceList.innerHTML = visible.map(source => {
+      const quantity = Math.max(0, Number(source.quantity || 0));
+      const allocated = Math.max(0, Number(source.allocated || 0));
+      const owner = escapeHtml(source.owner || 'Unknown owner');
+      const deckName = escapeHtml(source.deck_name || 'Free pool / unassigned');
+      const location = escapeHtml(source.location || 'Location not set');
+      const printing = [
+        source.set_code ? String(source.set_code).toUpperCase() : '',
+        source.collector_number ? '#' + source.collector_number : '',
+        source.finish ? String(source.finish).replace(/^./, c => c.toUpperCase()) : ''
+      ].filter(Boolean).join(' · ');
+      const allocation = allocated
+        ? '<span class="deck-inspector-source-allocation">' + allocated + ' copy/copies counted toward this deck</span>'
+        : '';
+      return '<article class="deck-inspector-source-row source-' + escapeHtml(source.status || '') + '">' +
+        '<div class="deck-inspector-source-row-heading"><strong>' + quantity + ' × ' +
+        escapeHtml(title.textContent || 'Card') + '</strong><span class="deck-source-badge">' +
+        escapeHtml(labels[source.status] || source.status_label || 'Inventory copy') + '</span></div>' +
+        '<div class="deck-inspector-source-meta"><span><strong>Owner:</strong> ' + owner +
+        '</span><span><strong>Deck:</strong> ' + deckName +
+        '</span><span><strong>Storage:</strong> ' + location +
+        '</span><span><strong>Printing:</strong> ' + escapeHtml(printing || 'Printing not recorded') +
+        '</span></div>' + allocation + '</article>';
+    }).join('');
+  }
+
   function formatRulingDate(value) {
     const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
     if (!match) return 'Date unavailable';
@@ -179,7 +237,7 @@
   }
 
   async function openInspector(trigger) {
-    const cardElement = trigger.closest('[data-deck-card]');
+    const cardElement = trigger.closest('[data-card-inspector-card], [data-deck-card]');
     if (!cardElement) return;
     const data = cardElement.dataset;
     const sid = String(data.scryfallId || '').trim();
@@ -197,7 +255,13 @@
     title.textContent = name;
     subtitle.textContent = sid ? 'Loading cached card information…' : 'No Scryfall printing is linked to this deck entry.';
     printingLine.textContent = [data.setCode, data.collectorNumber ? '#' + data.collectorNumber : '', data.finish].filter(Boolean).join(' · ') || 'Printing details unavailable';
-    collectionLine.textContent = 'Deck requirement: ' + (data.required || '1') + ' · ' + (data.category || 'Mainboard');
+    collectionLine.textContent = data.category && data.category !== 'Vending'
+      ? 'Deck requirement: ' + (data.required || '1') + ' · ' + data.category
+      : [
+          data.owner ? 'Owner: ' + data.owner : '',
+          data.quantity ? 'Qty ' + data.quantity : '',
+          data.location ? 'Storage: ' + data.location : ''
+        ].filter(Boolean).join(' · ') || 'Collection details unavailable';
     unitPrice.textContent = data.price
       ? 'Per-card price: $' + Number(data.price).toFixed(2)
       : 'Per-card price unavailable';
@@ -224,6 +288,15 @@
     rulingsList.textContent = sid ? 'Expand to load this card’s rulings.' : 'No Scryfall ID is available for this printing.';
     setImage(imageUrl, name);
     setRotation(0);
+    let sourceRecords = [];
+    try {
+      sourceRecords = JSON.parse(data.sources || '[]');
+    } catch (_) {
+      sourceRecords = [];
+    }
+    const sourceFilter = trigger.dataset.sourceFilter || 'all';
+    renderInventorySources(sourceRecords, sourceFilter, Boolean(trigger.dataset.sourceFilter));
+
 
     updateHeaderOffset();
     panel.dataset.displayMode = 'sidebar';
@@ -278,6 +351,12 @@
     }
   }
 
+  sourcePanel?.addEventListener('click', event => {
+    const button = event.target.closest('[data-inspector-source-filter]');
+    if (!button) return;
+    event.preventDefault();
+    renderInventorySources(activeSourceRecords, button.dataset.inspectorSourceFilter || 'all', true);
+  });
   document.addEventListener('click', event => {
     const trigger = event.target.closest('[data-card-details-open]');
     if (!trigger) return;
