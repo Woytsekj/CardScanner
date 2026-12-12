@@ -208,6 +208,23 @@ class Issue28UIFoundationTests(unittest.TestCase):
         self.assertIn('id="deckProxyFilter"', source)
         self.assertIn("deck_proxy_csv", source)
 
+    def test_deck_workspace_shows_color_coded_inventory_sources_on_cards(self):
+        source = self.read("templates/deck_view.html")
+        css = self.read("static/app.css")
+        self.assertIn('class="deck-source-legend deck-workspace-availability-legend"', source)
+        self.assertIn('class="deck-availability-sources"', source)
+        for field in ("item.assigned", "item.free_available", "item.other_deck_available",
+                      "item.other_people_available", "item.missing"):
+            with self.subTest(field=field):
+                self.assertIn(field, source)
+        for state in ("current", "free", "other-deck", "other-owner", "missing"):
+            with self.subTest(state=state):
+                self.assertIn(f'deck-availability-chip {state}', source)
+                self.assertIn(f'.deck-availability-chip.{state}', css)
+        self.assertIn('title="{% for source in item.sources', source)
+        self.assertIn('<details class="deck-allocation-details">', source)
+        self.assertNotIn('<details class="deck-allocation-details" open>', source)
+
     def test_deck_dashboard_keeps_all_import_options_and_exposes_format(self):
         source = self.read("templates/decks.html")
         self.assertIn('name="source_url"', source)
