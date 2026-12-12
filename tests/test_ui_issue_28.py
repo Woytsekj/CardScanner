@@ -226,8 +226,9 @@ class Issue28UIFoundationTests(unittest.TestCase):
         app = self.read("app.py")
         self.assertIn('item["price"] = price_row.get(normalize_finish(item.get("finish")))', app)
         self.assertNotIn('<span class="deck-proxy-status none">No proxy status</span>', source)
-        self.assertIn('Proxy wanted', source)
+        self.assertNotIn('Proxy wanted</span>', source)
         self.assertIn('Already proxied', source)
+        self.assertNotIn('<option value="none">No proxy status</option>', source)
 
     def test_deck_workspace_shows_color_coded_inventory_sources_on_cards(self):
         source = self.read("templates/deck_view.html")
