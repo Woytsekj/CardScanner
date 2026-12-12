@@ -2193,8 +2193,8 @@ tr.is-active { outline: 2px solid var(--cyan); outline-offset: 1px; border-radiu
   position:fixed;
   z-index:1200;
   inset:0;
-  background:rgba(3,8,18,.62);
-  backdrop-filter:blur(2px);
+  background:rgba(3,8,18,.42);
+  backdrop-filter:none;
 }
 .deck-card-inspector.oracle-dialog:not([hidden])[data-display-mode="sidebar"] {
   top:var(--inventory-header-offset,54px);
@@ -2271,3 +2271,99 @@ tr.is-active { outline: 2px solid var(--cyan); outline-offset: 1px; border-radiu
 .deck-card-inspector #oracleCardImage[hidden] { display:none !important; }
 
 .deck-card-inspector.oracle-dialog:not([hidden])[data-display-mode="sidebar"] { z-index:1201; }
+
+
+/* Shared source-inspection controls for Deck and Vending card details. */
+.deck-card-inspector .deck-inspector-image-placeholder[hidden] { display:none !important; }
+.deck-card-inspector .deck-availability-chip {
+  font:inherit;
+  font-size:10px;
+  line-height:1.25;
+  text-align:left;
+  cursor:pointer;
+}
+.deck-card-inspector .deck-availability-chip:hover {
+  filter:brightness(1.12);
+  outline:1px solid currentColor;
+  outline-offset:1px;
+}
+.deck-inspector-inventory-panel {
+  margin:14px 0 4px;
+  padding:12px;
+  border:1px solid var(--border);
+  border-radius:10px;
+  background:var(--panel);
+}
+.deck-inspector-inventory-panel[hidden] { display:none !important; }
+.deck-inspector-inventory-heading h3 { margin:0 0 4px; }
+.deck-inspector-inventory-heading p { margin:0; font-size:11px; }
+.deck-inspector-source-filters {
+  display:flex;
+  flex-wrap:wrap;
+  gap:5px;
+  margin:10px 0;
+}
+.deck-inspector-source-filters .button {
+  min-height:28px;
+  padding:4px 8px;
+  font-size:10px;
+}
+.deck-inspector-source-filters .button.active {
+  border-color:var(--cyan);
+  color:var(--text);
+  box-shadow:inset 0 -2px 0 var(--cyan);
+}
+.deck-inspector-inventory-list { display:grid; gap:7px; }
+.deck-inspector-source-row {
+  padding:9px;
+  border:1px solid var(--border);
+  border-left:3px solid var(--muted);
+  border-radius:7px;
+  background:var(--panel-2,var(--bg));
+}
+.deck-inspector-source-row.source-current { border-left-color:#28b878; }
+.deck-inspector-source-row.source-free { border-left-color:#e0b72d; }
+.deck-inspector-source-row.source-other-deck { border-left-color:#439de5; }
+.deck-inspector-source-row.source-other-owner { border-left-color:#ad79e7; }
+.deck-inspector-source-row-heading {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:5px;
+  margin-bottom:6px;
+}
+.deck-inspector-source-meta {
+  display:grid;
+  gap:3px;
+  color:var(--muted);
+  font-size:11px;
+  overflow-wrap:anywhere;
+}
+.deck-inspector-source-meta strong { color:var(--text); }
+.deck-inspector-source-allocation {
+  display:block;
+  margin-top:6px;
+  color:var(--green);
+  font-size:10px;
+}
+.vendor-card-detail-trigger {
+  display:block;
+  width:100%;
+  padding:0;
+  border:0;
+  background:transparent;
+  cursor:pointer;
+}
+.vendor-card-detail-trigger .grid-card-image { display:block; width:100%; }
+.vendor-card-name-trigger {
+  padding:0;
+  border:0;
+  background:transparent;
+  color:inherit;
+  font:inherit;
+  font-weight:inherit;
+  text-align:left;
+  cursor:pointer;
+}
+.vendor-card-name-trigger:hover { color:var(--cyan); }
