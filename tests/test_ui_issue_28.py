@@ -228,8 +228,35 @@ class Issue28UIFoundationTests(unittest.TestCase):
         self.assertNotIn('<span class="deck-proxy-status none">No proxy status</span>', source)
         self.assertNotIn('Proxy wanted</span>', source)
         self.assertIn('Already proxied', source)
+        self.assertIn('To be proxied', source)
+        self.assertIn('class="deck-proxy-status wanted"', source)
         proxy_filter = source.split('id="deckProxyFilter"', 1)[1].split("</select>", 1)[0]
         self.assertNotIn('value="none"', proxy_filter)
+
+
+    def test_deck_inventory_source_chips_open_owner_and_deck_details(self):
+        source = self.read("templates/deck_view.html") + self.read("templates/_card_inspector.html")
+        inspector = self.read("static/deck-card-inspector.js")
+        css = self.read("static/app.css")
+        self.assertIn('data-sources="{{ item.sources|tojson|forceescape }}"', source)
+        self.assertIn('data-source-filter="other-deck"', source)
+        self.assertIn('data-source-filter="other-owner"', source)
+        self.assertIn('id="deckInspectorInventoryPanel"', source)
+        self.assertIn('data-inspector-source-filter="other-deck"', source)
+        self.assertIn('data-inspector-source-filter="other-owner"', source)
+        self.assertIn("source.deck_name", inspector)
+        self.assertIn("source.owner", inspector)
+        self.assertIn("source.location", inspector)
+        self.assertIn(".deck-inspector-image-placeholder[hidden]", css)
+        self.assertIn("backdrop-filter:none", css)
+
+    def test_vending_uses_the_shared_card_details_sidebar(self):
+        source = self.read("templates/vending.html")
+        self.assertIn("deck-card-inspector.js", source)
+        self.assertIn("data-card-inspector-card", source)
+        self.assertIn("data-card-details-open", source)
+        self.assertIn("include '_card_inspector.html'", source)
+        self.assertNotIn('id="vendorOracleDialog"', source)
 
     def test_deck_workspace_shows_color_coded_inventory_sources_on_cards(self):
         source = self.read("templates/deck_view.html")
