@@ -2190,10 +2190,11 @@ tr.is-active { outline: 2px solid var(--cyan); outline-offset: 1px; border-radiu
 }
 .deck-workspace-card-name.deck-card-detail-trigger:hover { color:var(--cyan); }
 .deck-card-inspector-backdrop {
+  display:none;
   position:fixed;
   z-index:1200;
   inset:0;
-  background:rgba(3,8,18,.42);
+  background:transparent;
   backdrop-filter:none;
 }
 .deck-card-inspector.oracle-dialog:not([hidden])[data-display-mode="sidebar"] {
@@ -2367,3 +2368,13 @@ tr.is-active { outline: 2px solid var(--cyan); outline-offset: 1px; border-radiu
   cursor:pointer;
 }
 .vendor-card-name-trigger:hover { color:var(--cyan); }
+
+
+/* A docked desktop inspector should not dim or disable the deck workspace. */
+@media (max-width:760px) {
+  .deck-card-inspector-backdrop:not([hidden]) {
+    display:block;
+    background:rgba(3,8,18,.24);
+    backdrop-filter:none;
+  }
+}
