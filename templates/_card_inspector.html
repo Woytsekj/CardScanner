@@ -8,7 +8,10 @@
   <div class="oracle-detail-layout">
     <div class="oracle-detail-image-column">
       <div class="oracle-detail-image-wrap">
-        <img id="oracleCardImage" class="oracle-detail-image" src="" alt="" hidden>
+        <button type="button" id="oracleImageZoomTrigger" class="card-image-zoom-trigger"
+                aria-label="Enlarge card artwork" title="Click to enlarge artwork" hidden>
+          <img id="oracleCardImage" class="oracle-detail-image" src="" alt="" hidden>
+        </button>
         <div id="oracleCardImagePlaceholder" class="deck-inspector-image-placeholder">Loading card artwork…</div>
       </div>
       <div id="oracleFaceControls" class="oracle-face-controls" hidden aria-label="Card face"></div>
@@ -86,6 +89,11 @@
     <div id="oracleStatus" class="status" role="status" aria-live="polite"></div>
   </div>
 </aside>
+<dialog id="deckCardImageZoomDialog" class="image-dialog" aria-label="Expanded card artwork">
+  <button class="dialog-close" type="button" id="closeDeckCardImageZoom" aria-label="Close enlarged card artwork">×</button>
+  <img id="deckCardLargeImage" src="" alt="">
+  <div id="deckCardLargeImageCaption" class="image-caption"></div>
+</dialog>
 <dialog id="cardDetailHistoryExpanded" class="history-expanded-dialog" aria-labelledby="cardDetailHistoryExpandedTitle">
   <div class="history-expanded-heading">
     <div><span class="panel-eyebrow">Card price history</span><h2 id="cardDetailHistoryExpandedTitle">Price history</h2></div>
