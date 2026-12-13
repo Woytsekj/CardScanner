@@ -43,7 +43,7 @@ class UIRelease39123Tests(unittest.TestCase):
         self.assertIn('class="button secondary price-history-button"', source)
         self.assertIn('id="priceHistoryDialog"', source)
         self.assertIn("filename='price-history.js', v='39.27.0'", source)
-        self.assertIn("filename='deck-card-inspector.js', v='39.27.0'", source)
+        self.assertIn("filename='deck-card-inspector.js', v='39.26.0'", source)
 
     def test_vendor_history_api_is_scoped_to_vending_inventory(self):
         source = self.read("app.py")
