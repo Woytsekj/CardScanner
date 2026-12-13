@@ -238,6 +238,12 @@ For contribution workflow, local test commands, and pull request expectations, s
 - Avoid committing generated data, local configuration, caches, logs, or backups.
 - Test database migrations and scanner API changes against a backup or test instance before using them with the live collection.
 
+## License
+
+The CardScanner project code is licensed under the **GNU General Public License v3.0 only (GPL-3.0-only)**. You may use, study, modify, and redistribute the code under the terms of that license. When you distribute a covered modified version, the GPL's corresponding-source and same-license requirements apply. See [LICENSE](LICENSE) for the complete terms.
+
+The GPL applies to project-authored code that the project can license. Third-party dependencies, card images, game/provider data, trademarks, and other externally sourced materials remain subject to their respective owners' rights and license or usage terms. This project does not claim to relicense those materials.
+
 ## Data sources and third-party services
 
 This project integrates with or relies on services/data from TCGCSV, Scryfall, and Archidekt, and can optionally send notifications to Discord. Availability, formats, terms, and API behavior can change independently of this project. This is an unofficial community project and is not affiliated with or endorsed by Wizards of the Coast, Scryfall, TCGCSV, Archidekt, or Discord.
