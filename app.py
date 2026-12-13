@@ -3283,14 +3283,13 @@ def _server_scanner_diagnostic():
             from postgres.postgres_app_db import connect_app_database
             conn = connect_app_database()
             row = conn.execute(
-                "SELECT MAX(created_at) AS last_success FROM app.scan_log WHERE game_id = 'mtg'"
+                "SELECT MAX(scan_time) AS last_success FROM app.inventory WHERE game_id = 'mtg'"
             ).fetchone()
         else:
             conn = connect_inventory()
-            exists = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_log'"
+            row = conn.execute(
+                "SELECT MAX(scan_time) AS last_success FROM inventory"
             ).fetchone()
-            row = conn.execute("SELECT MAX(created_at) AS last_success FROM scan_log").fetchone() if exists else None
         if row:
             last_scan = row["last_success"]
     except Exception:
