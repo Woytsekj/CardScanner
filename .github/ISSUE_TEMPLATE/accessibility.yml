@@ -1,0 +1,38 @@
+name: Accessibility barrier
+description: Report an accessibility barrier or suggest an accessibility improvement.
+title: "[Accessibility]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        You do not need to identify a specific accessibility standard to report a barrier.
+        Please do not include private collection data, account details, or credentials.
+  - type: textarea
+    id: location
+    attributes:
+      label: Where did you encounter the barrier?
+      description: Name the page, dialog, control, or scanner workflow.
+    validations:
+      required: true
+  - type: textarea
+    id: barrier
+    attributes:
+      label: What happened?
+      description: Describe what you were trying to do and what prevented or made it difficult.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What would make this usable?
+      description: Describe the result or alternative interaction that would help.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment and assistive technology
+      description: Include browser, operating system, device, screen reader, magnification, voice control, keyboard-only use, or other relevant settings.
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps or example
+      description: Add steps to reproduce the barrier. Screenshots are optional; please remove private information.
