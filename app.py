@@ -3340,16 +3340,14 @@ def _build_server_diagnostics(price_meta, catalog_meta, postgres_catalog_status)
         catalog_configured = bool(postgres_catalog_status.get("configured", True))
     else:
         catalog_attempt = catalog_meta.get("last_attempt_at") or catalog_meta.get("synced_at")
-        catalog_success = catalog_meta.get("last_success_at") or catalog_meta.get("synced_at")
         catalog_failed = bool(
             catalog_meta.get("last_error_code")
             or catalog_meta.get("last_error")
             or catalog_meta.get("failures")
             or catalog_meta.get("success") is False
         )
-        if catalog_meta.get("last_success_at"):
-            catalog_success = catalog_meta.get("last_success_at")
-        elif catalog_meta.get("success") is True and not catalog_failed:
+        catalog_success = catalog_meta.get("last_success_at")
+        if catalog_success is None and catalog_meta.get("success") is True and not catalog_failed:
             catalog_success = catalog_meta.get("synced_at")
         catalog_configured = True
     catalog = _server_diagnostic(
