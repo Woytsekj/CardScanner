@@ -5,72 +5,128 @@
   <meta name="csrf-token" content="{{ csrf_token }}">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Server info · CardScanner</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.17.0') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.27.0') }}">
   <script src="{{ url_for('static', filename='security.js') }}" defer></script>
   <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
 </head>
 <body>
   {% set page_title = 'Server info' %}
-  {% set page_subtitle = 'Operational status and data-source health. Visible to administrators only.' %}
+  {% set page_subtitle = 'Operational health and recent worker activity. Visible to administrators only.' %}
   {% set active_page = 'server-info' %}
   {% include '_app_header.html' %}
   <main class="server-info-page">
-    <section class="server-info-grid">
+    <section class="server-info-grid" aria-label="Operational health">
       <article class="admin-panel server-info-panel">
         <div class="panel-eyebrow">Application</div>
-        <h2>Application configuration</h2>
-        <div class="settings-list">
-          <div><span>Database backend</span><strong>{{ 'PostgreSQL' if postgres_mode else 'SQLite' }}</strong></div>
-          <div><span>Display timezone</span><strong>{{ display_timezone }}</strong></div>
-          <div><span>Scanner API</span><strong class="{{ 'api-live' if scanner_api_enabled else 'api-warning' }}">{{ 'Ready' if scanner_api_enabled else 'Not configured' }}</strong></div>
+        <h2>Database</h2>
+        <div class="server-diagnostic-row">
+          <span class="server-diagnostic-label">Database backend</span>
+          <span class="server-diagnostic-value">{{ 'PostgreSQL' if postgres_mode else 'SQLite' }}</span>
+        </div>
+        <div class="server-diagnostic-row">
+          <span class="server-diagnostic-label">Connection check</span>
+          <span class="server-info-status state-{{ diagnostics.database.state }}">{{ diagnostics.database.label }}</span>
+        </div>
+        <p class="server-diagnostic-message">{{ diagnostics.database.message }}</p>
+        <div class="server-diagnostic-meta">
+          <span>Last check: {{ diagnostics.database.last_attempt_at|localdt if diagnostics.database.last_attempt_at else 'Not available' }}</span>
         </div>
       </article>
+
+      <article class="admin-panel server-info-panel">
+        <div class="panel-eyebrow">Catalog</div>
+        <h2>Scryfall catalog</h2>
+        <div class="server-diagnostic-row">
+          <span class="server-diagnostic-label">Sync status</span>
+          <span class="server-info-status state-{{ diagnostics.catalog.state }}">{{ diagnostics.catalog.label }}</span>
+        </div>
+        <p class="server-diagnostic-message">{{ diagnostics.catalog.message }}</p>
+        <div class="server-diagnostic-meta">
+          <span>Last successful sync: {{ diagnostics.catalog.last_success_at|localdt if diagnostics.catalog.last_success_at else 'Not yet synced' }}</span>
+          <span>Last attempt: {{ diagnostics.catalog.last_attempt_at|localdt if diagnostics.catalog.last_attempt_at else 'Not recorded' }}</span>
+        </div>
+        {% if postgres_mode and postgres_scryfall_status %}
+          {% set catalog_counts = postgres_scryfall_status.get('import_counts', {}).get('catalog', {}) %}
+          <div class="server-diagnostic-meta">
+            <span>{{ catalog_counts.get('printings', 0) }} printings</span>
+            <span>{{ catalog_counts.get('hashed_images', 0) }} hashed images</span>
+            <span>{{ catalog_counts.get('tags', 0) }} tags</span>
+          </div>
+        {% else %}
+          {% set catalog_counts = scryfall_catalog_meta.get('catalog', {}) %}
+          <div class="server-diagnostic-meta">
+            <span>{{ catalog_counts.get('printings', 0) }} printings</span>
+            <span>{{ catalog_counts.get('hashed_printings', 0) }} printings with art hashes</span>
+            <span>{{ catalog_counts.get('art_tag_assignments', 0) + catalog_counts.get('oracle_tag_assignments', 0) }} tag assignments</span>
+          </div>
+        {% endif %}
+      </article>
+
       <article class="admin-panel server-info-panel">
         <div class="panel-eyebrow">Pricing</div>
-        <h2>TCGCSV price data</h2>
-        <p class="subtle">Market prices are sourced from the local TCGCSV snapshot. Inventory tiles show a per-copy price; price history appears in card details.</p>
-        <div class="settings-list">
-          <div><span>Price source</span><strong>TCGCSV</strong></div>
-          <div><span>Last price sync</span><strong>{{ price_meta.get('synced_at', 'Not yet synced')|localdt }}</strong></div>
-          <div><span>Price history retention</span><strong>{{ price_history_days }} days</strong></div>
-          <div><span>Discord alerts</span><strong>{{ 'Enabled' if price_alert_enabled and discord_configured else ('Configured, disabled' if discord_configured else 'Not configured') }}</strong></div>
+        <h2>TCGCSV price updater</h2>
+        <div class="server-diagnostic-row">
+          <span class="server-diagnostic-label">Updater status</span>
+          <span class="server-info-status state-{{ diagnostics.prices.state }}">{{ diagnostics.prices.label }}</span>
+        </div>
+        <p class="server-diagnostic-message">{{ diagnostics.prices.message }}</p>
+        <div class="server-diagnostic-meta">
+          <span>Last successful run: {{ diagnostics.prices.last_success_at|localdt if diagnostics.prices.last_success_at else 'Not yet synced' }}</span>
+          <span>Last attempt: {{ diagnostics.prices.last_attempt_at|localdt if diagnostics.prices.last_attempt_at else 'Not recorded' }}</span>
+          <span>Source build: {{ price_meta.get('source_updated', 'Not recorded') }}</span>
+          <span>Rows in latest feed: {{ price_meta.get('price_rows', 0) }}</span>
+          <span>New history observations: {{ price_meta.get('history_rows_recorded', 0) }}</span>
+          <span>History retention: {{ price_history_days }} days</span>
         </div>
       </article>
+
       <article class="admin-panel server-info-panel">
-        <div class="panel-eyebrow">Card catalog</div>
-        <h2>Scryfall catalog status</h2>
-        {% set catalog_stats = scryfall_catalog_meta.get('catalog', {}) %}
-        <div class="settings-list">
-          {% if postgres_mode and postgres_scryfall_status %}
-            {% set pg_counts = postgres_scryfall_status.get('import_counts', {}) %}
-            {% set pg_catalog = pg_counts.get('catalog', {}) %}
-            <div><span>PostgreSQL Scryfall sync</span><strong>{{ postgres_scryfall_status.get('last_success_at', 'Not yet synced')|localdt }}</strong></div>
-            <div><span>Last attempt</span><strong>{{ postgres_scryfall_status.get('last_attempt_at', 'Not yet attempted')|localdt }}</strong></div>
-            <div><span>Printings / hashed images</span><strong>{{ pg_catalog.get('printings', 0) }} / {{ pg_catalog.get('hashed_images', 0) }}</strong></div>
-            <div><span>Scryfall tags</span><strong>{{ pg_catalog.get('tags', 0) }}</strong></div>
-            <div><span>Art / Oracle assignments</span><strong>{{ pg_catalog.get('art_assignments', 0) }} / {{ pg_catalog.get('oracle_assignments', 0) }}</strong></div>
-            {% if postgres_scryfall_status.get('source_revision') %}
-              <div><span>Source revisions</span><strong>
-                {% for source, revision in postgres_scryfall_status.get('source_revision', {}).items() %}
-                  {{ source }}: {{ revision }}{% if not loop.last %}; {% endif %}
-                {% endfor %}
-              </strong></div>
-            {% endif %}
-            {% if postgres_scryfall_status.get('last_error') %}
-              <div><span>Last sync error</span><strong class="api-warning">{{ postgres_scryfall_status.get('last_error') }}</strong></div>
-            {% endif %}
-          {% else %}
-            <div><span>Last catalog sync</span><strong>{{ scryfall_catalog_meta.get('synced_at', 'Not yet synced')|localdt }}</strong></div>
-            <div><span>Printings with art hashes</span><strong>{{ catalog_stats.get('hashed_printings', 0) }} / {{ catalog_stats.get('printings', 0) }}</strong></div>
-            <div><span>Art tag assignments</span><strong>{{ catalog_stats.get('art_tag_assignments', 0) }}</strong></div>
-            <div><span>Oracle tag assignments</span><strong>{{ catalog_stats.get('oracle_tag_assignments', 0) }}</strong></div>
-            <div><span>Last bulk metadata refresh</span><strong>{{ scryfall_bulk_meta.get('synced_at', 'Not yet refreshed')|localdt }}</strong></div>
-            <div><span>Bulk printings updated</span><strong>{{ scryfall_bulk_meta.get('found', 0) }} / {{ scryfall_bulk_meta.get('needed', 0) }}</strong></div>
-          {% endif %}
+        <div class="panel-eyebrow">Scanner</div>
+        <h2>Scanner API activity</h2>
+        <div class="server-diagnostic-row">
+          <span class="server-diagnostic-label">API and recent scan activity</span>
+          <span class="server-info-status state-{{ diagnostics.scanner.state }}">{{ diagnostics.scanner.label }}</span>
+        </div>
+        <p class="server-diagnostic-message">{{ diagnostics.scanner.message }}</p>
+        <div class="server-diagnostic-meta">
+          <span>API key configured: {{ 'Yes' if scanner_api_enabled else 'No' }}</span>
+          <span>Last successful scan: {{ diagnostics.scanner.last_success_at|localdt if diagnostics.scanner.last_success_at else 'Not recorded' }}</span>
+        </div>
+      </article>
+
+      <article class="admin-panel server-info-panel">
+        <div class="panel-eyebrow">Notifications</div>
+        <h2>Discord price alerts</h2>
+        <div class="server-diagnostic-row">
+          <span class="server-diagnostic-label">Delivery status</span>
+          <span class="server-info-status state-{{ diagnostics.notifications.state }}">{{ diagnostics.notifications.label }}</span>
+        </div>
+        <p class="server-diagnostic-message">{{ diagnostics.notifications.message }}</p>
+        {% set notification = price_meta.get('notification_delivery', {}) %}
+        <div class="server-diagnostic-meta">
+          <span>Alerts enabled: {{ 'Yes' if price_alert_enabled else 'No' }}</span>
+          <span>Webhook configured: {{ 'Yes' if discord_configured else 'No' }}</span>
+          <span>Last delivery attempt: {{ diagnostics.notifications.last_attempt_at|localdt if diagnostics.notifications.last_attempt_at else 'Not recorded' }}</span>
+          <span>Last successful delivery: {{ diagnostics.notifications.last_success_at|localdt if diagnostics.notifications.last_success_at else 'Not recorded' }}</span>
+          <span>Successful deliveries: {{ notification.get('success_count', 0) }}</span>
+        </div>
+      </article>
+
+      <article class="admin-panel server-info-panel">
+        <div class="panel-eyebrow">Analytics</div>
+        <h2>Collection snapshots</h2>
+        <div class="server-diagnostic-row">
+          <span class="server-diagnostic-label">Daily snapshot worker</span>
+          <span class="server-info-status state-{{ diagnostics.snapshots.state }}">{{ diagnostics.snapshots.label }}</span>
+        </div>
+        <p class="server-diagnostic-message">{{ diagnostics.snapshots.message }}</p>
+        <div class="server-diagnostic-meta">
+          <span>Latest combined snapshot: {{ diagnostics.snapshots.last_success_at|localdt if diagnostics.snapshots.last_success_at else 'Not recorded' }}</span>
+          <span>Expected schedule: Daily at the configured collection snapshot time</span>
         </div>
       </article>
     </section>
-    <p class="subtle server-info-note">Connection strings, passwords, API keys, webhook URLs, and private host details are intentionally not displayed here.</p>
+    <p class="subtle server-info-note">Statuses come from live database checks, persisted worker outcomes, and recorded activity. Credentials, connection strings, webhook URLs, raw error text, and private host/network details are never displayed. A configured integration is not considered healthy until a successful operation is recorded.</p>
   </main>
 </body>
 </html>
