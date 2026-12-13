@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="csrf-token" content="{{ csrf_token }}"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vending · MTG Scanner Inventory</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.26.0') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.27.0') }}">
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
 <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
 <script src="{{ url_for('static', filename='price-history.js', v='39.26.0') }}" defer></script>
@@ -14,29 +14,28 @@
 {% set active_page = 'vending' %}
 {% include '_app_header.html' %}
 <main>
-<section class="page-actions-bar"><a class="button secondary" href="{{ url_for('vending_export_csv', owner=selected_owner, q=search, min_value=min_value) }}">Export vendor CSV</a></section>
-<section class="toolbar vending-toolbar">
-  <form method="get" action="{{ url_for('vending_view') }}" class="search-form" id="vendingSearchForm">
+<section class="inventory-control-panel vending-control-panel" aria-label="Vending search, filters, and actions">
+  <form method="get" action="{{ url_for('vending_view') }}" class="vending-filter-form" id="vendingSearchForm">
     <div class="inventory-search-box vending-search-box">
-      <input id="vendingSearchInput" type="search" name="q" value="{{ search }}" placeholder="Search cards…" autocomplete="off" aria-autocomplete="list" aria-controls="vendingSearchSuggestions">
+      <input id="vendingSearchInput" type="search" name="q" value="{{ search }}" placeholder="Search cards…" aria-label="Search vending cards" autocomplete="off" aria-autocomplete="list" aria-controls="vendingSearchSuggestions">
       <div id="vendingSearchSuggestions" class="autocomplete-menu" role="listbox" hidden></div>
     </div>
     <label>Owner<select name="owner"><option value="">All owners</option>{% for owner in owners %}<option value="{{ owner }}" {% if selected_owner == owner %}selected{% endif %}>{{ owner }}</option>{% endfor %}</select></label>
     <label>Minimum row value<input type="number" name="min_value" min="0" step="0.01" value="{{ '%.2f'|format(min_value) }}"></label>
     <button class="button" type="submit">Filter</button>
+    {% if search or selected_owner or min_value %}<a class="button secondary" href="{{ url_for('vending_view') }}">Clear filters</a>{% endif %}
   </form>
-</section>
-<p class="subtle">Only cards explicitly marked <strong>For vending</strong> appear here, regardless of their physical storage location. Assigning a card to a deck automatically removes it from vending.</p>
-<section class="vendor-selection-toolbar">
-  <div><strong><span id="vendorSelectedCount">0</span> selected</strong><span class="subtle" id="vendorSelectedLabelCount"> · 0 labels</span></div>
-  <div class="actions">
-    <button type="button" class="button secondary vendor-mode-button active" data-mode="browse" aria-pressed="true">Browse</button>
-    <button type="button" class="button secondary vendor-mode-button" data-mode="select" aria-pressed="false">Select mode</button>
-    <button type="button" class="button secondary selection-action" id="vendorSelectAll">Select all visible</button>
-    <button type="button" class="button secondary selection-action" id="vendorClearSelected">Clear selection</button>
-    <button type="button" class="button selection-action" id="vendorPrintLabels" disabled>Print selected labels</button>
+  <div class="vendor-selection-toolbar">
+    <div class="actions">
+      <button type="button" class="button secondary vendor-mode-button active" data-mode="browse" aria-pressed="true">Browse</button>
+      <button type="button" class="button secondary vendor-mode-button" data-mode="select" aria-pressed="false">Select mode</button>
+      <span class="vendor-selection-count selection-action" role="status"><strong><span id="vendorSelectedCount">0</span> selected</strong><span class="subtle" id="vendorSelectedLabelCount"> · 0 labels</span></span>
+      <button type="button" class="button secondary selection-action" id="vendorSelectAll">Select all visible</button>
+      <button type="button" class="button secondary selection-action" id="vendorClearSelected">Clear selection</button>
+      <button type="button" class="button selection-action" id="vendorPrintLabels" disabled>Print selected labels</button>
+    </div>
+    <a class="button secondary vendor-export" href="{{ url_for('vending_export_csv', owner=selected_owner, q=search, min_value=min_value) }}">Export vendor CSV</a>
   </div>
-</section>
 {% if admin_user %}
 <section class="bulk-edit-bar vendor-bulk-edit-bar" id="vendorBulkEditBar" hidden>
   <div class="bulk-selection-row"><strong>Bulk edit selected vending rows</strong><span class="subtle">Changes apply to the selected inventory rows.</span></div>
@@ -51,6 +50,14 @@
 </section>
 <datalist id="vendor-location-options">{% for location in locations %}<option value="{{ location }}">{% endfor %}</datalist>
 {% endif %}
+</section>
+<dl class="vending-summary">
+  <div><dt>Listings</dt><dd>{{ result_count }}</dd></div>
+  <div><dt>Copies for sale</dt><dd>{{ vending_summary.copies }}</dd></div>
+  <div><dt>List value</dt><dd>${{ '%.2f'|format(vending_summary.list_value) }}</dd></div>
+  <div><dt>Copies held in decks</dt><dd>{{ vending_summary.deck_held }}</dd></div>
+</dl>
+<p class="subtle vending-note">Only cards marked <strong>For vending</strong> are listed. Copies assigned to a deck are never for sale; the deck counts cover the same owner, printing, and finish as the listings shown.</p>
 <section class="vending-grid grid-view">
 {% for item in inventory %}
 <article class="grid-card vending-card" data-item-id="{{ item.id }}" data-card-inspector-card
@@ -67,8 +74,9 @@
     {% if item.alternate_names %}<div class="alternate-name">{{ item.alternate_names }}</div>{% endif %}
     <div class="subtle">{{ item.set_code or '—' }} #{{ item.collector_number or '—' }} · {{ item.finish|capitalize }}</div>
     <div class="subtle">Storage: {{ item.location or 'Free' }}</div>
-    <div class="vending-price"><div class="vending-unit-price">${{ '%.2f'|format(item.calculated_unit_price) }}</div></div>
-    <div class="vending-price-meta"><span>Qty {{ item.quantity }}</span><span>${{ '%.2f'|format(item.calculated_total_value) }} total</span></div>
+    <div class="vending-price"><div class="vending-unit-price">${{ '%.2f'|format(item.calculated_unit_price) }}</div><span>each</span></div>
+    <div class="vending-price-meta"><span>Row total</span><strong>${{ '%.2f'|format(item.calculated_total_value) }}</strong></div>
+    <div class="vending-status"><span class="vending-chip for-sale">{{ item.quantity }} for sale</span>{% if item.deck_held_quantity %}<span class="vending-chip reserved">{{ item.deck_held_quantity }} in decks</span>{% endif %}</div>
     <div class="vending-owner">Owner: <strong>{{ item.owner }}</strong></div>
     <div class="vending-card-actions">
       {% if item.tcgplayer_id %}
@@ -78,7 +86,7 @@
     </div>
   </div>
 </article>
-{% else %}<div class="empty">No vending cards match the current filters.</div>{% endfor %}
+{% else %}<div class="empty vending-empty">{% if search or selected_owner or min_value %}No vending cards match the current filters. <a href="{{ url_for('vending_view') }}">Clear filters</a>{% else %}No cards are marked for vending yet.{% endif %}</div>{% endfor %}
 </section>
 </main>
 {% set card_inspector_eyebrow = 'Vending card' %}

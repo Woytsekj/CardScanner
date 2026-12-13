@@ -9549,11 +9549,23 @@ def vending_view():
         conn = connect_app_database()
         try:
             owners, decks, _, _, locations = fetch_inventory_page_options(conn)
+            deck_held_rows = conn.execute(
+                "SELECT scryfall_id, COALESCE(owner,'Me') AS owner, "
+                "COALESCE(NULLIF(finish,''),'normal') AS finish, "
+                "SUM(COALESCE(quantity,1)) AS qty FROM app.inventory "
+                "WHERE game_id='mtg' AND deck_id IS NOT NULL GROUP BY 1,2,3"
+            ).fetchall()
         finally:
             conn.close()
     else:
         conn = connect_inventory()
         try:
+            deck_held_rows = conn.execute(
+                "SELECT scryfall_id, COALESCE(owner,'Me') AS owner, "
+                "COALESCE(NULLIF(finish,''),'normal') AS finish, "
+                "SUM(COALESCE(quantity,1)) AS qty FROM inventory "
+                "WHERE deck_id IS NOT NULL GROUP BY 1,2,3"
+            ).fetchall()
             owners = active_people(conn)
             decks = conn.execute(
                 "SELECT id,name FROM decklists ORDER BY name COLLATE NOCASE"
@@ -9568,7 +9580,25 @@ def vending_view():
             ]
         finally:
             conn.close()
-    return render_template("vending.html",inventory=inventory,owners=owners,decks=decks,locations=locations,admin_user=current_admin(),selected_owner=owner,search=q,min_value=min_value,result_count=len(inventory),inventory_search_index=search_index)
+
+    # Deck-held copies are separate inventory rows that are never sale-eligible.
+    # Expose only their count, for printings already listed here.
+    deck_held: dict[tuple[str, str, str], int] = {}
+    for row in deck_held_rows:
+        if row["scryfall_id"]:
+            key = (row["scryfall_id"], row["owner"], normalize_finish(row["finish"]))
+            deck_held[key] = deck_held.get(key, 0) + int(row["qty"] or 0)
+    listed_keys = set()
+    for item in inventory:
+        key = (item.get("scryfall_id"), item.get("owner"), item["finish"])
+        item["deck_held_quantity"] = deck_held.get(key, 0)
+        listed_keys.add(key)
+    vending_summary = {
+        "copies": sum(item["quantity"] for item in inventory),
+        "list_value": sum(item["calculated_total_value"] for item in inventory),
+        "deck_held": sum(deck_held.get(key, 0) for key in listed_keys),
+    }
+    return render_template("vending.html",inventory=inventory,owners=owners,decks=decks,locations=locations,admin_user=current_admin(),selected_owner=owner,search=q,min_value=min_value,result_count=len(inventory),inventory_search_index=search_index,vending_summary=vending_summary)
 
 
 @app.get("/vending/labels")

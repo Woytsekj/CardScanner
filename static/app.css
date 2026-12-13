@@ -2394,3 +2394,38 @@ tr.is-active { outline: 2px solid var(--cyan); outline-offset: 1px; border-radiu
     backdrop-filter:none;
   }
 }
+
+/* Issue #42: vending control panel, summary, and card status. */
+.vending-filter-form { display:flex; align-items:flex-end; flex-wrap:wrap; gap:9px; }
+.vending-filter-form .vending-search-box { flex:1 1 280px; min-width:0; }
+.vending-filter-form .vending-search-box input { width:100%; }
+.vending-filter-form input[type=number] { background:var(--panel-2); border:1px solid var(--border); color:var(--text); border-radius:5px; height:40px; width:140px; padding:0 10px; }
+.vending-control-panel .vendor-selection-toolbar { margin:12px 0 0; padding:12px 0 0; border:0; border-top:1px solid var(--border); border-radius:0; background:transparent; }
+.vending-control-panel .vendor-selection-toolbar > .actions { flex-wrap:wrap; align-items:center; width:auto; }
+.vending-control-panel .vendor-export { margin-left:auto; }
+.vendor-selection-toolbar .vendor-selection-count.selection-action { display:none; align-items:center; white-space:pre; }
+body[data-vending-mode="select"] .vendor-selection-toolbar .vendor-selection-count.selection-action { display:inline-flex; }
+.vending-control-panel .vendor-bulk-edit-bar { margin:12px 0 0; }
+.vending-summary { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:0 0 10px; }
+.vending-summary > div { padding:10px 14px; border:1px solid var(--border); border-radius:8px; background:var(--panel); }
+.vending-summary dt { color:var(--muted); font-size:12px; }
+.vending-summary dd { margin:3px 0 0; font-size:1.35rem; font-weight:800; overflow-wrap:anywhere; }
+.vending-note { margin:0 0 14px; }
+.vending-grid .grid-card-body h3, .vending-grid .grid-card-body .subtle, .vending-grid .alternate-name, .vending-grid .vending-owner { overflow-wrap:anywhere; }
+.vending-grid .vendor-card-name-trigger { text-align:left; overflow-wrap:anywhere; }
+.vending-grid .vending-price { justify-content:flex-start; flex-wrap:wrap; column-gap:6px; row-gap:0; }
+.vending-search-box .autocomplete-menu[hidden] { display:none; }
+.vending-control-panel .vendor-bulk-edit-bar { border:1px solid var(--border); background:var(--panel); }
+.vending-grid .vending-price-meta { font-size:.85rem; }
+.vending-status { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.vending-chip { padding:2px 8px; border:1px solid var(--border); border-radius:999px; font-size:12px; font-weight:700; }
+.vending-chip.for-sale { color:var(--green); border-color:color-mix(in srgb,var(--green) 55%,var(--border)); background:color-mix(in srgb,var(--green) 10%,var(--panel)); }
+.vending-chip.reserved { color:var(--gold); border-color:color-mix(in srgb,var(--gold) 55%,var(--border)); background:color-mix(in srgb,var(--gold) 10%,var(--panel)); }
+.vending-empty { grid-column:1/-1; }
+@media (max-width:760px) {
+  .vending-filter-form > label, .vending-filter-form .vending-search-box { flex:1 1 100%; }
+  .vending-filter-form input[type=number] { width:100%; }
+  .vending-filter-form > .button { flex:1 1 auto; }
+  .vending-control-panel .vendor-export { margin-left:0; width:100%; text-align:center; }
+  .vending-summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}

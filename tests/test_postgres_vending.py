@@ -215,6 +215,54 @@ class PostgreSQLVendingHTTPTests(unittest.TestCase):
         self.assertNotIn(self.other_name, filtered_html)
         self.assertNotIn(self.excluded_name, filtered_html)
 
+    def test_vending_page_reports_deck_held_copies_of_listed_printings(self):
+        printing = f"pg-vending-printing-{self.token}"
+        conn = connect_app_database(expected_database="cardscanner_dev")
+        try:
+            conn.execute(
+                "UPDATE app.inventory SET scryfall_id = ? WHERE id = ?",
+                (printing, self.item_ids["alpha"]),
+            )
+            deck_id = conn.execute(
+                """
+                INSERT INTO app.decklists (game_id, name, created_at, updated_at)
+                VALUES ('mtg', ?, now(), now())
+                RETURNING id
+                """,
+                (self.prefix,),
+            ).fetchone()["id"]
+            conn.execute(
+                """
+                INSERT INTO app.inventory (
+                    game_id, scryfall_id, name, quantity, owner, finish,
+                    location, for_vending, deck_id
+                )
+                VALUES ('mtg', ?, ?, 3, ?, 'normal', 'Deck Box', FALSE, ?)
+                """,
+                (printing, self.alpha_name, self.owner, deck_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            html = self.vendor_client.get(
+                "/vending", query_string={"q": self.prefix}
+            ).get_data(as_text=True)
+        finally:
+            conn = connect_app_database(expected_database="cardscanner_dev")
+            try:
+                conn.execute("DELETE FROM app.inventory WHERE deck_id = ?", (deck_id,))
+                conn.execute("DELETE FROM app.decklists WHERE id = ?", (deck_id,))
+                conn.commit()
+            finally:
+                conn.close()
+
+        self.assertIn("3 matching rows", html)
+        self.assertIn(">2 for sale<", html)
+        self.assertIn(">3 in decks<", html)
+        self.assertNotIn("Deck Box", html)
+
     def test_vendor_csv_preserves_columns_prices_and_vending_filter(self):
         response = self.admin_client.get(
             "/vending/export.csv",
