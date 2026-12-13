@@ -175,7 +175,7 @@ def sync_once(*, force: bool = False, skip_images: bool = False,
 
         catalog = _catalog_counts(conn)
         counts["catalog"] = catalog
-        successful_at = utc_now()
+        successful_at = utc_now() if counts["images"]["failed"] == 0 else None
         with conn:
             _write_status(
                 conn, attempted_at=attempted_at, successful_at=successful_at,
@@ -186,11 +186,18 @@ def sync_once(*, force: bool = False, skip_images: bool = False,
                     if counts["images"]["failed"] else None
                 ),
             )
+        persisted_status = conn.execute(
+            """SELECT last_success_at
+               FROM catalog.provider_sync_state
+               WHERE game_id=%s AND provider_id=%s""",
+            (GAME, PROVIDER),
+        ).fetchone()
+        last_success_at = persisted_status["last_success_at"] if persisted_status else None
 
         result = {
             "success": counts["images"]["failed"] == 0,
             "last_attempt_at": attempted_at,
-            "last_success_at": successful_at,
+            "last_success_at": last_success_at,
             "source_revision": source_revision,
             "import_counts": counts,
             "catalog": catalog,

@@ -248,6 +248,73 @@ def recently_alerted(conn: sqlite3.Connection, tcg_id: str, finish: str, cutoff:
     return row is not None
 
 
+def _read_price_meta() -> dict[str, Any]:
+    try:
+        payload = json.loads(META_FILE.read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _write_price_meta(payload: dict[str, Any]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    temp_path = META_FILE.with_name(META_FILE.name + ".tmp")
+    temp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    temp_path.replace(META_FILE)
+
+
+def _record_notification_delivery(*, success: bool, error_code: str | None = None) -> None:
+    meta = _read_price_meta()
+    state = meta.get("notification_delivery")
+    if not isinstance(state, dict):
+        state = {}
+    now = datetime.now(timezone.utc).isoformat()
+    state["last_attempt_at"] = now
+    state["last_attempt_success"] = bool(success)
+    state["attempt_count"] = int(state.get("attempt_count") or 0) + 1
+    if success:
+        state["last_success_at"] = now
+        state["success_count"] = int(state.get("success_count") or 0) + 1
+        state["last_error_code"] = None
+    else:
+        state["last_error_code"] = str(error_code or "delivery_failed")[:80]
+    meta["notification_delivery"] = state
+    _write_price_meta(meta)
+
+
+def _mark_price_sync_attempt() -> None:
+    meta = _read_price_meta()
+    meta["last_attempt_at"] = datetime.now(timezone.utc).isoformat()
+    _write_price_meta(meta)
+
+
+def _mark_price_sync_result(*, success: bool, error_code: str | None = None,
+                            failure_count: int = 0) -> None:
+    meta = _read_price_meta()
+    if success:
+        meta["last_success_at"] = datetime.now(timezone.utc).isoformat()
+        meta["last_error_code"] = None
+        meta["failures"] = []
+    else:
+        meta["last_error_code"] = str(error_code or "sync_failed")[:80]
+        meta["failure_count"] = max(1, int(failure_count or 1))
+    _write_price_meta(meta)
+
+
+def _notification_error_code(exc: requests.RequestException) -> str:
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status == 429:
+        return "rate_limited"
+    if status is not None and int(status) >= 500:
+        return "provider_unavailable"
+    if status is not None:
+        return "provider_rejected"
+    if isinstance(exc, requests.Timeout):
+        return "timeout"
+    return "connection_error"
+
+
 def send_discord_alert(card: dict[str, Any], finish: str, old_price: float, new_price: float, percent: float,
                        owned_qty: int, owned_gain: float) -> tuple[bool, str]:
     if not DISCORD_WEBHOOK_URL:
@@ -275,10 +342,15 @@ def send_discord_alert(card: dict[str, Any], finish: str, old_price: float, new_
     try:
         response = session.post(DISCORD_WEBHOOK_URL, json=payload, timeout=15)
         if response.status_code == 429:
+            _record_notification_delivery(success=False, error_code="rate_limited")
             return False, "Discord webhook rate-limited the request"
         response.raise_for_status()
+        _record_notification_delivery(success=True)
         return True, "sent"
     except requests.RequestException as exc:
+        _record_notification_delivery(
+            success=False, error_code=_notification_error_code(exc)
+        )
         return False, str(exc)
 
 
@@ -496,7 +568,7 @@ def record_history_and_alerts(price_map: dict[str, dict[str, Any]], source_updat
     return history_rows, alerts_sent
 
 
-def sync_prices(force: bool = False) -> bool:
+def _sync_prices(force: bool = False) -> bool:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     marker = get_last_updated()
     previous = load_saved_marker()
@@ -545,6 +617,7 @@ def sync_prices(force: bool = False) -> bool:
                     meta = {}
                 meta["history_rows_recorded"] = 0
                 meta["alerts_sent"] = 0
+                meta["failures"] = []
                 meta["history_checked_at"] = datetime.now(timezone.utc).isoformat()
                 meta["history_scope"] = "full_provider_catalog"
                 META_FILE.write_text(json.dumps(meta, indent=2), encoding="utf-8")
@@ -574,6 +647,7 @@ def sync_prices(force: bool = False) -> bool:
                 meta = {}
             meta["history_rows_recorded"] = history_rows
             meta["alerts_sent"] = alerts_sent
+            meta["failures"] = []
             meta["history_checked_at"] = datetime.now(timezone.utc).isoformat()
             if DATABASE_BACKEND == "postgres":
                 meta["history_scope"] = "full_provider_catalog"
@@ -643,9 +717,14 @@ def sync_prices(force: bool = False) -> bool:
         if idx % 25 == 0:
             print(f"  {idx}/{len(groups)} groups processed")
 
+    previous_meta = _read_price_meta()
+    previous_notification = previous_meta.get("notification_delivery")
     meta = {
         "source": "TCGCSV",
         "category_id": CATEGORY_ID,
+        "last_attempt_at": previous_meta.get("last_attempt_at") or datetime.now(timezone.utc).isoformat(),
+        "last_success_at": previous_meta.get("last_success_at"),
+        "notification_delivery": previous_notification if isinstance(previous_notification, dict) else {},
         "source_updated": marker,
         "synced_at": datetime.now(timezone.utc).isoformat(),
         "groups": len(groups),
@@ -680,12 +759,39 @@ def sync_prices(force: bool = False) -> bool:
     tmp.write_text(json.dumps({"success": True, "sourceUpdated": marker, "results": all_prices}, separators=(",", ":")), encoding="utf-8")
     tmp.replace(PRICES_FILE)
     history_rows, alerts_sent = record_history_and_alerts(price_map, marker, all_prices)
+    # Notification delivery may be recorded while alerts are sent. Re-read it
+    # after the delivery attempt so this older in-memory sync payload cannot
+    # overwrite the newly recorded delivery result.
+    latest_meta = _read_price_meta()
+    latest_notification = latest_meta.get("notification_delivery")
+    if isinstance(latest_notification, dict):
+        meta["notification_delivery"] = latest_notification
     meta["history_rows_recorded"] = history_rows
     meta["alerts_sent"] = alerts_sent
     META_FILE.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     LAST_SEEN_FILE.write_text(marker + "\n", encoding="utf-8")
     print(f"Wrote {len(all_prices):,} price rows to {PRICES_FILE}; recorded {history_rows:,} history points; sent {alerts_sent} Discord alert(s)")
     return True
+
+
+def sync_prices(force: bool = False) -> bool:
+    """Persist safe updater state around one refresh attempt."""
+    _mark_price_sync_attempt()
+    try:
+        changed = _sync_prices(force=force)
+    except Exception as exc:
+        _mark_price_sync_result(success=False, error_code=type(exc).__name__)
+        raise
+    meta = _read_price_meta()
+    failures = meta.get("failures")
+    if isinstance(failures, list) and failures:
+        _mark_price_sync_result(
+            success=False, error_code="incomplete_provider_feed",
+            failure_count=len(failures),
+        )
+    else:
+        _mark_price_sync_result(success=True)
+    return changed
 
 
 def run_daemon():

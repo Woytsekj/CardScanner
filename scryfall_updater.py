@@ -516,7 +516,7 @@ def import_tag_snapshots(art_path: Path, oracle_path: Path, versions: dict[str, 
         conn.close()
 
 
-def sync_once(*, force: bool = False, skip_images: bool = False, image_limit: int | None = None) -> dict[str, Any]:
+def _sync_once(*, force: bool = False, skip_images: bool = False, image_limit: int | None = None) -> dict[str, Any]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     manifest = bulk_manifest()
     old_meta = load_meta()
@@ -600,6 +600,37 @@ def sync_once(*, force: bool = False, skip_images: bool = False, image_limit: in
             f"[scryfall] catalog ready: {total_rows:,} printings, {total_hashes:,} "
             f"pHashes, {art_tags:,} art tags, {oracle_tags:,} Oracle tags."
         )
+    return result
+
+
+def sync_once(*, force: bool = False, skip_images: bool = False,
+              image_limit: int | None = None) -> dict[str, Any]:
+    """Persist safe last-attempt/last-success status around a catalog refresh."""
+    previous = load_meta()
+    attempted_at = utc_now()
+    previous["last_attempt_at"] = attempted_at
+    save_meta(previous)
+    try:
+        result = _sync_once(
+            force=force, skip_images=skip_images, image_limit=image_limit
+        )
+    except Exception as exc:
+        latest = load_meta()
+        latest["last_attempt_at"] = attempted_at
+        latest["last_error_code"] = type(exc).__name__[:80]
+        save_meta(latest)
+        raise
+
+    latest = load_meta()
+    latest["last_attempt_at"] = attempted_at
+    if result.get("success"):
+        latest["last_success_at"] = result.get("synced_at") or utc_now()
+        latest["last_error_code"] = None
+    else:
+        latest["last_error_code"] = "incomplete_image_hashes"
+        if previous.get("last_success_at"):
+            latest["last_success_at"] = previous["last_success_at"]
+    save_meta(latest)
     return result
 
 

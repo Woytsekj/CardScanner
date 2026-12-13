@@ -54,6 +54,8 @@ class PostgreSQLPriceHistoryTests(unittest.TestCase):
         self.vendor_username = f"pg-price-vendor-{self.token}"
         self.product_id = f"price-{self.token}"
         self.vending_product_id = f"vending-price-{self.token}"
+        self.unowned_product_id = f"unowned-price-{self.token}"
+        self.member_username = f"pg-price-member-{self.token}"
         self.csrf_token = f"csrf-price-{self.token}"
 
         conn = connect_app_database(expected_database="cardscanner_dev")
@@ -90,6 +92,16 @@ class PostgreSQLPriceHistoryTests(unittest.TestCase):
             )
             conn.execute(
                 """
+                INSERT INTO app.users (
+                    username, password_hash, is_admin, role,
+                    is_superadmin, active, person_id
+                )
+                VALUES (?, ?, FALSE, 'user', FALSE, TRUE, ?)
+                """,
+                (self.member_username, "unused-price-member-password-hash", self.person_id),
+            )
+            conn.execute(
+                """
                 INSERT INTO app.inventory (
                     game_id, name, owner, person_id, tcgplayer_id,
                     quantity, finish, for_vending
@@ -118,6 +130,7 @@ class PostgreSQLPriceHistoryTests(unittest.TestCase):
 
         self.admin_client = self.make_client(self.admin_username)
         self.vendor_client = self.make_client(self.vendor_username)
+        self.member_client = self.make_client(self.member_username)
 
     def make_client(self, username):
         client = self.app_module.app.test_client()
@@ -129,7 +142,7 @@ class PostgreSQLPriceHistoryTests(unittest.TestCase):
     def tearDown(self):
         conn = connect_app_database(expected_database="cardscanner_dev")
         try:
-            product_ids = (self.product_id, self.vending_product_id)
+            product_ids = (self.product_id, self.vending_product_id, self.unowned_product_id)
             for table in (
                 "catalog.provider_price_current",
                 "catalog.provider_price_observations",
@@ -141,7 +154,7 @@ class PostgreSQLPriceHistoryTests(unittest.TestCase):
                     DELETE FROM {table}
                     WHERE game_id = 'mtg'
                       AND provider_id = 'tcgcsv'
-                      AND external_product_id IN (?, ?)
+                      AND external_product_id IN (?, ?, ?)
                     """,
                     product_ids,
                 )
@@ -150,8 +163,8 @@ class PostgreSQLPriceHistoryTests(unittest.TestCase):
                 (self.prefix + "%",),
             )
             conn.execute(
-                "DELETE FROM app.users WHERE username IN (?, ?)",
-                (self.admin_username, self.vendor_username),
+                "DELETE FROM app.users WHERE username IN (?, ?, ?)",
+                (self.admin_username, self.vendor_username, self.member_username),
             )
             conn.execute(
                 "DELETE FROM app.people WHERE id = ?",
@@ -546,6 +559,15 @@ class PostgreSQLPriceHistoryTests(unittest.TestCase):
                         "highPrice": 8.00,
                         "directLowPrice": None,
                     },
+                    {
+                        "productId": self.unowned_product_id,
+                        "subTypeName": "Normal",
+                        "marketPrice": 2.75,
+                        "lowPrice": 2.25,
+                        "midPrice": 2.50,
+                        "highPrice": 3.00,
+                        "directLowPrice": None,
+                    },
                 ],
                 "chart-source-build",
                 now,
@@ -565,6 +587,22 @@ class PostgreSQLPriceHistoryTests(unittest.TestCase):
             if item["subtype_name"] == "Normal"
         )
         self.assertEqual(normal["points"][-1]["market"], 1.25)
+
+        # The same complete provider-feed snapshot contains products that
+        # are not physically owned; the history query is independent of inventory.
+        for client in (self.admin_client, self.member_client):
+            response = client.get(
+                f"/api/price-history/{self.unowned_product_id}?days=90"
+            )
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+            series = response.get_json()["series"]
+            normal_unowned = next(item for item in series if item["subtype_name"] == "Normal")
+            self.assertEqual(normal_unowned["points"][-1]["market"], 2.75)
+
+        vendor_unowned = self.vendor_client.get(
+            f"/api/price-history/{self.unowned_product_id}?days=90"
+        )
+        self.assertEqual(vendor_unowned.status_code, 404)
 
         vendor_hidden = self.vendor_client.get(
             f"/api/price-history/{self.product_id}?days=90"
