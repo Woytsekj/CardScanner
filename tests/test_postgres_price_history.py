@@ -154,7 +154,7 @@ class PostgreSQLPriceHistoryTests(unittest.TestCase):
                     DELETE FROM {table}
                     WHERE game_id = 'mtg'
                       AND provider_id = 'tcgcsv'
-                      AND external_product_id IN (?, ?)
+                      AND external_product_id IN (?, ?, ?)
                     """,
                     product_ids,
                 )
