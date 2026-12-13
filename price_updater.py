@@ -717,9 +717,13 @@ def _sync_prices(force: bool = False) -> bool:
         if idx % 25 == 0:
             print(f"  {idx}/{len(groups)} groups processed")
 
+    previous_meta = _read_price_meta()
+    previous_notification = previous_meta.get("notification_delivery")
     meta = {
         "source": "TCGCSV",
         "category_id": CATEGORY_ID,
+        "last_attempt_at": previous_meta.get("last_attempt_at") or datetime.now(timezone.utc).isoformat(),
+        "notification_delivery": previous_notification if isinstance(previous_notification, dict) else {},
         "source_updated": marker,
         "synced_at": datetime.now(timezone.utc).isoformat(),
         "groups": len(groups),
