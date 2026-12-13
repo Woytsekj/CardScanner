@@ -300,6 +300,42 @@ class Issue28UIFoundationTests(unittest.TestCase):
         self.assertIn("path += " + chr(96) + "C ", history)
         self.assertNotIn("path += " + chr(96) + "H ", history)
 
+    def test_analytics_history_loader_hides_the_loading_panel_after_success(self):
+        template = self.read("templates/analytics.html")
+        css = self.read("static/app.css")
+        script = self.read("static/analytics.js")
+        self.assertIn(".analytics-empty-chart[hidden] { display:none !important; }", css)
+        self.assertIn("analytics.js', v='39.27.0'", template)
+        self.assertIn("historyController.abort()", script)
+        self.assertIn("signal: historyController.signal", script)
+        self.assertIn("state.hidden = true", script)
+
+    def test_card_price_history_cancels_old_requests_and_clears_old_series(self):
+        history = self.read("static/price-history.js")
+        self.assertIn("historyController.abort()", history)
+        self.assertIn("inlineHistoryController.abort()", history)
+        self.assertIn("if (thisRequest !== historyRequest) return;", history)
+        self.assertIn("if (requestId !== inlineHistoryRequest) return;", history)
+        self.assertIn("cache: 'no-store'", history)
+        self.assertIn("inlineHistorySeries = []", history)
+
+    def test_server_info_uses_precise_safe_diagnostic_states(self):
+        app = self.read("app.py")
+        template = self.read("templates/server_info.html")
+        for state in ("not_configured", "not_yet_run", "stale", "failed", "healthy", "disabled"):
+            with self.subTest(state=state):
+                self.assertIn(f'"{state}"', app)
+        for section in ("database", "catalog", "prices", "scanner", "notifications", "snapshots"):
+            with self.subTest(section=section):
+                self.assertIn(f"diagnostics.{section}", template)
+        self.assertIn("_server_database_diagnostic", app)
+        self.assertIn("_server_scanner_diagnostic", app)
+        self.assertIn("_server_snapshot_diagnostic", app)
+        self.assertNotIn("last_error }}", template)
+        self.assertNotIn("DISCORD_WEBHOOK_URL }}", template)
+        self.assertIn("state-{{ diagnostics.", template)
+
+
     def test_search_guide_documents_supported_local_operators(self):
         guide = self.read("templates/search_guide.html")
         for operator in ("set:", "cn:", "name:", "t:", "o:", "c:g", "r&gt;=", "is:foil",
