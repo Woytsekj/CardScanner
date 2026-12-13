@@ -231,6 +231,8 @@ Run the automated regression suite from the virtual environment with:
 
 ## Development and collaboration
 
+For contribution workflow, local test commands, and pull request expectations, see [CONTRIBUTING.md](CONTRIBUTING.md). For vulnerability reports, see [SECURITY.md](SECURITY.md); please do not disclose security issues in public reports.
+
 - Keep web application code and scanner-client code in their respective areas.
 - Use feature branches for changes and pull requests to merge into `main`.
 - Avoid committing generated data, local configuration, caches, logs, or backups.
