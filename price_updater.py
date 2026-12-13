@@ -723,6 +723,7 @@ def _sync_prices(force: bool = False) -> bool:
         "source": "TCGCSV",
         "category_id": CATEGORY_ID,
         "last_attempt_at": previous_meta.get("last_attempt_at") or datetime.now(timezone.utc).isoformat(),
+        "last_success_at": previous_meta.get("last_success_at"),
         "notification_delivery": previous_notification if isinstance(previous_notification, dict) else {},
         "source_updated": marker,
         "synced_at": datetime.now(timezone.utc).isoformat(),
