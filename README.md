@@ -231,10 +231,18 @@ Run the automated regression suite from the virtual environment with:
 
 ## Development and collaboration
 
+For contribution workflow, local test commands, and pull request expectations, see [CONTRIBUTING.md](CONTRIBUTING.md). For vulnerability reports, see [SECURITY.md](SECURITY.md); please do not disclose security issues in public reports.
+
 - Keep web application code and scanner-client code in their respective areas.
 - Use feature branches for changes and pull requests to merge into `main`.
 - Avoid committing generated data, local configuration, caches, logs, or backups.
 - Test database migrations and scanner API changes against a backup or test instance before using them with the live collection.
+
+## License
+
+The CardScanner project code is licensed under the **GNU General Public License v3.0 only (GPL-3.0-only)**. You may use, study, modify, and redistribute the code under the terms of that license. When you distribute a covered modified version, the GPL's corresponding-source and same-license requirements apply. See [LICENSE](LICENSE) for the complete terms.
+
+The GPL applies to project-authored code that the project can license. Third-party dependencies, card images, game/provider data, trademarks, and other externally sourced materials remain subject to their respective owners' rights and license or usage terms. This project does not claim to relicense those materials.
 
 ## Data sources and third-party services
 

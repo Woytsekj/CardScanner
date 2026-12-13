@@ -1,0 +1,80 @@
+name: Bug report
+description: Report a reproducible problem in CardScanner.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before submitting, check whether the problem has already been reported.
+        **Do not include passwords, API keys, session cookies, private URLs, real collection data, or database backups.**
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the behavior you encountered.
+      placeholder: A clear summary of the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: List the steps needed to reproduce the problem. Use test data.
+      placeholder: |
+        1. Open...
+        2. Select...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of CardScanner is affected?
+      options:
+        - Web application / inventory
+        - Decks
+        - Pricing / price history
+        - Desktop scanner
+        - Mobile scanner PWA
+        - PostgreSQL / database
+        - Docker / deployment
+        - Other / not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Provide the release, branch, or commit if known.
+      placeholder: e.g. main at abc1234
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include relevant OS, browser, Docker, database backend (SQLite/PostgreSQL), and device details.
+      placeholder: |
+        OS:
+        Browser / device:
+        Docker:
+        Database backend:
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or screenshots
+      description: Remove credentials, tokens, private hostnames, personal information, and collection data before posting.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I have removed secrets and private data from this report.
+          required: true
+        - label: I have checked for an existing report about this problem.
+          required: true

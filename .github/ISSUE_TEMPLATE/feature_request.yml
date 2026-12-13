@@ -1,0 +1,47 @@
+name: Feature request
+description: Suggest an improvement or new capability.
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please describe the problem or use case first. This helps distinguish the underlying need from one possible implementation.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: What is difficult, missing, or unnecessarily time-consuming today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+      description: Describe the behavior or outcome you would find useful.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of CardScanner would this affect?
+      options:
+        - Web application / inventory
+        - Decks
+        - Pricing / price history
+        - Desktop scanner
+        - Mobile scanner PWA
+        - PostgreSQL / database
+        - Docker / deployment
+        - Other / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Have you tried a workaround, or considered another way to solve this?
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Screenshots or examples are welcome. Use test data and remove any private information.
