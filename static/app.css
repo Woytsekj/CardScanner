@@ -2394,3 +2394,15 @@ tr.is-active { outline: 2px solid var(--cyan); outline-offset: 1px; border-radiu
     backdrop-filter:none;
   }
 }
+
+
+/* Issue #47 — keep operational status concise, readable, and responsive. */
+.server-diagnostic-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 14px; padding:10px 0 7px; border-bottom:1px solid var(--border); }
+.server-diagnostic-label { color:var(--muted); font-size:13px; }
+.server-diagnostic-value { color:var(--text); font-size:13px; font-weight:700; }
+.server-info-status { display:inline-flex; align-items:center; min-height:24px; padding:3px 9px; border:1px solid var(--border); border-radius:999px; background:var(--panel-2); color:var(--text); font-size:11px; font-weight:800; }
+.server-info-status.state-healthy { color:var(--green); border-color:color-mix(in srgb,var(--green) 40%,var(--border)); }
+.server-info-status.state-failed, .server-info-status.state-stale { color:var(--gold); border-color:color-mix(in srgb,var(--gold) 42%,var(--border)); }
+.server-info-status.state-not_configured, .server-info-status.state-not_yet_run, .server-info-status.state-disabled { color:var(--muted); }
+.server-diagnostic-message { min-height:34px; margin:9px 0 7px; color:var(--muted); font-size:12px; line-height:1.45; }
+.server-diagnostic-meta { display:grid; gap:5px; margin-top:8px; color:var(--muted); font-size:11px; overflow-wrap:anywhere; }
