@@ -29,7 +29,7 @@
         </div>
         <p class="server-diagnostic-message">{{ diagnostics.database.message }}</p>
         <div class="server-diagnostic-meta">
-          <span>Last check: {{ diagnostics.database.last_attempt_at|localdt if diagnostics.database.last_attempt_at else 'Not available' }}</span>
+          <span>Last check: {{ diagnostics.database.last_attempt_at|localdt if diagnostics.database.last_attempt_at else 'Not available' }}{% if diagnostics.database.age %} · {{ diagnostics.database.age }}{% endif %}</span>
         </div>
       </article>
 
@@ -42,7 +42,7 @@
         </div>
         <p class="server-diagnostic-message">{{ diagnostics.catalog.message }}</p>
         <div class="server-diagnostic-meta">
-          <span>Last successful sync: {{ diagnostics.catalog.last_success_at|localdt if diagnostics.catalog.last_success_at else 'Not yet synced' }}</span>
+          <span>Last successful sync: {{ diagnostics.catalog.last_success_at|localdt if diagnostics.catalog.last_success_at else 'Not yet synced' }}{% if diagnostics.catalog.age %} · {{ diagnostics.catalog.age }}{% endif %}</span>
           <span>Last attempt: {{ diagnostics.catalog.last_attempt_at|localdt if diagnostics.catalog.last_attempt_at else 'Not recorded' }}</span>
         </div>
         {% if postgres_mode and postgres_scryfall_status %}
@@ -71,7 +71,7 @@
         </div>
         <p class="server-diagnostic-message">{{ diagnostics.prices.message }}</p>
         <div class="server-diagnostic-meta">
-          <span>Last successful run: {{ diagnostics.prices.last_success_at|localdt if diagnostics.prices.last_success_at else 'Not yet synced' }}</span>
+          <span>Last successful run: {{ diagnostics.prices.last_success_at|localdt if diagnostics.prices.last_success_at else 'Not yet synced' }}{% if diagnostics.prices.age %} · {{ diagnostics.prices.age }}{% endif %}</span>
           <span>Last attempt: {{ diagnostics.prices.last_attempt_at|localdt if diagnostics.prices.last_attempt_at else 'Not recorded' }}</span>
           <span>Source build: {{ price_meta.get('source_updated', 'Not recorded') }}</span>
           <span>Rows in latest feed: {{ price_meta.get('price_rows', 0) }}</span>
@@ -90,7 +90,7 @@
         <p class="server-diagnostic-message">{{ diagnostics.scanner.message }}</p>
         <div class="server-diagnostic-meta">
           <span>API key configured: {{ 'Yes' if scanner_api_enabled else 'No' }}</span>
-          <span>Last successful scan: {{ diagnostics.scanner.last_success_at|localdt if diagnostics.scanner.last_success_at else 'Not recorded' }}</span>
+          <span>Last recorded inventory capture: {{ diagnostics.scanner.last_success_at|localdt if diagnostics.scanner.last_success_at else 'Not recorded' }}{% if diagnostics.scanner.age %} · {{ diagnostics.scanner.age }}{% endif %}</span>
         </div>
       </article>
 
@@ -107,7 +107,7 @@
           <span>Alerts enabled: {{ 'Yes' if price_alert_enabled else 'No' }}</span>
           <span>Webhook configured: {{ 'Yes' if discord_configured else 'No' }}</span>
           <span>Last delivery attempt: {{ diagnostics.notifications.last_attempt_at|localdt if diagnostics.notifications.last_attempt_at else 'Not recorded' }}</span>
-          <span>Last successful delivery: {{ diagnostics.notifications.last_success_at|localdt if diagnostics.notifications.last_success_at else 'Not recorded' }}</span>
+          <span>Last successful delivery: {{ diagnostics.notifications.last_success_at|localdt if diagnostics.notifications.last_success_at else 'Not recorded' }}{% if diagnostics.notifications.age %} · {{ diagnostics.notifications.age }}{% endif %}</span>
           <span>Successful deliveries: {{ notification.get('success_count', 0) }}</span>
         </div>
       </article>
@@ -121,7 +121,7 @@
         </div>
         <p class="server-diagnostic-message">{{ diagnostics.snapshots.message }}</p>
         <div class="server-diagnostic-meta">
-          <span>Latest combined snapshot: {{ diagnostics.snapshots.last_success_at|localdt if diagnostics.snapshots.last_success_at else 'Not recorded' }}</span>
+          <span>Latest combined snapshot: {{ diagnostics.snapshots.last_success_at|localdt if diagnostics.snapshots.last_success_at else 'Not recorded' }}{% if diagnostics.snapshots.age %} · {{ diagnostics.snapshots.age }}{% endif %}</span>
           <span>Expected schedule: Daily at the configured collection snapshot time</span>
         </div>
       </article>
