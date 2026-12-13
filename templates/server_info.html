@@ -71,7 +71,7 @@
         </div>
         <p class="server-diagnostic-message">{{ diagnostics.prices.message }}</p>
         <div class="server-diagnostic-meta">
-          <span>Last successful run: {{ diagnostics.prices.last_success_at|localdt if diagnostics.prices.last_success_at else 'Not yet synced' }}{% if diagnostics.prices.age %} · {{ diagnostics.prices.age }}{% endif %}</span>
+          <span>Last price sync: {{ diagnostics.prices.last_success_at|localdt if diagnostics.prices.last_success_at else 'Not yet synced' }}{% if diagnostics.prices.age %} · {{ diagnostics.prices.age }}{% endif %}</span>
           <span>Last attempt: {{ diagnostics.prices.last_attempt_at|localdt if diagnostics.prices.last_attempt_at else 'Not recorded' }}</span>
           <span>Source build: {{ price_meta.get('source_updated', 'Not recorded') }}</span>
           <span>Rows in latest feed: {{ price_meta.get('price_rows', 0) }}</span>
