@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from postgres.user_errors import UserInputError
+
 
 def _scan_timestamp(value):
     """Normalize an imported timestamp to an aware UTC-compatible datetime."""
@@ -14,7 +16,7 @@ def _scan_timestamp(value):
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError as exc:
-        raise ValueError(
+        raise UserInputError(
             f"Invalid scan date/time {raw!r}; use an ISO 8601 date or timestamp."
         ) from exc
 

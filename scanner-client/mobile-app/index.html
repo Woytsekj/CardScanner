@@ -435,7 +435,7 @@
       const previous = $('photo-preview').dataset.objectUrl;
       if (previous) URL.revokeObjectURL(previous);
       $('photo-preview').dataset.objectUrl = url;
-      $('photo-preview').src = url;
+      $('photo-preview').src = encodeURI(url);
       $('photo-preview').classList.remove('hidden');
       if (keepCamera && state.stream?.active) {
         $('camera-frame').classList.remove('hidden');
