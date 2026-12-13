@@ -418,6 +418,7 @@ async function loadPriceHistory(days) {
   historyController = new AbortController();
   const thisRequest = ++historyRequest;
   historyStatus.textContent = `Loading ${days}-day history…`;
+  historySeries = [];
   historyStats.innerHTML = '';
   historyChart.innerHTML = '';
   if (historyLegend) historyLegend.innerHTML = '';
@@ -480,6 +481,7 @@ async function loadCardDetailHistory(tcg, days, requestId) {
   const metricSelect = document.getElementById('cardDetailHistoryMetric');
   if (!status || !stats || !chart) return;
   if (inlineHistoryController) inlineHistoryController.abort();
+  inlineHistorySeries = [];
   inlineHistoryController = tcg ? new AbortController() : null;
   stats.innerHTML = '';
   chart.innerHTML = '';
