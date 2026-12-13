@@ -758,6 +758,13 @@ def _sync_prices(force: bool = False) -> bool:
     tmp.write_text(json.dumps({"success": True, "sourceUpdated": marker, "results": all_prices}, separators=(",", ":")), encoding="utf-8")
     tmp.replace(PRICES_FILE)
     history_rows, alerts_sent = record_history_and_alerts(price_map, marker, all_prices)
+    # Notification delivery may be recorded while alerts are sent. Re-read it
+    # after the delivery attempt so this older in-memory sync payload cannot
+    # overwrite the newly recorded delivery result.
+    latest_meta = _read_price_meta()
+    latest_notification = latest_meta.get("notification_delivery")
+    if isinstance(latest_notification, dict):
+        meta["notification_delivery"] = latest_notification
     meta["history_rows_recorded"] = history_rows
     meta["alerts_sent"] = alerts_sent
     META_FILE.write_text(json.dumps(meta, indent=2), encoding="utf-8")
