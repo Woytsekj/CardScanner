@@ -559,6 +559,15 @@ class PostgreSQLPriceHistoryTests(unittest.TestCase):
                         "highPrice": 8.00,
                         "directLowPrice": None,
                     },
+                    {
+                        "productId": self.unowned_product_id,
+                        "subTypeName": "Normal",
+                        "marketPrice": 2.75,
+                        "lowPrice": 2.25,
+                        "midPrice": 2.50,
+                        "highPrice": 3.00,
+                        "directLowPrice": None,
+                    },
                 ],
                 "chart-source-build",
                 now,
@@ -579,29 +588,8 @@ class PostgreSQLPriceHistoryTests(unittest.TestCase):
         )
         self.assertEqual(normal["points"][-1]["market"], 1.25)
 
-        # The complete PostgreSQL provider feed is saved independently of
-        # inventory. A deck card with a known product ID can show this history
-        # before any physical inventory copy exists.
-        conn = connect_app_database(expected_database="cardscanner_dev")
-        try:
-            insert_price_observations(
-                conn,
-                [{
-                    "productId": self.unowned_product_id,
-                    "subTypeName": "Normal",
-                    "marketPrice": 2.75,
-                    "lowPrice": 2.25,
-                    "midPrice": 2.50,
-                    "highPrice": 3.00,
-                    "directLowPrice": None,
-                }],
-                "unowned-chart-source-build",
-                datetime.now(timezone.utc),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
+        # The same complete provider-feed snapshot contains products that
+        # are not physically owned; the history query is independent of inventory.
         for client in (self.admin_client, self.member_client):
             response = client.get(
                 f"/api/price-history/{self.unowned_product_id}?days=90"
