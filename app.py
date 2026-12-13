@@ -3231,11 +3231,23 @@ def _server_diagnostic(*, configured=True, last_attempt_at=None, last_success_at
         "healthy": "A recent successful operation was verified.",
         "disabled": "Notifications are configured but intentionally disabled.",
     }
+    age = None
+    if success is not None:
+        elapsed = max(0, int((now - success.astimezone(timezone.utc)).total_seconds()))
+        if elapsed < 90:
+            age = "Just now"
+        elif elapsed < 3600:
+            age = f"{elapsed // 60} minutes ago"
+        elif elapsed < 86400:
+            age = f"{elapsed // 3600} hours ago"
+        else:
+            age = f"{elapsed // 86400} days ago"
     return {
         "state": state, "label": labels.get(state, "Unknown"),
         "message": messages.get(state, "Status could not be determined."),
         "last_attempt_at": attempt.isoformat() if attempt else None,
         "last_success_at": success.isoformat() if success else None,
+        "age": age,
     }
 
 
@@ -3310,7 +3322,7 @@ def _server_snapshot_diagnostic():
                FROM app.collection_value_snapshots WHERE scope = 'combined'"""
         ).fetchone()
         latest = row["last_success"] if row else None
-        return _server_diagnostic(last_attempt_at=checked_at, last_success_at=latest,
+        return _server_diagnostic(last_attempt_at=latest, last_success_at=latest,
                                   stale_after=timedelta(hours=48))
     except Exception:
         app.logger.exception("Server Info collection snapshot check failed")
@@ -3330,7 +3342,16 @@ def _build_server_diagnostics(price_meta, catalog_meta, postgres_catalog_status)
     else:
         catalog_attempt = catalog_meta.get("last_attempt_at") or catalog_meta.get("synced_at")
         catalog_success = catalog_meta.get("last_success_at") or catalog_meta.get("synced_at")
-        catalog_failed = bool(catalog_meta.get("last_error") or catalog_meta.get("failures"))
+        catalog_failed = bool(
+            catalog_meta.get("last_error_code")
+            or catalog_meta.get("last_error")
+            or catalog_meta.get("failures")
+            or catalog_meta.get("success") is False
+        )
+        if catalog_meta.get("last_success_at"):
+            catalog_success = catalog_meta.get("last_success_at")
+        elif catalog_meta.get("success") is True and not catalog_failed:
+            catalog_success = catalog_meta.get("synced_at")
         catalog_configured = True
     catalog = _server_diagnostic(
         configured=catalog_configured, last_attempt_at=catalog_attempt,
