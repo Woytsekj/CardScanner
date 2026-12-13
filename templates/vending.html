@@ -3,17 +3,18 @@
 <meta charset="utf-8">
 <meta name="csrf-token" content="{{ csrf_token }}"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vending · MTG Scanner Inventory</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.28.0') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.29.0') }}">
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
 <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
 <script src="{{ url_for('static', filename='price-history.js', v='39.27.0') }}" defer></script>
-<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.26.0') }}" defer></script>
+<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.29.0') }}" defer></script>
 </head><body data-vending-mode="browse">
 {% set page_title = 'Vending' %}
 {% set page_subtitle = 'Sale-eligible cards across storage locations · ' ~ result_count|string ~ ' matching rows' %}
+{% set filters_active = search or selected_owner or min_value %}
 {% set active_page = 'vending' %}
 {% include '_app_header.html' %}
-<main>
+<main class="inventory-page-layout vending-page-layout">
 <section class="inventory-control-panel vending-control-panel" aria-label="Vending search, filters, and actions">
   <form method="get" action="{{ url_for('vending_view') }}" class="vending-filter-form" id="vendingSearchForm">
     <div class="inventory-search-box vending-search-box">
@@ -22,8 +23,9 @@
     </div>
     <label>Owner<select name="owner"><option value="">All owners</option>{% for owner in owners %}<option value="{{ owner }}" {% if selected_owner == owner %}selected{% endif %}>{{ owner }}</option>{% endfor %}</select></label>
     <label>Minimum row value<input type="number" name="min_value" min="0" step="0.01" value="{{ '%.2f'|format(min_value) }}"></label>
+    <label>Price<select name="price_order"><option value="high">High to low</option><option value="low" {% if price_order == 'low' %}selected{% endif %}>Low to high</option></select></label>
     <button class="button" type="submit">Filter</button>
-    {% if search or selected_owner or min_value %}<a class="button secondary" href="{{ url_for('vending_view') }}">Clear filters</a>{% endif %}
+    {% if filters_active %}<a class="button secondary" href="{{ url_for('vending_view') }}">Clear filters</a>{% endif %}
   </form>
   <div class="vendor-selection-toolbar">
     <div class="actions">
@@ -34,7 +36,7 @@
       <button type="button" class="button secondary selection-action" id="vendorClearSelected">Clear selection</button>
       <button type="button" class="button selection-action" id="vendorPrintLabels" disabled>Print selected labels</button>
     </div>
-    <a class="button secondary vendor-export" href="{{ url_for('vending_export_csv', owner=selected_owner, q=search, min_value=min_value) }}">Export vendor CSV</a>
+    <a class="button secondary vendor-export" href="{{ url_for('vending_export_csv', owner=selected_owner, q=search, min_value=min_value, price_order=price_order) }}">Export vendor CSV</a>
   </div>
 {% if admin_user %}
 <section class="bulk-edit-bar vendor-bulk-edit-bar" id="vendorBulkEditBar" hidden>
@@ -58,6 +60,18 @@
   <div><dt>Copies held in decks</dt><dd>{{ vending_summary.deck_held }}</dd></div>
 </dl>
 <p class="subtle vending-note">Only cards marked <strong>For vending</strong> are listed. Copies assigned to a deck are never for sale; the deck counts cover the same owner, printing, and finish as the listings shown.</p>
+{% macro vending_pager(label, extra_class='') %}
+{% if page_count > 1 %}
+<nav class="inventory-pagination {{ extra_class }}" aria-label="{{ label }}">
+  {% if page > 1 %}<a class="button secondary vending-page-link" href="{{ url_for('vending_view', q=search, owner=selected_owner, min_value=min_value, price_order=price_order, page=page-1) }}">← Previous</a>
+  {% else %}<span class="button secondary disabled" aria-disabled="true">← Previous</span>{% endif %}
+  <span>Page {{ page }} of {{ page_count }} · Rows {{ (page - 1) * page_size + 1 }}–{{ [page * page_size, result_count]|min }} of {{ result_count }}</span>
+  {% if page < page_count %}<a class="button secondary vending-page-link" href="{{ url_for('vending_view', q=search, owner=selected_owner, min_value=min_value, price_order=price_order, page=page+1) }}">Next →</a>
+  {% else %}<span class="button secondary disabled" aria-disabled="true">Next →</span>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}
+{{ vending_pager('Vending pages') }}
 <section class="vending-grid grid-view">
 {% for item in inventory %}
 <article class="grid-card vending-card" data-item-id="{{ item.id }}" data-card-inspector-card
@@ -86,8 +100,9 @@
     </div>
   </div>
 </article>
-{% else %}<div class="empty vending-empty">{% if search or selected_owner or min_value %}No vending cards match the current filters. <a href="{{ url_for('vending_view') }}">Clear filters</a>{% else %}No cards are marked for vending yet.{% endif %}</div>{% endfor %}
+{% else %}<div class="empty vending-empty">{% if filters_active %}No vending cards match the current filters. <a href="{{ url_for('vending_view') }}">Clear filters</a>{% else %}No cards are marked for vending yet.{% endif %}</div>{% endfor %}
 </section>
+{{ vending_pager('Vending pages (bottom)', 'inventory-pagination-bottom') }}
 </main>
 {% set card_inspector_eyebrow = 'Vending card' %}
 {% include '_card_inspector.html' %}
@@ -313,8 +328,14 @@ if (vendorBulkButton) vendorBulkButton.addEventListener('click', async () => {
   }catch(_){status.textContent='Could not update the selected rows. Check your connection and try again.';}
   finally{vendorBulkButton.disabled=false;}
 });
-saveVendorSelection(new Set());
-setVendorMode('browse');
-syncVendorSelectionUI();
+// A selection survives paging through results; any other page load starts fresh.
+const vendorPagingKey = 'mtg-vendor-paging';
+const vendorContinuing = sessionStorage.getItem(vendorPagingKey) === '1';
+sessionStorage.removeItem(vendorPagingKey);
+document.querySelectorAll('.vending-page-link').forEach(link => link.addEventListener('click', () => {
+  if (document.body.dataset.vendingMode === 'select') sessionStorage.setItem(vendorPagingKey, '1');
+}));
+if (!vendorContinuing) saveVendorSelection(new Set());
+setVendorMode(vendorContinuing ? 'select' : 'browse');
 </script>
 </body></html>

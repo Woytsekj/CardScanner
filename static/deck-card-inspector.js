@@ -43,6 +43,18 @@
   let activeFaces = [];
   let activeRotation = 0;
   let lastTrigger = null;
+  const dockLayout = document.querySelector('main.inventory-page-layout');
+  const narrowScreen = window.matchMedia('(max-width: 760px)');
+
+  function setDocked(docked, cardElement) {
+    if (!dockLayout) return;
+    document.querySelectorAll('[data-card-inspector-card].is-active').forEach(card => card.classList.remove('is-active'));
+    dockLayout.classList.toggle('has-card-details', docked && !narrowScreen.matches);
+    if (!docked || !cardElement) return;
+    cardElement.classList.add('is-active');
+    // The grid reflows as the panel opens, so keep the chosen card in view.
+    window.setTimeout(() => cardElement.scrollIntoView({block: 'nearest'}), 320);
+  }
 
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, character => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -249,6 +261,7 @@
 
   function closeInspector() {
     if (panel.hidden) return;
+    setDocked(false);
     requestSequence += 1;
     panel.classList.remove('is-visible');
     panel.setAttribute('aria-hidden', 'true');
@@ -323,6 +336,7 @@
 
 
     updateHeaderOffset();
+    setDocked(true, cardElement);
     panel.dataset.displayMode = 'sidebar';
     panel.hidden = false;
     panel.setAttribute('aria-hidden', 'false');

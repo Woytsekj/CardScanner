@@ -2443,3 +2443,10 @@ body[data-vending-mode="select"] .vendor-selection-toolbar .vendor-selection-cou
 .server-diagnostic-meta { display:grid; gap:5px; margin-top:8px; color:var(--muted); font-size:11px; overflow-wrap:anywhere; }
 
 .analytics-empty-chart[hidden] { display:none !important; }
+
+/* Vending: the card details panel docks beside the grid, as on Inventory. */
+body[data-vending-mode] .deck-card-inspector.oracle-dialog:not([hidden])[data-display-mode="sidebar"] { width:var(--inventory-inspector-width); }
+.vending-card.is-active { outline:2px solid var(--cyan); outline-offset:1px; }
+@media (max-width:760px) {
+  body[data-vending-mode] .deck-card-inspector.oracle-dialog:not([hidden])[data-display-mode="sidebar"] { width:100vw; }
+}
