@@ -331,6 +331,8 @@ class Issue28UIFoundationTests(unittest.TestCase):
         self.assertIn("_server_database_diagnostic", app)
         self.assertIn("_server_scanner_diagnostic", app)
         self.assertIn("_server_snapshot_diagnostic", app)
+        self.assertIn("if catalog_success is None and not catalog_failed:", app)
+        self.assertIn('catalog_success = catalog_meta.get("synced_at")', app)
         self.assertNotIn("last_error }}", template)
         self.assertNotIn("DISCORD_WEBHOOK_URL }}", template)
         self.assertIn("state-{{ diagnostics.", template)
