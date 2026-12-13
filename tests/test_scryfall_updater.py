@@ -183,5 +183,49 @@ class ScryfallUpdaterTests(unittest.TestCase):
         self.assertEqual(saved, "abcdef0123456789")
 
 
+    def test_sync_wrapper_records_success_timestamp_and_clears_error_code(self):
+        manifest = {
+            "default_cards": {"updated_at": "2026-12-01T00:00:00Z"},
+            "art_tags": {"updated_at": "2026-12-01T00:00:01Z"},
+            "oracle_tags": {"updated_at": "2026-12-01T00:00:02Z"},
+        }
+        with (
+            mock.patch.object(updater, "bulk_manifest", return_value=manifest),
+            mock.patch.object(updater, "download_bulk", return_value="unused.gz"),
+            mock.patch.object(updater, "import_printings", return_value={
+                "printings": 10, "with_images": 10
+            }),
+            mock.patch.object(updater, "import_tag_snapshots", return_value={
+                "tags": 4, "aliases": 0, "art_assignments": 3, "oracle_assignments": 2
+            }),
+            mock.patch.object(updater, "fill_missing_hashes", return_value={
+                "attempted": 0, "updated": 0, "failed": 0
+            }),
+        ):
+            result = updater.sync_once(force=True)
+
+        self.assertTrue(result["success"])
+        meta = updater.load_meta()
+        self.assertEqual(meta["last_error_code"], None)
+        self.assertEqual(meta["last_success_at"], result["synced_at"])
+        self.assertIsNotNone(meta["last_attempt_at"])
+        self.assertEqual(meta["catalog"]["printings"], 0)
+
+    def test_failed_sync_retains_last_success_and_stores_only_error_code(self):
+        last_success = "2026-12-11T12:00:00+00:00"
+        updater.save_meta({"last_success_at": last_success, "prior": "preserved"})
+        with mock.patch.object(
+            updater, "bulk_manifest", side_effect=RuntimeError("private URL and credentials")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "private URL"):
+                updater.sync_once()
+
+        meta = updater.load_meta()
+        self.assertEqual(meta["last_success_at"], last_success)
+        self.assertEqual(meta["last_error_code"], "RuntimeError")
+        self.assertEqual(meta["prior"], "preserved")
+        self.assertNotIn("private URL", json.dumps(meta))
+
+
 if __name__ == "__main__":
     unittest.main()

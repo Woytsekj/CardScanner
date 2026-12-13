@@ -18,6 +18,7 @@
   });
   let selectedRange = "1y";
   let requestNumber = 0;
+  let historyController = null;
 
   function setState(id, message, detail = "") {
     const node = document.getElementById(id);
@@ -188,6 +189,8 @@
   async function loadHistory(range) {
     selectedRange = range;
     updateRangeButtons();
+    if (historyController) historyController.abort();
+    historyController = new AbortController();
     const thisRequest = ++requestNumber;
     if (status) status.textContent = "Loading " + range.toUpperCase() + " collection history…";
     setState("analyticsCombinedState", "Loading historical snapshots…");
@@ -199,6 +202,7 @@
         credentials: "same-origin",
         cache: "no-store",
         headers: { "Accept": "application/json" },
+        signal: historyController.signal,
       });
       const payload = await response.json();
       if (thisRequest !== requestNumber) return;
@@ -230,7 +234,7 @@
       if (!payload.combined.length) warnings.push("No historical snapshots have been recorded yet.");
       if (status) status.textContent = warnings.length ? warnings.join(" ") : "Daily snapshot history is up to date for this range.";
     } catch (error) {
-      if (thisRequest !== requestNumber) return;
+      if (thisRequest !== requestNumber || error?.name === "AbortError") return;
       setState(
         "analyticsCombinedState",
         "Could not load collection history",

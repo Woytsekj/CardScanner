@@ -3186,6 +3186,216 @@ def search_guide():
     return render_template("search_guide.html", postgres_mode=(DATABASE_BACKEND == "postgres"))
 
 
+def _diagnostic_timestamp(value):
+    """Parse a stored timestamp as UTC without exposing its original payload."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+
+def _server_diagnostic(*, configured=True, last_attempt_at=None, last_success_at=None,
+                       failed=False, stale_after=None, state_override=None):
+    """Build a safe diagnostic summary; raw exception and credential text never passes through."""
+    attempt = _diagnostic_timestamp(last_attempt_at)
+    success = _diagnostic_timestamp(last_success_at)
+    now = datetime.now(timezone.utc)
+    if state_override:
+        state = state_override
+    elif not configured:
+        state = "not_configured"
+    elif failed:
+        state = "failed"
+    elif success is None:
+        state = "not_yet_run"
+    elif stale_after is not None and now - success.astimezone(timezone.utc) > stale_after:
+        state = "stale"
+    else:
+        state = "healthy"
+    labels = {
+        "not_configured": "Not configured", "not_yet_run": "Not yet run",
+        "stale": "Stale", "failed": "Failed", "healthy": "Healthy",
+        "disabled": "Disabled",
+    }
+    messages = {
+        "not_configured": "This integration is not configured.",
+        "not_yet_run": "No successful operation has been recorded yet.",
+        "stale": "The last successful operation is older than its expected refresh interval. Check the worker and its schedule.",
+        "failed": "The latest operation failed or was incomplete. Review the relevant application or updater logs; sensitive details are not shown here.",
+        "healthy": "A recent successful operation was verified.",
+        "disabled": "Notifications are configured but intentionally disabled.",
+    }
+    age = None
+    if success is not None:
+        elapsed = max(0, int((now - success.astimezone(timezone.utc)).total_seconds()))
+        if elapsed < 90:
+            age = "Just now"
+        elif elapsed < 3600:
+            age = f"{elapsed // 60} minutes ago"
+        elif elapsed < 86400:
+            age = f"{elapsed // 3600} hours ago"
+        else:
+            age = f"{elapsed // 86400} days ago"
+    return {
+        "state": state, "label": labels.get(state, "Unknown"),
+        "message": messages.get(state, "Status could not be determined."),
+        "last_attempt_at": attempt.isoformat() if attempt else None,
+        "last_success_at": success.isoformat() if success else None,
+        "age": age,
+    }
+
+
+def _server_database_diagnostic():
+    checked_at = datetime.now(timezone.utc).isoformat()
+    if DATABASE_BACKEND == "postgres" and not os.environ.get("CARD_SCANNER_POSTGRES_DSN", "").strip():
+        return _server_diagnostic(configured=False)
+    conn = None
+    try:
+        if DATABASE_BACKEND == "postgres":
+            from postgres.postgres_app_db import connect_app_database
+            conn = connect_app_database()
+        else:
+            conn = connect_inventory()
+        if not conn.execute("SELECT 1 AS ready").fetchone():
+            raise RuntimeError("Database readiness query returned no result")
+        return _server_diagnostic(last_attempt_at=checked_at, last_success_at=checked_at)
+    except Exception:
+        app.logger.exception("Server Info database readiness check failed")
+        return _server_diagnostic(last_attempt_at=checked_at, failed=True)
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _server_scanner_diagnostic():
+    checked_at = datetime.now(timezone.utc).isoformat()
+    conn = None
+    last_scan = None
+    query_failed = False
+    try:
+        if DATABASE_BACKEND == "postgres":
+            from postgres.postgres_app_db import connect_app_database
+            conn = connect_app_database()
+            row = conn.execute(
+                "SELECT MAX(scan_time) AS last_success FROM app.inventory WHERE game_id = 'mtg'"
+            ).fetchone()
+        else:
+            conn = connect_inventory()
+            row = conn.execute(
+                "SELECT MAX(scan_time) AS last_success FROM inventory"
+            ).fetchone()
+        if row:
+            last_scan = row["last_success"]
+    except Exception:
+        app.logger.exception("Server Info scanner activity check failed")
+        query_failed = True
+    finally:
+        if conn is not None:
+            conn.close()
+    if not SCANNER_API_KEY:
+        return _server_diagnostic(configured=False)
+    if query_failed:
+        return _server_diagnostic(last_attempt_at=checked_at, failed=True)
+    if last_scan is None:
+        return _server_diagnostic(last_attempt_at=checked_at)
+    return _server_diagnostic(last_attempt_at=last_scan, last_success_at=last_scan,
+                              stale_after=timedelta(days=30))
+
+
+def _server_snapshot_diagnostic():
+    if DATABASE_BACKEND != "postgres":
+        return _server_diagnostic(configured=False)
+    checked_at = datetime.now(timezone.utc).isoformat()
+    conn = None
+    try:
+        from postgres.postgres_app_db import connect_app_database
+        conn = connect_app_database()
+        row = conn.execute(
+            """SELECT MAX(captured_at) AS last_success
+               FROM app.collection_value_snapshots WHERE scope = 'combined'"""
+        ).fetchone()
+        latest = row["last_success"] if row else None
+        return _server_diagnostic(last_attempt_at=latest, last_success_at=latest,
+                                  stale_after=timedelta(hours=48))
+    except Exception:
+        app.logger.exception("Server Info collection snapshot check failed")
+        return _server_diagnostic(last_attempt_at=checked_at, failed=True)
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _build_server_diagnostics(price_meta, catalog_meta, postgres_catalog_status):
+    """Summarize verified checks and persisted worker outcomes without exposing secrets."""
+    if postgres_catalog_status is not None:
+        catalog_attempt = postgres_catalog_status.get("last_attempt_at")
+        catalog_success = postgres_catalog_status.get("last_success_at")
+        catalog_failed = bool(postgres_catalog_status.get("last_error"))
+        catalog_configured = bool(postgres_catalog_status.get("configured", True))
+    else:
+        catalog_attempt = catalog_meta.get("last_attempt_at") or catalog_meta.get("synced_at")
+        catalog_failed = bool(
+            catalog_meta.get("last_error_code")
+            or catalog_meta.get("last_error")
+            or catalog_meta.get("failures")
+            or catalog_meta.get("success") is False
+        )
+        catalog_success = catalog_meta.get("last_success_at")
+        # Older SQLite metadata recorded only synced_at; accept it unless a failure is recorded.
+        if catalog_success is None and not catalog_failed:
+            catalog_success = catalog_meta.get("synced_at")
+        catalog_configured = True
+    catalog = _server_diagnostic(
+        configured=catalog_configured, last_attempt_at=catalog_attempt,
+        last_success_at=catalog_success, failed=catalog_failed,
+        stale_after=timedelta(hours=48),
+    )
+    price_attempt = price_meta.get("last_attempt_at") or price_meta.get("synced_at")
+    price_success = price_meta.get("last_success_at")
+    if not price_success and not price_meta.get("failures") and not price_meta.get("last_error_code"):
+        price_success = price_meta.get("synced_at")
+    prices = _server_diagnostic(
+        last_attempt_at=price_attempt, last_success_at=price_success,
+        failed=bool(price_meta.get("last_error_code") or price_meta.get("failures")),
+        stale_after=timedelta(hours=6),
+    )
+    notification = price_meta.get("notification_delivery")
+    if not isinstance(notification, dict):
+        notification = {}
+    if not DISCORD_WEBHOOK_URL:
+        notifications = _server_diagnostic(configured=False)
+    elif not PRICE_ALERT_ENABLED:
+        notifications = _server_diagnostic(state_override="disabled")
+    elif notification.get("last_error_code"):
+        notifications = _server_diagnostic(
+            last_attempt_at=notification.get("last_attempt_at"),
+            last_success_at=notification.get("last_success_at"), failed=True,
+        )
+    elif notification.get("last_attempt_success") is True:
+        notifications = _server_diagnostic(
+            last_attempt_at=notification.get("last_attempt_at"),
+            last_success_at=notification.get("last_success_at"),
+        )
+    elif notification.get("last_attempt_at"):
+        notifications = _server_diagnostic(
+            last_attempt_at=notification.get("last_attempt_at"),
+            last_success_at=notification.get("last_success_at"), failed=True,
+        )
+    else:
+        notifications = _server_diagnostic()
+    return {
+        "database": _server_database_diagnostic(), "catalog": catalog,
+        "prices": prices, "scanner": _server_scanner_diagnostic(),
+        "notifications": notifications, "snapshots": _server_snapshot_diagnostic(),
+    }
+
+
 @app.get("/admin/server-info")
 @admin_required
 def server_info_page():
@@ -3204,10 +3414,13 @@ def server_info_page():
                 "import_counts": {},
                 "last_error": "Unable to read PostgreSQL Scryfall sync status.",
             }
+    price_meta = get_price_meta()
+    catalog_meta = get_scryfall_catalog_meta()
     return render_template(
         "server_info.html",
-        price_meta=get_price_meta(),
-        scryfall_catalog_meta=get_scryfall_catalog_meta(),
+        diagnostics=_build_server_diagnostics(price_meta, catalog_meta, postgres_scryfall_status),
+        price_meta=price_meta,
+        scryfall_catalog_meta=catalog_meta,
         scryfall_bulk_meta=get_scryfall_bulk_meta(),
         postgres_scryfall_status=postgres_scryfall_status,
         price_history_days=PRICE_HISTORY_DAYS,
@@ -6805,21 +7018,29 @@ def api_price_history(tcg_id: str):
                 and not int(user["is_admin"])
                 and str(user["role"]).lower() == "vendor"
             )
-            if not has_owned_product(conn, tcg_id, vending_only=is_vendor_only):
+            if is_vendor_only and not has_owned_product(conn, tcg_id, vending_only=True):
                 return jsonify({
                     "success": False,
-                    "error": "That card is not in the inventory",
+                    "error": "Price history is not available for this product",
                 }), 404
             series = fetch_price_history(conn, tcg_id, days)
         finally:
             conn.close()
-        return jsonify({
+        if not series:
+            return jsonify({
+                "success": False,
+                "error": "No saved price history is available for this product yet",
+            }), 404
+        response = jsonify({
             "success": True,
             "tcgplayer_id": tcg_id,
             "days": days,
             "timezone": DISPLAY_TIMEZONE,
             "series": series,
         })
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Vary"] = "Cookie"
+        return response
 
     conn = connect_inventory()
     join_sql = attach_art_join(conn)
@@ -6830,21 +7051,25 @@ def api_price_history(tcg_id: str):
         and str(user["role"]).lower() == "vendor"
     )
     # Vendors can inspect history only for inventory rows explicitly offered
-    # for vending. Admins retain access to history across the full collection.
-    vending_scope_sql = " AND COALESCE(i.for_vending, 0) = 1" if is_vendor_only else ""
-    owned = conn.execute(
-        f"""SELECT COUNT(*) FROM inventory i
-            {join_sql}
-            WHERE COALESCE(
-                NULLIF(TRIM(i.tcgplayer_id), ''),
-                NULLIF(TRIM(a.tcgplayer_id), ''),
-                NULLIF(TRIM(m.tcgplayer_id), '')
-            ) = ?{vending_scope_sql}""",
-        (tcg_id,),
-    ).fetchone()[0]
-    if not owned:
-        conn.close()
-        return jsonify({"success": False, "error": "That card is not in the inventory"}), 404
+    # for vending. Administrators and collection users may inspect any product
+    # with saved history, including products used only by a decklist.
+    if is_vendor_only:
+        vending_owned = conn.execute(
+            f"""SELECT COUNT(*) FROM inventory i
+                {join_sql}
+                WHERE COALESCE(
+                    NULLIF(TRIM(i.tcgplayer_id), ''),
+                    NULLIF(TRIM(a.tcgplayer_id), ''),
+                    NULLIF(TRIM(m.tcgplayer_id), '')
+                ) = ? AND COALESCE(i.for_vending, 0) = 1""",
+            (tcg_id,),
+        ).fetchone()[0]
+        if not vending_owned:
+            conn.close()
+            return jsonify({
+                "success": False,
+                "error": "Price history is not available for this product",
+            }), 404
     rows = conn.execute(
         """SELECT captured_at, normal_price, foil_price, source_updated
            FROM price_history
@@ -6853,6 +7078,11 @@ def api_price_history(tcg_id: str):
         (tcg_id, since),
     ).fetchall()
     conn.close()
+    if not rows:
+        return jsonify({
+            "success": False,
+            "error": "No saved price history is available for this product yet",
+        }), 404
     normal_points = [
         {
             "captured_at": r["captured_at"],
@@ -6884,13 +7114,16 @@ def api_price_history(tcg_id: str):
         series.append({"subtype_name": "Normal", "points": normal_points})
     if any(point["available"] for point in foil_points):
         series.append({"subtype_name": "Foil", "points": foil_points})
-    return jsonify({
+    response = jsonify({
         "success": True,
         "tcgplayer_id": tcg_id,
         "days": days,
         "timezone": DISPLAY_TIMEZONE,
         "series": series,
     })
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Cookie"
+    return response
 
 
 def send_discord_message(payload: dict[str, Any]) -> tuple[bool, str]:
