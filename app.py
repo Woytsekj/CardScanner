@@ -9749,7 +9749,8 @@ def vending_export_csv():
         min_value=max(0.0,float(request.args.get("min_value") or 0))
     except ValueError:
         min_value=0.0
-    inventory,*_=inventory_rows(q,owner,"","price","desc","","","","yes")
+    direction = "asc" if request.args.get("price_order") == "low" else "desc"
+    inventory,*_=inventory_rows(q,owner,"","price",direction,"","","","yes")
     inventory=[i for i in inventory if i["calculated_total_value"]>=min_value] if min_value else inventory
     out=io.StringIO(newline="")
     w=csv.writer(out)
@@ -9757,6 +9758,9 @@ def vending_export_csv():
     for i in inventory:
         w.writerow([i["name"],i.get("set_code") or "",i.get("collector_number") or "",i.get("rarity") or "",i.get("finish") or "",i.get("owner") or "",i.get("quantity") or 0,i.get("location") or "Free",f"{i.get('calculated_unit_price',0):.2f}",f"{i.get('calculated_total_value',0):.2f}",i.get("tcgplayer_id") or ""])
     return send_file(io.BytesIO(out.getvalue().encode("utf-8")),mimetype="text/csv",as_attachment=True,download_name="mtg_vending_inventory.csv")
+
+
+VENDING_PAGE_SIZE = 200
 
 
 @app.get("/vending")
@@ -9768,12 +9772,16 @@ def vending_view():
     q=str(request.args.get("q") or "").strip()
     try: min_value=max(0.0,float(request.args.get("min_value") or 0))
     except ValueError: min_value=0.0
+    price_order = "low" if request.args.get("price_order") == "low" else "high"
+    try: page = max(1, int(request.args.get("page") or 1))
+    except ValueError: page = 1
 
     # Vending eligibility is independent of physical location and deck assignment.
     autocomplete_rows,*_=inventory_rows("",owner,"","price","desc","","","","yes")
     search_index=build_inventory_search_index(autocomplete_rows)
 
-    inventory,*_=inventory_rows(q,owner,"","price","desc","","","","yes")
+    direction = "asc" if price_order == "low" else "desc"
+    inventory,*_=inventory_rows(q,owner,"","price",direction,"","","","yes")
     inventory=[i for i in inventory if i["calculated_total_value"]>=min_value] if min_value else inventory
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_app_db import connect_app_database
@@ -9782,11 +9790,23 @@ def vending_view():
         conn = connect_app_database()
         try:
             owners, decks, _, _, locations = fetch_inventory_page_options(conn)
+            deck_held_rows = conn.execute(
+                "SELECT scryfall_id, COALESCE(owner,'Me') AS owner, "
+                "COALESCE(NULLIF(finish,''),'normal') AS finish, "
+                "SUM(COALESCE(quantity,1)) AS qty FROM app.inventory "
+                "WHERE game_id='mtg' AND deck_id IS NOT NULL GROUP BY 1,2,3"
+            ).fetchall()
         finally:
             conn.close()
     else:
         conn = connect_inventory()
         try:
+            deck_held_rows = conn.execute(
+                "SELECT scryfall_id, COALESCE(owner,'Me') AS owner, "
+                "COALESCE(NULLIF(finish,''),'normal') AS finish, "
+                "SUM(COALESCE(quantity,1)) AS qty FROM inventory "
+                "WHERE deck_id IS NOT NULL GROUP BY 1,2,3"
+            ).fetchall()
             owners = active_people(conn)
             decks = conn.execute(
                 "SELECT id,name FROM decklists ORDER BY name COLLATE NOCASE"
@@ -9801,7 +9821,30 @@ def vending_view():
             ]
         finally:
             conn.close()
-    return render_template("vending.html",inventory=inventory,owners=owners,decks=decks,locations=locations,admin_user=current_admin(),selected_owner=owner,search=q,min_value=min_value,result_count=len(inventory),inventory_search_index=search_index)
+
+    # Deck-held copies are separate inventory rows that are never sale-eligible.
+    # Expose only their count, for printings already listed here.
+    deck_held: dict[tuple[str, str, str], int] = {}
+    for row in deck_held_rows:
+        if row["scryfall_id"]:
+            key = (row["scryfall_id"], row["owner"], normalize_finish(row["finish"]))
+            deck_held[key] = deck_held.get(key, 0) + int(row["qty"] or 0)
+    listed_keys = set()
+    for item in inventory:
+        key = (item.get("scryfall_id"), item.get("owner"), item["finish"])
+        item["deck_held_quantity"] = deck_held.get(key, 0)
+        listed_keys.add(key)
+    vending_summary = {
+        "copies": sum(item["quantity"] for item in inventory),
+        "list_value": sum(item["calculated_total_value"] for item in inventory),
+        "deck_held": sum(deck_held.get(key, 0) for key in listed_keys),
+    }
+    # Totals above cover every match; only the card grid is split into pages.
+    result_count = len(inventory)
+    page_count = max(1, (result_count + VENDING_PAGE_SIZE - 1) // VENDING_PAGE_SIZE)
+    page = min(page, page_count)
+    inventory = inventory[(page - 1) * VENDING_PAGE_SIZE:page * VENDING_PAGE_SIZE]
+    return render_template("vending.html",inventory=inventory,owners=owners,decks=decks,locations=locations,admin_user=current_admin(),selected_owner=owner,search=q,min_value=min_value,price_order=price_order,page=page,page_count=page_count,page_size=VENDING_PAGE_SIZE,result_count=result_count,inventory_search_index=search_index,vending_summary=vending_summary)
 
 
 @app.get("/vending/labels")

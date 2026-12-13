@@ -6,6 +6,7 @@ import csv
 import io
 import os
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from postgres.postgres_app_db import connect_app_database
@@ -214,6 +215,92 @@ class PostgreSQLVendingHTTPTests(unittest.TestCase):
         self.assertNotIn(self.alpha_name, filtered_html)
         self.assertNotIn(self.other_name, filtered_html)
         self.assertNotIn(self.excluded_name, filtered_html)
+
+    def test_vending_page_reports_deck_held_copies_of_listed_printings(self):
+        printing = f"pg-vending-printing-{self.token}"
+        conn = connect_app_database(expected_database="cardscanner_dev")
+        try:
+            conn.execute(
+                "UPDATE app.inventory SET scryfall_id = ? WHERE id = ?",
+                (printing, self.item_ids["alpha"]),
+            )
+            deck_id = conn.execute(
+                """
+                INSERT INTO app.decklists (game_id, name, created_at, updated_at)
+                VALUES ('mtg', ?, now(), now())
+                RETURNING id
+                """,
+                (self.prefix,),
+            ).fetchone()["id"]
+            conn.execute(
+                """
+                INSERT INTO app.inventory (
+                    game_id, scryfall_id, name, quantity, owner, finish,
+                    location, for_vending, deck_id
+                )
+                VALUES ('mtg', ?, ?, 3, ?, 'normal', 'Deck Box', FALSE, ?)
+                """,
+                (printing, self.alpha_name, self.owner, deck_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            html = self.vendor_client.get(
+                "/vending", query_string={"q": self.prefix}
+            ).get_data(as_text=True)
+        finally:
+            conn = connect_app_database(expected_database="cardscanner_dev")
+            try:
+                conn.execute("DELETE FROM app.inventory WHERE deck_id = ?", (deck_id,))
+                conn.execute("DELETE FROM app.decklists WHERE id = ?", (deck_id,))
+                conn.commit()
+            finally:
+                conn.close()
+
+        self.assertIn("3 matching rows", html)
+        self.assertIn(">2 for sale<", html)
+        self.assertIn(">3 in decks<", html)
+        self.assertNotIn("Deck Box", html)
+
+    def test_vending_price_order_and_pagination(self):
+        def names(html):
+            grid = html[html.index('class="vending-grid'):]
+            found = [(grid.find(f'data-card-name="{n}"'), n) for n in
+                     (self.alpha_name, self.beta_name, self.other_name)]
+            return [name for position, name in sorted(found) if position >= 0]
+
+        def page(**query):
+            response = self.admin_client.get(
+                "/vending", query_string={"q": self.prefix, **query}
+            )
+            self.assertEqual(response.status_code, 200)
+            return response.get_data(as_text=True)
+
+        high_to_low = [self.beta_name, self.alpha_name, self.other_name]
+        self.assertEqual(names(page()), high_to_low)
+        self.assertEqual(names(page(price_order="low")), high_to_low[::-1])
+        self.assertNotIn('aria-label="Vending pages"', page())
+
+        with patch.object(self.app_module, "VENDING_PAGE_SIZE", 2):
+            first = page(price_order="low")
+            second = page(price_order="low", page="2")
+            past_end = page(price_order="low", page="99")
+
+        self.assertEqual(names(first), high_to_low[::-1][:2])
+        self.assertEqual(names(second), [self.beta_name])
+        self.assertEqual(names(past_end), [self.beta_name])
+        # Totals cover every match, not only the visible page.
+        self.assertIn("3 matching rows", second)
+        self.assertIn("Rows 3&ndash;3 of 3".replace("&ndash;", "\u2013"), second)
+        self.assertIn("price_order=low&amp;page=1", second)
+
+        export = self.admin_client.get(
+            "/vending/export.csv",
+            query_string={"q": self.prefix, "price_order": "low"},
+        ).get_data(as_text=True)
+        self.assertLess(export.index(self.other_name), export.index(self.beta_name))
 
     def test_vendor_csv_preserves_columns_prices_and_vending_filter(self):
         response = self.admin_client.get(
