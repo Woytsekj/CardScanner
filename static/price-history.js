@@ -1,6 +1,9 @@
 // Shared subtype-aware price-history dialog behavior for Inventory and Vending.
 let historyContext = null;
 let historyDays = 90;
+let historyRequest = 0;
+let historyController = null;
+let inlineHistoryController = null;
 let historySeries = [];
 let inlineHistorySeries = [];
 let inlineHistoryRequest = 0;
@@ -411,13 +414,22 @@ function refreshExpandedCardHistory() {
 async function loadPriceHistory(days) {
   historyDays = days;
   if (!historyContext || !historyStatus) return;
+  if (historyController) historyController.abort();
+  historyController = new AbortController();
+  const thisRequest = ++historyRequest;
   historyStatus.textContent = `Loading ${days}-day history…`;
   historyStats.innerHTML = '';
   historyChart.innerHTML = '';
   if (historyLegend) historyLegend.innerHTML = '';
   try {
-    const response = await fetch(`/api/price-history/${encodeURIComponent(historyContext.tcg)}?days=${days}`);
+    const response = await fetch(`/api/price-history/${encodeURIComponent(historyContext.tcg)}?days=${days}`, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {'Accept': 'application/json'},
+      signal: historyController.signal
+    });
     const data = await response.json().catch(() => ({}));
+    if (thisRequest !== historyRequest) return;
     if (!response.ok || !data.success) {
       historyStatus.textContent = data.error || 'Could not load price history.';
       return;
@@ -430,7 +442,8 @@ async function loadPriceHistory(days) {
     if (historySeries.length) {
       renderHistoryData(historySeries, historyChart, historyStats, historyLegend, historyMetric?.value || 'market');
     }
-  } catch (_) {
+  } catch (error) {
+    if (thisRequest !== historyRequest || error?.name === 'AbortError') return;
     historyStatus.textContent = 'Could not load price history.';
   }
 }
@@ -466,6 +479,8 @@ async function loadCardDetailHistory(tcg, days, requestId) {
   const legend = document.getElementById('cardDetailHistoryLegend');
   const metricSelect = document.getElementById('cardDetailHistoryMetric');
   if (!status || !stats || !chart) return;
+  if (inlineHistoryController) inlineHistoryController.abort();
+  inlineHistoryController = tcg ? new AbortController() : null;
   stats.innerHTML = '';
   chart.innerHTML = '';
   if (legend) legend.innerHTML = '';
@@ -477,7 +492,12 @@ async function loadCardDetailHistory(tcg, days, requestId) {
   status.textContent = `Loading ${days}-day price history…`;
   refreshExpandedCardHistory();
   try {
-    const response = await fetch(`/api/price-history/${encodeURIComponent(tcg)}?days=${days}`);
+    const response = await fetch(`/api/price-history/${encodeURIComponent(tcg)}?days=${days}`, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {'Accept': 'application/json'},
+      signal: inlineHistoryController?.signal
+    });
     const data = await response.json().catch(() => ({}));
     if (requestId !== inlineHistoryRequest) return;
     if (!response.ok || !data.success) {
@@ -497,8 +517,8 @@ async function loadCardDetailHistory(tcg, days, requestId) {
       );
     }
     refreshExpandedCardHistory();
-  } catch (_) {
-    if (requestId === inlineHistoryRequest) {
+  } catch (error) {
+    if (requestId === inlineHistoryRequest && error?.name !== 'AbortError') {
       status.textContent = 'Could not load price history.';
       refreshExpandedCardHistory();
     }
@@ -507,13 +527,15 @@ async function loadCardDetailHistory(tcg, days, requestId) {
 
 window.openCardDetailPriceHistory = function(tcg, name) {
   const requestId = ++inlineHistoryRequest;
+  if (inlineHistoryController) inlineHistoryController.abort();
+  inlineHistoryController = null;
+  inlineHistorySeries = [];
   const status = document.getElementById('cardDetailHistoryStatus');
   const metricSelect = document.getElementById('cardDetailHistoryMetric');
   if (status) status.textContent = tcg
     ? 'Preparing price history…'
     : 'No TCGplayer product is linked to this printing, so price history is unavailable.';
   if (!tcg) {
-    inlineHistorySeries = [];
     const stats = document.getElementById('cardDetailHistoryStats');
     const chart = document.getElementById('cardDetailPriceHistoryChart');
     const legend = document.getElementById('cardDetailHistoryLegend');
