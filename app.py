@@ -3347,7 +3347,8 @@ def _build_server_diagnostics(price_meta, catalog_meta, postgres_catalog_status)
             or catalog_meta.get("success") is False
         )
         catalog_success = catalog_meta.get("last_success_at")
-        if catalog_success is None and catalog_meta.get("success") is True and not catalog_failed:
+        # Older SQLite metadata recorded only synced_at; accept it unless a failure is recorded.
+        if catalog_success is None and not catalog_failed:
             catalog_success = catalog_meta.get("synced_at")
         catalog_configured = True
     catalog = _server_diagnostic(
