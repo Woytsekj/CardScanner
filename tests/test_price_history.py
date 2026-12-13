@@ -461,7 +461,13 @@ class PriceHistoryTests(unittest.TestCase):
             "notification_delivery": delivery,
         }), encoding="utf-8")
 
-        with patch.object(updater, "_sync_prices", return_value=True):
+        def successful_sync(**_kwargs):
+            meta = json.loads(self.meta_file.read_text(encoding="utf-8"))
+            meta["failures"] = []
+            self.meta_file.write_text(json.dumps(meta), encoding="utf-8")
+            return True
+
+        with patch.object(updater, "_sync_prices", side_effect=successful_sync):
             self.assertTrue(updater.sync_prices())
 
         meta = json.loads(self.meta_file.read_text(encoding="utf-8"))
