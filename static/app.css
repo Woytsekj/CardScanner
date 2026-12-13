@@ -2406,3 +2406,5 @@ tr.is-active { outline: 2px solid var(--cyan); outline-offset: 1px; border-radiu
 .server-info-status.state-not_configured, .server-info-status.state-not_yet_run, .server-info-status.state-disabled { color:var(--muted); }
 .server-diagnostic-message { min-height:34px; margin:9px 0 7px; color:var(--muted); font-size:12px; line-height:1.45; }
 .server-diagnostic-meta { display:grid; gap:5px; margin-top:8px; color:var(--muted); font-size:11px; overflow-wrap:anywhere; }
+
+.analytics-empty-chart[hidden] { display:none !important; }
