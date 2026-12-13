@@ -425,5 +425,64 @@ class PriceHistoryTests(unittest.TestCase):
         self.assertEqual(meta["history_rows_recorded"], 3)
 
 
+
+    def test_price_sync_status_preserves_last_success_and_notification_history_on_failure(self):
+        prior_success = "2026-12-11T12:00:00+00:00"
+        delivery = {
+            "last_attempt_at": "2026-12-11T13:00:00+00:00",
+            "last_success_at": "2026-12-11T13:00:00+00:00",
+            "last_attempt_success": True,
+            "attempt_count": 3,
+            "success_count": 2,
+            "last_error_code": None,
+        }
+        self.meta_file.write_text(json.dumps({
+            "last_success_at": prior_success,
+            "notification_delivery": delivery,
+        }), encoding="utf-8")
+
+        with patch.object(
+            updater, "_sync_prices", side_effect=RuntimeError("private provider URL")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "private provider URL"):
+                updater.sync_prices()
+
+        meta = json.loads(self.meta_file.read_text(encoding="utf-8"))
+        self.assertEqual(meta["last_success_at"], prior_success)
+        self.assertEqual(meta["last_error_code"], "RuntimeError")
+        self.assertEqual(meta["notification_delivery"], delivery)
+        self.assertNotIn("private provider URL", self.meta_file.read_text(encoding="utf-8"))
+
+    def test_price_sync_status_marks_success_and_clears_prior_failure(self):
+        delivery = {"attempt_count": 1, "success_count": 1, "last_attempt_success": True}
+        self.meta_file.write_text(json.dumps({
+            "last_error_code": "Timeout",
+            "failures": [{"error": "temporary"}],
+            "notification_delivery": delivery,
+        }), encoding="utf-8")
+
+        with patch.object(updater, "_sync_prices", return_value=True):
+            self.assertTrue(updater.sync_prices())
+
+        meta = json.loads(self.meta_file.read_text(encoding="utf-8"))
+        self.assertIsNotNone(meta.get("last_success_at"))
+        self.assertIsNone(meta.get("last_error_code"))
+        self.assertEqual(meta.get("failures"), [])
+        self.assertEqual(meta["notification_delivery"], delivery)
+
+    def test_notification_delivery_metadata_records_success_and_safe_failure_codes(self):
+        updater._record_notification_delivery(success=True)
+        first = json.loads(self.meta_file.read_text(encoding="utf-8"))["notification_delivery"]
+        self.assertTrue(first["last_attempt_success"])
+        self.assertEqual(first["success_count"], 1)
+        self.assertIsNone(first["last_error_code"])
+
+        updater._record_notification_delivery(success=False, error_code="rate_limited")
+        second = json.loads(self.meta_file.read_text(encoding="utf-8"))["notification_delivery"]
+        self.assertFalse(second["last_attempt_success"])
+        self.assertEqual(second["attempt_count"], 2)
+        self.assertEqual(second["success_count"], 1)
+        self.assertEqual(second["last_error_code"], "rate_limited")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
