@@ -31,6 +31,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
 from flask.sessions import SecureCookieSessionInterface
 
+from postgres.user_errors import UserInputError
+
 from scryfall_catalog import ensure_art_catalog_schema
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -533,7 +535,8 @@ def env_bool(value: Any, default: bool = False) -> bool:
 
 
 def safe_next_url(value: str) -> str:
-    value = str(value or "").strip()
+    # Browsers read "\\" as "/", so "/\\host" would leave this site.
+    value = str(value or "").strip().replace("\\", "")
     parsed = urlparse(value)
     if parsed.scheme or parsed.netloc or not value.startswith("/") or value.startswith("//"):
         return ""
@@ -2741,19 +2744,21 @@ def _scanner_client_data_manifest() -> dict[str, Any]:
         )
         art_entry.update(art_info)
         files["mtg_art_hashes.db"] = art_entry
-    except FileNotFoundError as exc:
-        files["mtg_art_hashes.db"] = {"available": False, "reason": str(exc)}
-    except Exception as exc:
+    except FileNotFoundError:
+        app.logger.warning("The art-hash database is unavailable", exc_info=True)
+        files["mtg_art_hashes.db"] = {"available": False, "reason": "The art-hash database is unavailable."}
+    except Exception:
         app.logger.exception("Could not prepare desktop art-hash download")
-        files["mtg_art_hashes.db"] = {"available": False, "reason": str(exc)}
+        files["mtg_art_hashes.db"] = {"available": False, "reason": "Could not prepare the art-hash database."}
 
     if PRICES_FILE.is_file():
         try:
             price_entry = _scanner_client_data_entry(PRICES_FILE)
             price_entry["source_updated"] = str(get_price_meta().get("source_updated") or "")
             files["tcg_prices.json"] = price_entry
-        except OSError as exc:
-            files["tcg_prices.json"] = {"available": False, "reason": str(exc)}
+        except OSError:
+            app.logger.exception("Could not read the scanner price file")
+            files["tcg_prices.json"] = {"available": False, "reason": "Could not read the price file."}
     else:
         files["tcg_prices.json"] = {
             "available": False,
@@ -2792,7 +2797,7 @@ def insert_or_increment_scan(payload: dict[str, Any]) -> dict[str, Any]:
     scryfall_id = str(payload.get("scryfall_id") or "").strip()
     name = str(payload.get("name") or "").strip()
     if not scryfall_id or not name:
-        raise ValueError("scryfall_id and name are required")
+        raise UserInputError("scryfall_id and name are required")
 
     submitted_owner = str(payload.get("owner") or "").strip()[:100]
     owner = submitted_owner or "Me"
@@ -2811,7 +2816,7 @@ def insert_or_increment_scan(payload: dict[str, Any]) -> dict[str, Any]:
             try:
                 person_id = int(raw_person_id)
             except (TypeError, ValueError):
-                raise ValueError("person_id must identify an active server person")
+                raise UserInputError("person_id must identify an active server person")
             person = owner_conn.execute(
                 """SELECT p.id, p.name, u.username AS account_id
                    FROM people p
@@ -2822,22 +2827,22 @@ def insert_or_increment_scan(payload: dict[str, Any]) -> dict[str, Any]:
                 (person_id,),
             ).fetchone()
             if not person:
-                raise ValueError("Selected person is not active on the server")
+                raise UserInputError("Selected person is not active on the server")
             canonical_owner = str(person["name"])
             if submitted_owner and submitted_owner.casefold() != canonical_owner.casefold():
-                raise ValueError("Selected person ID and owner name do not match")
+                raise UserInputError("Selected person ID and owner name do not match")
             owner = canonical_owner
             expected_account_id = str(person["account_id"] or "")
             supplied_account_id = str(payload.get("account_id") or "").strip()
             if supplied_account_id != expected_account_id:
-                raise ValueError("The selected person/account mapping is out of date. Refresh scanner options and try again.")
+                raise UserInputError("The selected person/account mapping is out of date. Refresh scanner options and try again.")
         valid_owner = owner_conn.execute(
             "SELECT id FROM people WHERE name = ? AND active=1 COLLATE NOCASE", (owner,)
         ).fetchone()
     finally:
         owner_conn.close()
     if not valid_owner:
-        raise ValueError(f"Owner '{owner}' is not an active person on the server")
+        raise UserInputError(f"Owner '{owner}' is not an active person on the server")
 
     qty = parse_qty(payload.get("quantity"))
     price = str(payload.get("price") if payload.get("price") is not None else "0.00")
@@ -2851,7 +2856,7 @@ def insert_or_increment_scan(payload: dict[str, Any]) -> dict[str, Any]:
     location = str(location_raw or "Free").strip()[:120] or "Free"
     raw_location_id = payload.get("location_id")
     if raw_location_id not in (None, "") and str(raw_location_id).strip().casefold() != location.casefold():
-        raise ValueError("Selected storage location ID and name do not match. Refresh scanner options and try again.")
+        raise UserInputError("Selected storage location ID and name do not match. Refresh scanner options and try again.")
 
     raw_vending = payload.get("is_vending", payload.get("vending", payload.get("for_vending", False)))
     if isinstance(raw_vending, bool):
@@ -2863,7 +2868,7 @@ def insert_or_increment_scan(payload: dict[str, Any]) -> dict[str, Any]:
     elif str(raw_vending).strip().lower() in {"false", "no", "off", "0", "", "none"}:
         is_vending = False
     else:
-        raise ValueError("is_vending must be true or false")
+        raise UserInputError("is_vending must be true or false")
 
     scan_time = str(payload.get("scan_time") or datetime.now(timezone.utc).isoformat())
     # Optional client-generated id. If a scan was saved but the response was lost,
@@ -3650,8 +3655,9 @@ def catalog_search():
     q = str(request.args.get("q") or "").strip()[:120]
     try:
         results = _catalog_search_results(q, limit=40)
-    except RuntimeError as exc:
-        return jsonify({"success": False, "error": str(exc)}), 500
+    except RuntimeError:
+        app.logger.exception("Card catalog search failed")
+        return jsonify({"success": False, "error": "Card catalog search failed. Check the server log."}), 500
     return jsonify({"success": True, "results": results})
 
 
@@ -3664,8 +3670,9 @@ def catalog_suggest():
         return jsonify({"success": True, "results": []})
     try:
         results = _catalog_search_results(q, limit=10)
-    except RuntimeError as exc:
-        return jsonify({"success": False, "error": str(exc)}), 500
+    except RuntimeError:
+        app.logger.exception("Card catalog suggestions failed")
+        return jsonify({"success": False, "error": "Card catalog search failed. Check the server log."}), 500
     return jsonify({"success": True, "results": results})
 
 
@@ -5341,8 +5348,9 @@ def move_quantity():
                 destination=destination,
                 normalize_finish=normalize_finish,
             )
-        except Exception as exc:
-            return jsonify({"success": False, "error": str(exc)}), 500
+        except Exception:
+            app.logger.exception("Inventory quantity move failed")
+            return jsonify({"success": False, "error": "Could not move the cards. Check the server log."}), 500
 
         if result == "not_found":
             return jsonify({
@@ -5423,9 +5431,10 @@ def move_quantity():
                 )
         conn.commit()
         return jsonify({"success": True, "message": f"Moved {move_qty} card(s) to {destination}."})
-    except Exception as exc:
+    except Exception:
         conn.rollback()
-        return jsonify({"success": False, "error": str(exc)}), 500
+        app.logger.exception("Inventory quantity move failed")
+        return jsonify({"success": False, "error": "Could not move the cards. Check the server log."}), 500
     finally:
         conn.close()
 
@@ -5526,10 +5535,10 @@ def import_csv():
                 parse_foil_flag=_import_foil_flag,
             )
             conn.commit()
-        except ValueError as exc:
+        except UserInputError as exc:
             if conn is not None:
                 conn.rollback()
-            return jsonify({"success": False, "error": str(exc)}), 400
+            return jsonify({"success": False, "error": exc.public_message}), 400
         except Exception:
             if conn is not None:
                 conn.rollback()
@@ -5859,11 +5868,12 @@ def api_scanner_client_data_download(file_name: str):
     if file_name == "mtg_art_hashes.db":
         try:
             source_path, _info = _scanner_client_art_snapshot()
-        except FileNotFoundError as exc:
-            return jsonify({"success": False, "error": str(exc)}), 404
-        except Exception as exc:
+        except FileNotFoundError:
+            app.logger.warning("The art-hash database is unavailable", exc_info=True)
+            return jsonify({"success": False, "error": "The art-hash database is unavailable."}), 404
+        except Exception:
             app.logger.exception("Could not prepare desktop art-hash download")
-            return jsonify({"success": False, "error": f"Could not prepare art-hash database: {exc}"}), 503
+            return jsonify({"success": False, "error": "Could not prepare the art-hash database."}), 503
     elif file_name == "tcg_prices.json":
         source_path = PRICES_FILE
         if not source_path.is_file():
@@ -5884,9 +5894,9 @@ def api_scanner_client_data_download(file_name: str):
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Scanner-File-SHA256"] = sha256
         return response
-    except OSError as exc:
+    except OSError:
         app.logger.exception("Could not stream desktop scanner data file %s", file_name)
-        return jsonify({"success": False, "error": f"Could not read scanner data file: {exc}"}), 503
+        return jsonify({"success": False, "error": "Could not read the scanner data file."}), 503
 
 
 @app.get("/scanner/desktop/download")
@@ -5992,10 +6002,11 @@ def _scanner_mobile_normalize_collector_number(value: str) -> str:
     if "/" in value:
         value = value.split("/", 1)[0]
     value = re.sub(r"^[a-z]{3}-", "", value)
-    match = re.fullmatch(r"0*(\d{1,4}[a-z]?)", value)
+    match = re.fullmatch(r"(\d+)([a-z]?)", value)
     if match:
-        digits = re.match(r"0*", match.group(1)).end()
-        return match.group(1)[digits:] or "0"
+        digits = match.group(1).lstrip("0")
+        if len(digits) <= 4:
+            return (digits + match.group(2)) or "0"
     return value
 
 
@@ -6102,10 +6113,14 @@ def _scanner_mobile_parse_footer_metadata(metadata_text: str) -> dict[str, str |
             if fraction:
                 found.append((2, index, _scanner_mobile_normalize_collector_number(fraction.group(1))))
                 continue
-            number = re.fullmatch(r"0*(\d{2,5}[a-z]?)", token)
+            number = re.fullmatch(r"(\d{2,})([a-z]?)", token)
             if not number:
                 continue
-            value = number.group(1)
+            # Drop leading zeros, but keep at least two digits.
+            significant = number.group(1).lstrip("0").rjust(2, "0")
+            if len(significant) > 5:
+                continue
+            value = significant + number.group(2)
             digits = re.match(r"\d+", value)
             if digits and len(digits.group(0)) == 4 and 1900 <= int(digits.group(0)) <= 2099:
                 continue
@@ -6634,12 +6649,12 @@ def api_scanner_mobile_recognize():
             "metadata_title_agreement": round(agreement, 3),
             "metadata_results": metadata_results,
         })
-    except ImportError as exc:
+    except ImportError:
         app.logger.exception("Local EasyOCR dependencies unavailable")
-        return jsonify({"success": False, "error": f"Local OCR dependencies are unavailable: {exc}. Browser OCR remains available."}), 503
-    except Exception as exc:
+        return jsonify({"success": False, "error": "Local OCR dependencies are unavailable. Browser OCR remains available."}), 503
+    except Exception:
         app.logger.exception("Mobile local EasyOCR failed")
-        return jsonify({"success": False, "error": f"Local OCR failed: {type(exc).__name__}: {exc}"}), 500
+        return jsonify({"success": False, "error": "Local OCR failed. Check the server log."}), 500
 
 
 @app.get("/api/scanner/mobile/search")
@@ -6710,11 +6725,12 @@ def api_scanner_mobile_search():
                     search_name = distinct_names[0]
         if not results and (set_code or collector_number):
             results = _scanner_mobile_catalog_search(search_name, "", "", limit=40)
-    except FileNotFoundError as exc:
-        return jsonify({"success": False, "error": f"{exc} Mobile search will not fall back to Scryfall; restore or refresh the local card catalog."}), 503
-    except RuntimeError as exc:
-        app.logger.warning("Mobile local catalog search failed: %s", exc)
-        return jsonify({"success": False, "error": str(exc)}), 500
+    except FileNotFoundError:
+        app.logger.warning("Mobile local card catalog is unavailable", exc_info=True)
+        return jsonify({"success": False, "error": "The local card catalog is unavailable. Mobile search will not fall back to Scryfall; restore or refresh the local card catalog."}), 503
+    except RuntimeError:
+        app.logger.exception("Mobile local catalog search failed")
+        return jsonify({"success": False, "error": "Local card catalog search failed. Refresh the local card catalog or check the server log."}), 500
     metadata_confirmed = bool(
         set_code and collector_number and any(
             str(row.get("set_code") or row.get("set") or "").strip().lower() == set_code.lower()
@@ -6820,8 +6836,8 @@ def api_scanner_mobile_scan():
             safe_payload["scan_id"] = hashlib.sha256(scoped_id).hexdigest()
         result = insert_or_increment_scan(safe_payload)
         return jsonify(result)
-    except ValueError as exc:
-        return jsonify({"success": False, "error": str(exc)}), 400
+    except UserInputError as exc:
+        return jsonify({"success": False, "error": exc.public_message}), 400
     except Exception:
         app.logger.exception("Authenticated mobile scan failed")
         return jsonify({"success": False, "error": "Server error while saving scan."}), 500
@@ -6963,8 +6979,8 @@ def api_scan():
     payload = request.get_json(silent=True) or {}
     try:
         result = insert_or_increment_scan(payload)
-    except ValueError as exc:
-        return jsonify({"success": False, "error": str(exc)}), 400
+    except UserInputError as exc:
+        return jsonify({"success": False, "error": exc.public_message}), 400
     except Exception as exc:
         app.logger.exception("Remote scan failed")
         return jsonify({"success": False, "error": "Server error while saving scan"}), 500
@@ -6985,8 +7001,8 @@ def api_scan_batch():
     for scan in scans:
         try:
             results.append(insert_or_increment_scan(scan))
-        except ValueError as exc:
-            results.append({"success": False, "error": str(exc)})
+        except UserInputError as exc:
+            results.append({"success": False, "error": exc.public_message})
         except Exception:
             app.logger.exception("Batch scan item failed")
             results.append({"success": False, "error": "Server error while saving scan"})
@@ -7498,11 +7514,11 @@ def parse_text_decklist(text: str) -> list[dict[str, Any]]:
             if low == "mainboard": section = "Mainboard"
             active_tags = []
             continue
-        match = re.match(r"^(\d+)\s*x?\s+(.+?)\s*$", line, re.I)
+        match = re.match(r"^(\d+)(?:\s*x)?\s+(\S.*)$", line, re.I)
         if not match:
             continue
         qty = max(1, int(match.group(1)))
-        name = re.sub(r"\s+\([A-Za-z0-9]{2,8}\)\s+[0-9]+[A-Za-z*]*$", "", match.group(2).strip()).strip()
+        name = re.sub(r"\s\([A-Za-z0-9]{2,8}\)\s+[0-9]+[A-Za-z*]*$", "", match.group(2).strip()).strip()
         role_tags = _clean_tag_list(active_tags)
         key = (_norm_card_name(name), section, tuple(t.casefold() for t in role_tags))
         if key not in merged:

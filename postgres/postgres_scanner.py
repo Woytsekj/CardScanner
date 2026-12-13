@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from postgres.user_errors import UserInputError
+
 
 def fetch_active_people(conn) -> list[str]:
     rows = conn.execute(
@@ -219,7 +221,7 @@ def _scan_datetime(value):
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError as exc:
-        raise ValueError(
+        raise UserInputError(
             f"Invalid scan_time {raw!r}; provide an ISO 8601 date or timestamp."
         ) from exc
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
@@ -236,7 +238,7 @@ def insert_or_increment_scan(
     scryfall_id = str(payload.get("scryfall_id") or "").strip()
     name = str(payload.get("name") or "").strip()
     if not scryfall_id or not name:
-        raise ValueError("scryfall_id and name are required")
+        raise UserInputError("scryfall_id and name are required")
 
     submitted_owner = str(payload.get("owner") or "").strip()[:100]
     owner = submitted_owner or "Me"
@@ -245,7 +247,7 @@ def insert_or_increment_scan(
         try:
             person_id = int(raw_person_id)
         except (TypeError, ValueError) as exc:
-            raise ValueError("person_id must identify an active server person") from exc
+            raise UserInputError("person_id must identify an active server person") from exc
         person = conn.execute(
             """
             SELECT p.id, p.name, u.username AS account_id
@@ -259,15 +261,15 @@ def insert_or_increment_scan(
             (person_id,),
         ).fetchone()
         if not person:
-            raise ValueError("Selected person is not active on the server")
+            raise UserInputError("Selected person is not active on the server")
         canonical_owner = str(person["name"])
         if submitted_owner and submitted_owner.casefold() != canonical_owner.casefold():
-            raise ValueError("Selected person ID and owner name do not match")
+            raise UserInputError("Selected person ID and owner name do not match")
         owner = canonical_owner
         expected_account_id = str(person["account_id"] or "")
         supplied_account_id = str(payload.get("account_id") or "").strip()
         if supplied_account_id != expected_account_id:
-            raise ValueError(
+            raise UserInputError(
                 "The selected person/account mapping is out of date. "
                 "Refresh scanner options and try again."
             )
@@ -283,7 +285,7 @@ def insert_or_increment_scan(
         (owner,),
     ).fetchone()
     if not person:
-        raise ValueError(f"Owner '{owner}' is not an active person on the server")
+        raise UserInputError(f"Owner '{owner}' is not an active person on the server")
     person_id = int(person["id"])
 
     quantity = parse_quantity(payload.get("quantity"))
@@ -299,7 +301,7 @@ def insert_or_increment_scan(
     location = str(location_raw or "Free").strip()[:120] or "Free"
     raw_location_id = payload.get("location_id")
     if raw_location_id not in (None, "") and str(raw_location_id).strip().casefold() != location.casefold():
-        raise ValueError(
+        raise UserInputError(
             "Selected storage location ID and name do not match. "
             "Refresh scanner options and try again."
         )
@@ -316,7 +318,7 @@ def insert_or_increment_scan(
     elif str(raw_vending).strip().casefold() in {"false", "no", "off", "0", "", "none"}:
         for_vending = False
     else:
-        raise ValueError("is_vending must be true or false")
+        raise UserInputError("is_vending must be true or false")
 
     scan_time = _scan_datetime(payload.get("scan_time"))
     scan_id = str(payload.get("scan_id") or "").strip()[:64] or None
