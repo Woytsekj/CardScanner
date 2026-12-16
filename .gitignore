@@ -32,3 +32,7 @@ scanner-client/scan_queue.jsonl
 scanner-client/scan_queue_rejected.jsonl
 scanner-client/scryfall_print_cache.json
 scanner-client/scrcpy_camera.log
+
+# Desktop scanner account session cookies (short-lived auth material)
+scanner-client/scanner_session.json
+scanner-client/scanner_session.json.tmp
