@@ -893,11 +893,6 @@ class ScannerWindow(QMainWindow):
             self.auth_button.setEnabled(True)
             self.connection_label.setText(f"Not signed in: {eng.SERVER_URL}")
             self.connection_label.setStyleSheet("color:#e5c98c; font-size:14px;")
-        elif eng.SERVER_URL:
-            self.auth_button.setText("Sign in to CardScanner")
-            self.auth_button.setEnabled(True)
-            self.connection_label.setText(f"Not signed in: {eng.SERVER_URL}")
-            self.connection_label.setStyleSheet("color:#e5c98c; font-size:14px;")
         else:
             self.auth_button.setText("Server not configured")
             self.auth_button.setEnabled(False)
