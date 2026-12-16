@@ -44,7 +44,12 @@ _DATA_SYNC_LOCK = threading.Lock()
 # Desktop account sessions reuse CardScanner's normal account/collection checks.
 # The password is never persisted; only the signed Flask cookie and CSRF token
 # are stored in a private local file.
-SESSION_FILE = os.path.join(SCRIPT_DIR, os.environ.get("MTG_SCANNER_SESSION_FILE", "scanner_session.json"))
+SESSION_FILE = os.path.expanduser(
+    os.environ.get(
+        "MTG_SCANNER_SESSION_FILE",
+        "~/.local/share/cardscanner-desktop/scanner_session.json",
+    )
+)
 SERVER_SESSION = requests.Session()
 SESSION_USERNAME = ""
 SESSION_CSRF_TOKEN = ""
@@ -132,12 +137,13 @@ def clear_server_session():
     SESSION_USERNAME = ""
     SESSION_CSRF_TOKEN = ""
     SESSION_AUTHENTICATED = False
-    try:
-        os.remove(SESSION_FILE)
-    except FileNotFoundError:
-        pass
-    except OSError as exc:
-        print(f"[AUTH] Could not remove saved session file: {exc}")
+    for path in (SESSION_FILE, f"{SESSION_FILE}.tmp"):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(f"[AUTH] Could not remove saved session file {path}: {exc}")
 
 
 def server_authenticated() -> bool:
