@@ -23,7 +23,6 @@ services:
       SESSION_LIFETIME_HOURS: ${SESSION_LIFETIME_HOURS:-12}
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:-cards.stinkywar.com,127.0.0.1,localhost}
       FLASK_DEBUG: "0"
-      SCANNER_API_KEY: ${SCANNER_API_KEY:-change-this-scanner-key}
       SESSION_SECRET: ${SESSION_SECRET:-change-this-session-secret}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
