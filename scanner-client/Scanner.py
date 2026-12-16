@@ -814,6 +814,7 @@ class ScannerWindow(QMainWindow):
             self.set_status(f"Data synchronization failed; existing local files were kept: {exc}")
         finally:
             self.sync_data_button.setEnabled(True)
+            self.update_connection_status()
 
     def refresh_people(self):
         current_person = self.owner_combo.currentData() if hasattr(self, "owner_combo") else None
