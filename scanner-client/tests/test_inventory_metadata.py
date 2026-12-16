@@ -94,6 +94,40 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertTrue(captured["is_vending"])
         self.assertTrue(captured["vending"])
 
+    def test_account_card_price_404_does_not_fall_back_to_shared_key_endpoint(self):
+        self.eng.SCANNER_API_KEY = ""
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        response = self.eng.requests.Response()
+        response.status_code = 404
+        match = dict(self.match)
+        with patch.object(self.eng, "server_request", return_value=response) as request, \
+             patch.object(self.eng, "_request_scryfall_card", side_effect=AssertionError("account mode must not use legacy fallback")):
+            self.assertIsNone(self.eng.get_remote_card_pricing(match))
+        request.assert_called_once_with(
+            "GET", "/api/scanner/mobile/price/scryfall-123",
+            timeout=self.eng.REQUEST_TIMEOUT,
+        )
+
+    def test_legacy_card_price_fallback_uses_server_request(self):
+        self.eng.SESSION_AUTHENTICATED = False
+        self.eng.SCANNER_API_KEY = "test-only-key"
+        first = self.eng.requests.Response()
+        first.status_code = 404
+        second = self.eng.requests.Response()
+        second.status_code = 200
+        second._content = b'{"success":true,"normal":1.25,"foil":2.5,"source_updated":"2026-12-01"}'
+        match = dict(self.match)
+        with patch.object(self.eng, "server_request", side_effect=[first, second]) as request, \
+             patch.object(self.eng, "_request_scryfall_card", return_value={"tcgplayer_id": "555", "finishes": ["nonfoil", "foil"]}):
+            result = self.eng.get_remote_card_pricing(match)
+        self.assertEqual(result["normal"], 1.25)
+        self.assertEqual(result["tcgplayer_id"], "555")
+        self.assertEqual(match["tcg_id"], "555")
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(request.call_args_list[1].args, ("GET", "/api/price/555"))
+
     def test_account_session_uses_synced_prices_without_legacy_price_endpoint(self):
         self.eng.SCANNER_API_KEY = ""
         self.eng.SESSION_USERNAME = "alice"
