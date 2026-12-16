@@ -1215,8 +1215,6 @@ def security_gate():
             "catalog_search",
             "catalog_suggest",
             "search_suggest",
-            "api_people",
-            "api_scanner_options",
             "scanner_desktop_download",
             "scanner_mobile_index",
             "scanner_mobile_asset",
@@ -1277,8 +1275,6 @@ def security_gate():
             "delete_deck": "POST",
             "decks_import": "POST",
             "import_csv": "POST",
-            "api_scan": "POST",
-            "api_scan_batch": "POST",
             "api_scanner_mobile_scan": "POST",
             "api_scanner_mobile_recognize": "POST",
             "refresh_prices": "POST",
@@ -1313,9 +1309,10 @@ def security_gate():
     elif path.startswith("/api/"):
         # Every application API, including scanner catalog sync, requires a
         # signed-in CardScanner account session.
-        if not current_user():
+        user = current_user()
+        if not user:
             return jsonify({"success": False, "error": "Authentication required"}), 401
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and user and not csrf_valid():
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not csrf_valid():
             return jsonify({"success": False, "error": "CSRF validation failed"}), 400
     elif REQUIRE_LOGIN and not current_user():
         return redirect(url_for("login", next=request.full_path if request.query_string else request.path))
@@ -5766,7 +5763,7 @@ _DESKTOP_SCANNER_DOWNLOAD_FILES = (
 
 @app.get("/api/scanner/client-data/manifest")
 def api_scanner_client_data_manifest():
-    """Return metadata for desktop sync, using an account session or legacy key."""
+    """Return metadata for desktop sync using the signed-in account session."""
     auth_failure = _scanner_client_data_auth_failure()
     if auth_failure:
         return auth_failure
@@ -5775,7 +5772,7 @@ def api_scanner_client_data_manifest():
 
 @app.get("/api/scanner/client-data/<file_name>")
 def api_scanner_client_data_download(file_name: str):
-    """Download one allow-listed scanner data file through an authorized session/key."""
+    """Download one allow-listed scanner data file through an account session."""
     auth_failure = _scanner_client_data_auth_failure()
     if auth_failure:
         return auth_failure
