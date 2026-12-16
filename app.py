@@ -5665,31 +5665,6 @@ except (OSError, json.JSONDecodeError, AttributeError):
     APP_VERSION = "unknown"
 
 
-def _scanner_person_options(conn: sqlite3.Connection, people_rows=None) -> list[dict[str, Any]]:
-    if people_rows is None:
-        people_rows = conn.execute(
-            """SELECT p.id, p.name, u.username AS account_id
-               FROM people p
-               LEFT JOIN users u
-                 ON u.active=1 AND (
-                   u.person_id=p.id
-                 )
-               WHERE p.active=1 ORDER BY p.name COLLATE NOCASE"""
-        ).fetchall()
-    return [
-        {
-            "id": int(row["id"]),
-            "person_id": int(row["id"]),
-            "name": str(row["name"]),
-            # This app's current schema links at most one default person to each
-            # login account. The account ID is therefore the login username.
-            "account_id": str(row["account_id"]) if row["account_id"] else None,
-            "account_name": str(row["account_id"]) if row["account_id"] else None,
-        }
-        for row in people_rows
-    ]
-
-
 def _scanner_location_options(conn: sqlite3.Connection, owner: str | None = None) -> list[dict[str, str]]:
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_scanner import fetch_location_options
@@ -5712,41 +5687,6 @@ def _scanner_location_options(conn: sqlite3.Connection, owner: str | None = None
     if not any(n.casefold() == "free" for n in names):
         names.insert(0, "Free")
     return [{"id": name, "name": name} for name in names]
-
-
-@app.get("/api/scanner/options")
-def api_scanner_options():
-    """Compatibility options route for the trusted desktop scanner API key."""
-    if not SCANNER_API_KEY or not check_api_key():
-        return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
-    if DATABASE_BACKEND == "postgres":
-        from postgres.postgres_app_db import connect_app_database
-        from postgres.postgres_scanner import fetch_scanner_options
-
-        conn = connect_app_database()
-        try:
-            return jsonify({"success": True, **fetch_scanner_options(conn)})
-        finally:
-            conn.close()
-
-    conn = connect_inventory()
-    try:
-        ensure_people_and_auth(conn)
-        people = _scanner_person_options(conn)
-        accounts = conn.execute(
-            "SELECT username AS id, username AS name FROM users WHERE active=1 ORDER BY username COLLATE NOCASE"
-        ).fetchall()
-        locations = _scanner_location_options(conn)
-        return jsonify({
-            "success": True,
-            "people": people,
-            "persons": people,
-            "accounts": [dict(row) for row in accounts],
-            "locations": locations,
-            "storage_locations": locations,
-        })
-    finally:
-        conn.close()
 
 
 def _scanner_user_is_admin(user) -> bool:
