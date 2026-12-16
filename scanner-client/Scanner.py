@@ -1253,7 +1253,7 @@ class ScannerWindow(QMainWindow):
         try:
             self.set_status(f"Looking up price for {card.get('name', 'card')}…")
             QApplication.processEvents()
-            price_data = eng.get_remote_card_pricing(card) if eng.SERVER_URL and eng.SCANNER_API_KEY else None
+            price_data = eng.get_remote_card_pricing(card) if eng.SERVER_URL and eng.server_authenticated() else None
             if price_data is None:
                 tcg_id = card.get("tcg_id")
                 price_data = eng.get_remote_prices(str(tcg_id)) if tcg_id else None
