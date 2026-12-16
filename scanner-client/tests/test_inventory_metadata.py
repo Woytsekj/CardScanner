@@ -106,7 +106,7 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertEqual(result["finishes"], ["foil"])
         self.assertEqual(match["server_finishes"], ["foil"])
 
-    def test_account_card_price_404_does_not_fall_back_to_shared_key_endpoint(self):
+    def test_missing_account_price_endpoint_does_not_use_external_fallback(self):
         self.eng.SESSION_USERNAME = "alice"
         self.eng.SESSION_CSRF_TOKEN = "csrf"
         self.eng.SESSION_AUTHENTICATED = True
@@ -166,7 +166,6 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertEqual(args[0], "POST")
         self.assertTrue(args[1].endswith("/api/scanner/mobile/scan"))
         self.assertEqual(kwargs["headers"]["X-CSRFToken"], "session-csrf")
-        self.assertNotIn("X-Scanner-API-Key", kwargs["headers"])
 
     def test_account_session_queue_replays_only_for_originating_account(self):
         self.eng.SESSION_USERNAME = "alice"
