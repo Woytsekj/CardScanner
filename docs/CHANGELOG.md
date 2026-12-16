@@ -178,10 +178,10 @@ This update combines the v39 scanner-client changes with the main Flask endpoint
 
 ## Main Flask application
 
-- Added `GET /api/scanner/options` for the trusted desktop scanner key, returning active people with mapped account usernames and known storage-location labels.
-- Extended `/api/scan` and batch scan writes to validate optional `person_id` / `account_id`, carry storage location independently, and persist the separate `for_vending` field from `is_vending` / `vending` aliases.
+- Added account-session scanner options, pricing, and scan-write APIs shared by the desktop and mobile scanner clients. Scanner requests inherit the signed-in account's collection permissions.
+- Extended authenticated scan writes to validate optional `person_id` / `account_id`, carry storage location independently, and persist the separate `for_vending` field from `is_vending` / `vending` aliases.
 - Scan deduplication now accounts for location and vending status, so copies in separate physical/vending buckets do not merge. Stable `scan_id` requests are idempotent.
-- Added a same-origin installable PWA at `/scanner/mobile/` and session-authenticated APIs for mobile options, price lookup, and scan saves.
+- Added a same-origin installable PWA at `/scanner/mobile/` and session-authenticated APIs for scanner options, price lookup, and scan saves.
 - Injects a session-specific CSRF token into the served PWA HTML, disables caching of authenticated HTML/API data, and scopes camera permission plus required Tesseract/Scryfall CSP allowances to the mobile page.
 - Mobile scan endpoints authorize the selected person server-side. Non-admin accounts are restricted to their single `users.person_id` mapping; admin accounts may choose any active person. Vendor-only accounts cannot access the scanner.
 
