@@ -94,6 +94,20 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertTrue(captured["is_vending"])
         self.assertTrue(captured["vending"])
 
+    def test_account_price_response_preserves_local_printing_finish_metadata(self):
+        self.eng.SCANNER_API_KEY = ""
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        response = self.eng.requests.Response()
+        response.status_code = 200
+        response._content = b'{"success":true,"tcgplayer_id":"555","normal":1.25,"foil":2.5}'
+        match = dict(self.match, finishes=["foil"])
+        with patch.object(self.eng, "server_request", return_value=response):
+            result = self.eng.get_remote_card_pricing(match)
+        self.assertEqual(result["finishes"], ["foil"])
+        self.assertEqual(match["server_finishes"], ["foil"])
+
     def test_account_card_price_404_does_not_fall_back_to_shared_key_endpoint(self):
         self.eng.SCANNER_API_KEY = ""
         self.eng.SESSION_USERNAME = "alice"
