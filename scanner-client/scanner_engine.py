@@ -958,10 +958,7 @@ def fetch_scanner_options():
     raw_accounts = []
     raw_locations = []
     options_endpoint_ok = False
-    authenticated = bool(SERVER_URL and server_authenticated())
-    auth_mode = server_auth_mode()
-    account_name = SESSION_USERNAME if SESSION_AUTHENTICATED else ""
-    if authenticated:
+    if SERVER_URL and server_authenticated():
         try:
             path = "/api/scanner/mobile/options" if SESSION_AUTHENTICATED else "/api/scanner/options"
             response = server_request("GET", path, timeout=REQUEST_TIMEOUT)
@@ -1014,6 +1011,10 @@ def fetch_scanner_options():
         names = [x.strip() for x in os.environ.get("MTG_SCANNER_LOCATIONS", "").split(",") if x.strip()]
         locations = _normalize_location_options(names)
 
+    # Requests may invalidate an expired Flask session while options are loading.
+    authenticated = bool(SERVER_URL and server_authenticated())
+    auth_mode = server_auth_mode()
+    account_name = SESSION_USERNAME if SESSION_AUTHENTICATED else ""
     return {
         "people": people,
         "locations": locations,
