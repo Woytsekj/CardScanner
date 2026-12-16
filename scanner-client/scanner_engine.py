@@ -1091,6 +1091,19 @@ def save_scan(
             # Do NOT silently queue validation/auth failures (e.g. trying to put
             # a deck-assigned card in vending). Retrying those would hide errors.
             status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status == 401 and queued_account:
+                # The session expired while submitting. Preserve the reviewed scan
+                # with the original account so it can only be retried after sign-in.
+                try:
+                    queue_scan(payload, account_username=queued_account)
+                except OSError as queue_exc:
+                    return {"success": False, "mode": "error", "error": str(queue_exc)}
+                return {
+                    "success": True,
+                    "mode": "queued",
+                    "error": "CardScanner session expired; scan queued for this account. Sign in again to upload it.",
+                    "quantity": max(1, int(quantity)),
+                }
             if status is not None and 400 <= status < 500:
                 detail = "Server rejected the scan"
                 try:
@@ -1098,7 +1111,7 @@ def save_scan(
                     detail = body.get("error") or body.get("message") or detail
                 except Exception:
                     if status == 401 or status == 403:
-                        detail = "Server authorization failed. Check the scanner credential and Cloudflare Access policy."
+                        detail = "CardScanner account authorization failed. Sign in again or check your collection access."
                 print(f"[REMOTE] Scan rejected with HTTP {status}: {detail}")
                 return {"success": False, "mode": "rejected", "error": detail, "status_code": status}
             print(f"[REMOTE] Server returned an HTTP error; queueing scan: {exc}")
