@@ -83,7 +83,6 @@ jobs:
             -e DATA_DIR=/data \
             -e REQUIRE_LOGIN=1 \
             -e SESSION_SECRET=ci-test-session-secret-0123456789-abcdefghijklmnopqrstuvwxyz \
-            -e SCANNER_API_KEY=ci-test-scanner-key-0123456789-abcdefghijklmnopqrstuvwxyz \
             -e ADMIN_USERNAME=ci-admin \
             -e ADMIN_PASSWORD=ci-test-admin-password-0123456789-abcdef \
             -e TRUSTED_HOSTS=127.0.0.1,localhost \
@@ -238,34 +237,48 @@ jobs:
           test "$after_logout" = "302"
           echo "PASS: Valid CSRF token permits logout and clears the session."
 
-      - name: Test scanner API key
+      - name: Test account-authenticated desktop scanner APIs
         env:
           BASE_URL: http://127.0.0.1:5000
-          SCANNER_API_KEY: ci-test-scanner-key-0123456789-abcdefghijklmnopqrstuvwxyz
+          CI_ADMIN_USERNAME: ci-admin
+          CI_ADMIN_PASSWORD: ci-test-admin-password-0123456789-abcdef
         run: |
           set -eu
+          cookie_jar="$RUNNER_TEMP/scanner-session-cookies.txt"
 
-          echo "Testing scanner API with valid key..."
-          valid_status=$(curl -sS \
-            -H "X-Scanner-API-Key: $SCANNER_API_KEY" \
-            -o scanner-valid.json \
-            -w "%{http_code}" \
-            "$BASE_URL/api/people")
+          echo "Testing scanner APIs reject an unauthenticated session..."
+          unauthenticated_status=$(curl -sS -o /dev/null -w "%{http_code}" \
+            "$BASE_URL/api/scanner/mobile/options")
+          test "$unauthenticated_status" = "401"
 
-          test "$valid_status" = "200"
-          python -c 'import json; d=json.load(open("scanner-valid.json")); assert d.get("success") is True, d; assert isinstance(d.get("people"), list), d'
-          echo "PASS: Valid scanner API key is accepted."
+          echo "Signing into CardScanner as the CI administrator..."
+          curl -sS -c "$cookie_jar" "$BASE_URL/login" -o scanner-login.html
+          login_csrf=$(sed -n \
+            's/.*<meta name="csrf-token" content="\([^"]*\)".*/\1/p' \
+            scanner-login.html | head -n 1)
+          test -n "$login_csrf"
 
-          echo "Testing scanner API with invalid key..."
-          invalid_status=$(curl -sS \
-            -H "X-Scanner-API-Key: definitely-not-the-correct-key" \
-            -o scanner-invalid.json \
-            -w "%{http_code}" \
-            "$BASE_URL/api/people")
+          login_status=$(curl -sS -b "$cookie_jar" -c "$cookie_jar" \
+            -o /dev/null -w "%{http_code}" \
+            --data-urlencode "username=$CI_ADMIN_USERNAME" \
+            --data-urlencode "password=$CI_ADMIN_PASSWORD" \
+            --data-urlencode "csrf_token=$login_csrf" \
+            "$BASE_URL/login")
+          test "$login_status" = "302"
 
-          test "$invalid_status" = "401"
-          echo "PASS: Invalid scanner API key is rejected."
+          options_status=$(curl -sS -b "$cookie_jar" -c "$cookie_jar" \
+            -o scanner-options.json -w "%{http_code}" \
+            "$BASE_URL/api/scanner/mobile/options")
+          test "$options_status" = "200"
+          python -c 'import json; d=json.load(open("scanner-options.json")); assert d.get("success") is True, d; assert isinstance(d.get("people"), list), d'
 
+          manifest_status=$(curl -sS -b "$cookie_jar" -c "$cookie_jar" \
+            -o scanner-manifest.json -w "%{http_code}" \
+            "$BASE_URL/api/scanner/client-data/manifest")
+          test "$manifest_status" = "200"
+          python -c 'import json; d=json.load(open("scanner-manifest.json")); assert d.get("success") is True, d; assert "mtg_art_hashes.db" in d.get("files", {}), d'
+
+          echo "PASS: An authenticated CardScanner account can load scanner options and desktop catalog sync data."
       - name: Show logs if test fails
         if: failure()
         run: |
