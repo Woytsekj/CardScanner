@@ -1311,6 +1311,7 @@ class ScannerWindow(QMainWindow):
             person_id=person.get("id"), account_id=person.get("account_id"),
             location=location_name, location_id=location_id, is_vending=is_vending,
         )
+        self.update_connection_status()
         if result.get("mode") == "rejected" or not result.get("success", True):
             error = result.get("error") or "The server rejected this scan."
             self.set_status(f"Not saved: {error}. Change the location/vending/person settings and retry.")
