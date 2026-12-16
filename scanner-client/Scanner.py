@@ -876,7 +876,7 @@ class ScannerWindow(QMainWindow):
         if options.get("requires_sign_in"):
             self.set_status("Sign in to CardScanner to load your account collections and scan permissions.")
         elif not options.get("options_endpoint_ok") and eng.SERVER_URL and eng.server_authenticated():
-            self.set_status(f"People refreshed — {detail}{location_note}. Legacy trusted-key mode is active.")
+            self.set_status("CardScanner account is signed in, but scanner options could not be loaded.")
         else:
             self.set_status(f"Scanner options refreshed — storing scans for {detail}{location_note}.")
 
@@ -888,11 +888,10 @@ class ScannerWindow(QMainWindow):
                 f"CardScanner account: {eng.SESSION_USERNAME} · {eng.SERVER_URL} · offline queue enabled"
             )
             self.connection_label.setStyleSheet("color:#9ad8b8; font-size:14px;")
-        elif eng.SERVER_URL and eng.SCANNER_API_KEY:
-            self.auth_button.setText("Use account sign-in")
+        elif eng.SERVER_URL:
+            self.auth_button.setText("Sign in to CardScanner")
             self.auth_button.setEnabled(True)
-            mode = "Cloudflare Access + legacy scanner key" if eng.CF_ACCESS_CLIENT_ID and eng.CF_ACCESS_CLIENT_SECRET and eng.SERVER_URL.startswith("https://") else "Legacy trusted scanner key"
-            self.connection_label.setText(f"{mode}: {eng.SERVER_URL} · shared-key compatibility mode")
+            self.connection_label.setText(f"Not signed in: {eng.SERVER_URL}")
             self.connection_label.setStyleSheet("color:#e5c98c; font-size:14px;")
         elif eng.SERVER_URL:
             self.auth_button.setText("Sign in to CardScanner")
@@ -1299,13 +1298,9 @@ class ScannerWindow(QMainWindow):
             if entered_location and entered_location.casefold() != "server default / none":
                 location_name = entered_location[:120]
         is_vending = self.vending_checkbox.isChecked()
-        if eng.SERVER_URL and eng.SCANNER_API_KEY and not getattr(self, "scanner_options_endpoint_ok", False):
-            if location_name or is_vending:
-                self.set_status(
-                    "Not saved: the server does not advertise the updated scanner options API. "
-                    "Install the main-server changes in SERVER_INTEGRATION.md before using location or vending fields."
-                )
-                return
+        if eng.SERVER_URL and not eng.server_authenticated():
+            self.set_status("Not saved: sign in to your CardScanner account first.")
+            return
         result = eng.save_scan(
             self.pending_card, self.pending_price, owner, finish, quantity=quantity,
             person_id=person.get("id"), account_id=person.get("account_id"),
