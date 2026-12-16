@@ -81,7 +81,7 @@ Use the actual server URL that is reachable from the scanner computer. For LAN-o
 
 **Account sign-in (recommended):** leave `MTG_SCANNER_API_KEY` unset/blank. Launch the desktop scanner and press **Sign in to CardScanner**. Enter your normal CardScanner username and password. The scanner uses the session-authenticated scanner API, including the server's per-account collection permissions. Standard accounts see only the collections they are authorized to manage; vendor-only accounts cannot use the card scanner.
 
-The desktop client saves the signed Flask session cookie and CSRF token in `scanner_session.json` with owner-only file permissions. It never saves your password. The file is ignored by Git. A session can expire; sign in again when prompted. Use **Sign out** when finished.
+The desktop client saves the signed Flask session cookie and CSRF token in `~/.local/share/cardscanner-desktop/scanner_session.json` with owner-only file permissions (or the path configured by `MTG_SCANNER_SESSION_FILE`). It never saves your password. A session can expire; sign in again when prompted. Use **Sign out** when finished.
 
 **Legacy compatibility:** `MTG_SCANNER_API_KEY` can still be configured for a trusted installation that must use the older shared-key API. Keep it private. It grants broader scanner access than a personal account session, so do not give it to friends or place it in shared configs. Cloudflare Access service-token variables remain optional for either mode.
 
