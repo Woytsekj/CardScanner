@@ -856,7 +856,10 @@ def get_remote_card_pricing(match):
         tcg_id = data.get("tcgplayer_id")
         if tcg_id:
             match["tcg_id"] = tcg_id
-        finishes = data.get("finishes") or []
+        # The session price endpoint returns pricing/mapping data but not
+        # Scryfall finish metadata. Preserve the printing's locally resolved
+        # finishes instead of replacing them with an empty list.
+        finishes = data.get("finishes") or match.get("server_finishes") or match.get("finishes") or []
         match["server_finishes"] = finishes
         print(
             f"[REMOTE CARD] {match.get('name')} · {match.get('set')} #{match.get('collector_number','?')} "
