@@ -1127,7 +1127,6 @@ def flush_pending_queue():
                 # server_request clears an expired session after the 401. The
                 # envelope still tells us this record belongs to account auth.
                 # Keep this and later entries for the next sign-in.
-                # a bad scan. Keep this and later entries for the next sign-in.
                 remaining.extend(lines[idx:])
                 print("[QUEUE] CardScanner session expired; queued scans are waiting for sign-in.")
                 break
