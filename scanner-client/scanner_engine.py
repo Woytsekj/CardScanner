@@ -115,6 +115,17 @@ def _load_saved_server_session():
         return False
 
 
+def logout_from_server():
+    """Invalidate the server-side Flask session before removing its local cookie."""
+    if SESSION_AUTHENTICATED and SERVER_URL:
+        try:
+            response = server_request("POST", "/logout", timeout=REQUEST_TIMEOUT)
+            response.raise_for_status()
+        except Exception as exc:
+            print(f"[AUTH] Server logout could not be confirmed: {exc}")
+    clear_server_session()
+
+
 def clear_server_session():
     global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
     SERVER_SESSION.cookies.clear()
@@ -162,9 +173,9 @@ def server_request(method: str, path: str, **kwargs):
         return response
     if SCANNER_API_KEY:
         headers.update(api_headers())
-        return requests.request(
-            method.upper(), f"{SERVER_URL}{path}", headers=headers,
-            timeout=timeout, **kwargs
+        request_method = getattr(requests, method.lower())
+        return request_method(
+            f"{SERVER_URL}{path}", headers=headers, timeout=timeout, **kwargs
         )
     raise RuntimeError("Sign in to CardScanner before using server features")
 
@@ -1087,6 +1098,12 @@ def flush_pending_queue():
                 break
         except requests.HTTPError as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status == 401 and SESSION_AUTHENTICATED:
+                # A timed-out Flask session is an authentication problem, not
+                # a bad scan. Keep this and later entries for the next sign-in.
+                remaining.extend(lines[idx:])
+                print("[QUEUE] CardScanner session expired; queued scans are waiting for sign-in.")
+                break
             if status is not None and 400 <= status < 500:
                 detail = str(exc)
                 try:
