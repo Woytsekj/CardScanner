@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <!-- Original artwork for the CardScanner sign-in screen. -->
+  <style>
+    /* Tall screens crop away the sides, so the cards move above and below the sign-in box. */
+    .tall { display: none; }
+    @media (max-aspect-ratio: 5/4) {
+      .wide { display: none; }
+      .tall { display: inline; }
+    }
+  </style>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1424"/>
+      <stop offset="0.55" stop-color="#101018"/>
+      <stop offset="1" stop-color="#0b1a16"/>
+    </linearGradient>
+    <radialGradient id="white"><stop offset="0" stop-color="#f3e7b5" stop-opacity="0.22"/><stop offset="1" stop-color="#f3e7b5" stop-opacity="0"/></radialGradient>
+    <radialGradient id="blue"><stop offset="0" stop-color="#2f8fe8" stop-opacity="0.38"/><stop offset="1" stop-color="#2f8fe8" stop-opacity="0"/></radialGradient>
+    <radialGradient id="black"><stop offset="0" stop-color="#8a5bd1" stop-opacity="0.32"/><stop offset="1" stop-color="#8a5bd1" stop-opacity="0"/></radialGradient>
+    <radialGradient id="red"><stop offset="0" stop-color="#e4572e" stop-opacity="0.32"/><stop offset="1" stop-color="#e4572e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="green"><stop offset="0" stop-color="#1fa866" stop-opacity="0.34"/><stop offset="1" stop-color="#1fa866" stop-opacity="0"/></radialGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#10b7df" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#10b7df" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#10b7df" stop-opacity="0"/>
+    </linearGradient>
+    <g id="card">
+      <rect x="-110" y="-154" width="220" height="308" rx="14" fill="#141a26" fill-opacity="0.82" stroke="currentColor" stroke-opacity="0.65" stroke-width="2.5"/>
+      <g fill="none" stroke="currentColor" stroke-opacity="0.32" stroke-width="2">
+        <rect x="-94" y="-138" width="188" height="26" rx="6"/>
+        <rect x="-94" y="-102" width="188" height="128" rx="4"/>
+        <rect x="-94" y="36" width="188" height="24" rx="6"/>
+        <rect x="-94" y="70" width="188" height="66" rx="4"/>
+        <path d="M-80 88H70M-80 104H52M-80 120H20"/>
+      </g>
+      <path d="M0 -70L30 -38L0 -6L-30 -38Z" fill="currentColor" fill-opacity="0.2"/>
+    </g>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#sky)"/>
+
+  <circle cx="800" cy="40" r="420" fill="url(#white)"/>
+  <circle cx="230" cy="250" r="480" fill="url(#blue)"/>
+  <circle cx="1390" cy="230" r="460" fill="url(#black)"/>
+  <circle cx="1270" cy="830" r="470" fill="url(#red)"/>
+  <circle cx="330" cy="820" r="470" fill="url(#green)"/>
+
+  <g class="wide">
+  <!-- Left hand of cards -->
+  <use href="#card" color="#7fc4ff" transform="translate(150 500) rotate(-24)"/>
+  <use href="#card" color="#f3e7b5" transform="translate(268 462) rotate(-8)"/>
+  <use href="#card" color="#5fd39a" transform="translate(396 490) rotate(10)"/>
+
+  <!-- Right hand of cards -->
+  <use href="#card" color="#b896f0" transform="translate(1204 440) rotate(-10)"/>
+  <use href="#card" color="#ff8f6b" transform="translate(1332 412) rotate(8)"/>
+  <use href="#card" color="#7fc4ff" transform="translate(1450 450) rotate(24)"/>
+
+  <!-- Scan line -->
+  <rect x="40" y="478" width="480" height="3" fill="url(#beam)"/>
+  <rect x="1080" y="428" width="480" height="3" fill="url(#beam)"/>
+  </g>
+
+  <g class="tall">
+    <!-- Top hand of cards -->
+    <g transform="translate(800 126) scale(0.52)">
+      <use href="#card" color="#7fc4ff" transform="translate(-125 22) rotate(-16)"/>
+      <use href="#card" color="#b896f0" transform="translate(125 22) rotate(16)"/>
+      <use href="#card" color="#f3e7b5"/>
+      <rect x="-300" y="-2" width="600" height="6" fill="url(#beam)"/>
+    </g>
+    <!-- Bottom hand of cards -->
+    <g transform="translate(800 782) scale(0.52)">
+      <use href="#card" color="#5fd39a" transform="translate(-125 22) rotate(-16)"/>
+      <use href="#card" color="#ff8f6b" transform="translate(125 22) rotate(16)"/>
+      <use href="#card" color="#7fc4ff"/>
+      <rect x="-300" y="-2" width="600" height="6" fill="url(#beam)"/>
+    </g>
+  </g>
+
+  <!-- Sparks -->
+  <g fill="#e9f2ff">
+    <circle cx="90" cy="110" r="2" opacity="0.6"/><circle cx="420" cy="180" r="1.5" opacity="0.5"/>
+    <circle cx="560" cy="90" r="2" opacity="0.35"/><circle cx="610" cy="760" r="1.5" opacity="0.5"/>
+    <circle cx="980" cy="120" r="1.5" opacity="0.5"/><circle cx="1110" cy="720" r="2" opacity="0.4"/>
+    <circle cx="1500" cy="120" r="2" opacity="0.55"/><circle cx="1540" cy="720" r="1.5" opacity="0.5"/>
+    <circle cx="70" cy="780" r="1.5" opacity="0.4"/><circle cx="860" cy="840" r="2" opacity="0.35"/>
+  </g>
+</svg>
