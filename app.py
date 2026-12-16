@@ -1275,6 +1275,7 @@ def security_gate():
             "import_csv": "POST",
             "api_scanner_mobile_scan": "POST",
             "api_scanner_mobile_recognize": "POST",
+            "api_scanner_mobile_match_image": "POST",
             "refresh_prices": "POST",
             "test_discord": "POST",
             "admin_refresh_scryfall_bulk": "POST",
@@ -6310,7 +6311,46 @@ def _scanner_mobile_get_easyocr_reader():
         return _SCANNER_MOBILE_EASYOCR_READER
 
 
-def _scanner_mobile_catalog_search(name: str, set_code: str = "", collector_number: str = "", limit: int = 40) -> list[dict[str, Any]]:
+_SCANNER_MOBILE_HASH_INDEX_KEY: tuple[Any, ...] | None = None
+_SCANNER_MOBILE_HASH_INDEX = None
+_SCANNER_MOBILE_HASH_INDEX_LOCK = threading.Lock()
+
+
+def _scanner_mobile_hash_index():
+    """Catalog image hashes held in memory until the catalog changes."""
+    global _SCANNER_MOBILE_HASH_INDEX_KEY, _SCANNER_MOBILE_HASH_INDEX
+    from scanner_matching import HashIndex
+
+    with _SCANNER_MOBILE_HASH_INDEX_LOCK:
+        if DATABASE_BACKEND == "postgres":
+            from postgres.postgres_app_db import connect_app_database
+            from postgres.postgres_scanner import fetch_catalog_art_hashes, fetch_catalog_revision
+
+            conn = connect_app_database()
+            try:
+                key = ("postgres", fetch_catalog_revision(conn))
+                if key != _SCANNER_MOBILE_HASH_INDEX_KEY or not _SCANNER_MOBILE_HASH_INDEX:
+                    _SCANNER_MOBILE_HASH_INDEX = HashIndex(fetch_catalog_art_hashes(conn))
+                    _SCANNER_MOBILE_HASH_INDEX_KEY = key
+            finally:
+                conn.close()
+        else:
+            if not DB_ART.is_file():
+                raise FileNotFoundError(f"Local card catalog is unavailable at {DB_ART}.")
+            stat = DB_ART.stat()
+            key = (str(DB_ART), stat.st_mtime_ns, stat.st_size)
+            if key != _SCANNER_MOBILE_HASH_INDEX_KEY or not _SCANNER_MOBILE_HASH_INDEX:
+                catalog = sqlite3.connect(DB_ART, timeout=10)
+                try:
+                    rows = catalog.execute("SELECT scryfall_id, phash, name FROM card_art").fetchall()
+                finally:
+                    catalog.close()
+                _SCANNER_MOBILE_HASH_INDEX = HashIndex(rows)
+                _SCANNER_MOBILE_HASH_INDEX_KEY = key
+        return _SCANNER_MOBILE_HASH_INDEX
+
+
+def _scanner_mobile_catalog_search(name: str, set_code: str = "", collector_number: str = "", limit: int = 40, scryfall_ids: list[str] | None = None) -> list[dict[str, Any]]:
     """Search the local art/catalog database; intentionally never calls Scryfall.
 
     An empty name is allowed only when both set and collector number are known,
@@ -6331,7 +6371,8 @@ def _scanner_mobile_catalog_search(name: str, set_code: str = "", collector_numb
                 else ""
             )
             rows = fetch_mobile_catalog_search_results(
-                conn, name, normalized_set, normalized_collector, limit=limit
+                conn, name, normalized_set, normalized_collector, limit=limit,
+                scryfall_ids=scryfall_ids,
             )
         finally:
             conn.close()
@@ -6371,7 +6412,7 @@ def _scanner_mobile_catalog_search(name: str, set_code: str = "", collector_numb
     normalized_collector = _scanner_mobile_normalize_collector_number(collector_number) if collector_number else ""
     if name and (len(name) < 2 or not any(len(token) >= 2 for token in name.split())):
         return []
-    if not name and not (set_code and normalized_collector):
+    if not name and not (set_code and normalized_collector) and not scryfall_ids:
         return []
 
     catalog = sqlite3.connect(DB_ART, timeout=10)
@@ -6388,6 +6429,9 @@ def _scanner_mobile_catalog_search(name: str, set_code: str = "", collector_numb
             select += ", finishes_json"
         where: list[str] = []
         args: list[Any] = []
+        if scryfall_ids:
+            where.append(f"scryfall_id IN ({','.join('?' for _ in scryfall_ids)})")
+            args.extend(scryfall_ids)
         if name:
             where.append("name LIKE ? COLLATE NOCASE")
             args.append(_like_pattern(name))
@@ -6565,6 +6609,56 @@ def api_scanner_mobile_recognize():
     except Exception:
         app.logger.exception("Mobile local EasyOCR failed")
         return jsonify({"success": False, "error": "Local OCR failed. Check the server log."}), 500
+
+
+@app.post("/api/scanner/mobile/match-image")
+@login_required
+def api_scanner_mobile_match_image():
+    """Rank local printings by how closely their artwork matches the photo."""
+    started = time.perf_counter()
+    user = current_user()
+    if not user or (str(user["role"] or "").lower() == "vendor" and not _scanner_user_is_admin(user)):
+        return jsonify({"success": False, "error": "Scanner access denied."}), 403
+    upload = request.files.get("card_image")
+    if not upload:
+        return jsonify({"success": False, "error": "Upload the captured card image."}), 400
+    raw = upload.stream.read(8 * 1024 * 1024 + 1)
+    if not raw or len(raw) > 8 * 1024 * 1024:
+        return jsonify({"success": False, "error": "Card image must be between 1 byte and 8 MB."}), 413
+    name = str(request.form.get("name") or "").strip()[:120]
+    try:
+        import cv2
+        import numpy as np
+        from scanner_matching import choose_matches, photo_hashes
+
+        bgr = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if bgr is None or bgr.shape[0] < 200 or bgr.shape[1] < 120:
+            return jsonify({"success": False, "error": "Could not decode a full card image. Capture the card again."}), 400
+        index = _scanner_mobile_hash_index()
+        if name and not index.printings_named(name):
+            ranked = _scanner_mobile_fuzzy_card_names(name, limit=1)
+            if ranked and int(ranked[0].get("score") or 0) >= 85 and not ranked[0].get("fragment_match"):
+                name = str(ranked[0]["name"])
+        mode, confident, matches = choose_matches(index, index.distances(photo_hashes(bgr)), name)
+        results = []
+        if matches:
+            ids = [scryfall_id for scryfall_id, _ in matches]
+            found = {row["scryfall_id"]: row for row in _scanner_mobile_catalog_search("", limit=40, scryfall_ids=ids)}
+            results = [{**found[sid], "image_distance": distance} for sid, distance in matches if sid in found]
+    except ImportError:
+        app.logger.exception("Image matching dependencies unavailable")
+        return jsonify({"success": False, "error": "Image matching is unavailable on this server."}), 503
+    except FileNotFoundError:
+        app.logger.warning("Mobile local card catalog is unavailable", exc_info=True)
+        return jsonify({"success": False, "error": "The local card catalog is unavailable."}), 503
+    except Exception:
+        app.logger.exception("Mobile image matching failed")
+        return jsonify({"success": False, "error": "Image matching failed. Check the server log."}), 500
+    return jsonify({
+        "success": True, "network_lookup": False, "mode": mode if results else "none",
+        "confident": bool(results) and confident, "results": results,
+        "processing_ms": int((time.perf_counter() - started) * 1000),
+    })
 
 
 @app.get("/api/scanner/mobile/search")

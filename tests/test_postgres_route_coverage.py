@@ -83,6 +83,7 @@ class PostgreSQLRouteCoverageTests(unittest.TestCase):
             "move_quantity",
             "import_csv",
             "api_scanner_mobile_recognize",
+            "api_scanner_mobile_match_image",
             "api_scanner_mobile_scan",
             "test_discord",
             "decks_import",
