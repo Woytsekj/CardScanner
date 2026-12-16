@@ -89,7 +89,7 @@
         </div>
         <p class="server-diagnostic-message">{{ diagnostics.scanner.message }}</p>
         <div class="server-diagnostic-meta">
-          <span>API key configured: {{ 'Yes' if scanner_api_enabled else 'No' }}</span>
+          <span>Scanner authorization: CardScanner account session</span>
           <span>Last recorded inventory capture: {{ diagnostics.scanner.last_success_at|localdt if diagnostics.scanner.last_success_at else 'Not recorded' }}{% if diagnostics.scanner.age %} · {{ diagnostics.scanner.age }}{% endif %}</span>
         </div>
       </article>
