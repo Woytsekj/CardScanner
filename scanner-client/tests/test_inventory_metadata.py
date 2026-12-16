@@ -142,7 +142,7 @@ class ScannerMetadataTests(unittest.TestCase):
             {"account_username": None, "auth_mode": "legacy-key", "payload": {"scan_id": "legacy-1"}},
         ]
         Path(self.eng.QUEUE_FILE).write_text(
-            "".join(json.dumps(item) + "\\n" for item in records), encoding="utf-8"
+            "".join(json.dumps(item) + "\n" for item in records), encoding="utf-8"
         )
         sent = []
         with patch.object(self.eng, "post_remote_scan", side_effect=lambda payload: sent.append(payload) or {"success": True}):
@@ -158,7 +158,7 @@ class ScannerMetadataTests(unittest.TestCase):
         self.eng.SESSION_CSRF_TOKEN = "csrf"
         self.eng.SESSION_AUTHENTICATED = True
         record = {"account_username": "alice", "auth_mode": "account", "payload": {"scan_id": "pending-1"}}
-        Path(self.eng.QUEUE_FILE).write_text(json.dumps(record) + "\\n", encoding="utf-8")
+        Path(self.eng.QUEUE_FILE).write_text(json.dumps(record) + "\n", encoding="utf-8")
         response = self.eng.requests.Response()
         response.status_code = 401
         error = self.eng.requests.HTTPError("session expired", response=response)
