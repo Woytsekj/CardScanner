@@ -44,6 +44,9 @@ class ScannerMetadataTests(unittest.TestCase):
         self.eng.REJECTED_QUEUE_FILE = str(root / "scan_queue_rejected.jsonl")
         self.eng.SERVER_URL = "https://scanner-test.invalid"
         self.eng.SCANNER_API_KEY = "test-only-key"
+        self.eng.SESSION_USERNAME = ""
+        self.eng.SESSION_CSRF_TOKEN = ""
+        self.eng.SESSION_AUTHENTICATED = False
         self.match = {
             "id": "scryfall-123", "name": "Sol Ring", "set": "C21",
             "rarity": "uncommon", "collector_number": "123", "tcg_id": "555",
@@ -110,6 +113,60 @@ class ScannerMetadataTests(unittest.TestCase):
                 location="Binder", is_vending=True)
         self.assertFalse(result["success"])
         self.assertEqual(result["mode"], "rejected")
+
+    def test_account_session_posts_to_authorized_mobile_route_with_csrf_not_shared_key(self):
+        self.eng.SCANNER_API_KEY = ""
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "session-csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        response = self.eng.requests.Response()
+        response.status_code = 200
+        response._content = b'{"success":true,"quantity":1}'
+        with patch.object(self.eng.SERVER_SESSION, "request", return_value=response) as request:
+            result = self.eng.post_remote_scan({"scan_id": "scan-1"})
+        self.assertTrue(result["success"])
+        args, kwargs = request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertTrue(args[1].endswith("/api/scanner/mobile/scan"))
+        self.assertEqual(kwargs["headers"]["X-CSRFToken"], "session-csrf")
+        self.assertNotIn("X-Scanner-API-Key", kwargs["headers"])
+
+    def test_account_session_queue_replays_only_for_originating_account(self):
+        self.eng.SCANNER_API_KEY = ""
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        records = [
+            {"account_username": "alice", "auth_mode": "account", "payload": {"scan_id": "alice-1"}},
+            {"account_username": "bob", "auth_mode": "account", "payload": {"scan_id": "bob-1"}},
+            {"account_username": None, "auth_mode": "legacy-key", "payload": {"scan_id": "legacy-1"}},
+        ]
+        Path(self.eng.QUEUE_FILE).write_text(
+            "".join(json.dumps(item) + "\\n" for item in records), encoding="utf-8"
+        )
+        sent = []
+        with patch.object(self.eng, "post_remote_scan", side_effect=lambda payload: sent.append(payload) or {"success": True}):
+            count = self.eng.flush_pending_queue()
+        self.assertEqual(count, 1)
+        self.assertEqual([item["scan_id"] for item in sent], ["alice-1"])
+        remaining = [json.loads(line) for line in Path(self.eng.QUEUE_FILE).read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([item["account_username"] for item in remaining], ["bob", None])
+
+    def test_expired_account_session_keeps_pending_scans_for_next_login(self):
+        self.eng.SCANNER_API_KEY = ""
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        record = {"account_username": "alice", "auth_mode": "account", "payload": {"scan_id": "pending-1"}}
+        Path(self.eng.QUEUE_FILE).write_text(json.dumps(record) + "\\n", encoding="utf-8")
+        response = self.eng.requests.Response()
+        response.status_code = 401
+        error = self.eng.requests.HTTPError("session expired", response=response)
+        with patch.object(self.eng, "post_remote_scan", side_effect=error):
+            self.assertEqual(self.eng.flush_pending_queue(), 0)
+        remaining = [json.loads(line) for line in Path(self.eng.QUEUE_FILE).read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(remaining, [record])
+        self.assertFalse(Path(self.eng.REJECTED_QUEUE_FILE).exists())
 
     def test_queued_validation_rejection_is_preserved_and_does_not_block_queue(self):
         payload = {"name": "Sol Ring", "is_vending": True}
