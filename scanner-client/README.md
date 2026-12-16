@@ -79,17 +79,15 @@ set -gx MTG_SCRCPY_CAMERA "0"
 
 Use the actual server URL that is reachable from the scanner computer. For LAN-only access, use your server's LAN address. For remote access, use your secured endpoint and configure any required Cloudflare Access service-token values supported by the client.
 
-**Account sign-in (recommended):** leave `MTG_SCANNER_API_KEY` unset/blank. Launch the desktop scanner and press **Sign in to CardScanner**. Enter your normal CardScanner username and password. The scanner uses the session-authenticated scanner API, including the server's per-account collection permissions. Standard accounts see only the collections they are authorized to manage; vendor-only accounts cannot use the card scanner.
+**Account sign-in:** Launch the desktop scanner and press **Sign in to CardScanner**. Enter your normal CardScanner username and password. The desktop scanner uses the same session-authenticated options, pricing, scan-write, and catalog-sync APIs as the mobile scanner. Server-side permissions restrict each account to its authorized collection; vendor-only accounts cannot use the card scanner.
 
-The desktop client saves the signed Flask session cookie and CSRF token in `~/.local/share/cardscanner-desktop/scanner_session.json` with owner-only file permissions (or the path configured by `MTG_SCANNER_SESSION_FILE`). It never saves your password. A session can expire; sign in again when prompted. Use **Sign out** when finished.
-
-**Legacy compatibility:** `MTG_SCANNER_API_KEY` can still be configured for a trusted installation that must use the older shared-key API. Keep it private. It grants broader scanner access than a personal account session, so do not give it to friends or place it in shared configs. Cloudflare Access service-token variables remain optional for either mode.
+The desktop client saves the signed Flask session cookie and CSRF token in `~/.local/share/cardscanner-desktop/scanner_session.json` with owner-only file permissions (or the path configured by `MTG_SCANNER_SESSION_FILE`). It never saves your password. A session can expire; sign in again when prompted. Use **Sign out** when finished. Shared scanner API keys are not supported.
 
 The example also includes optional camera settings and local-only fallback owner names. When a server URL is configured, the scanner will not silently save scans into a local inventory or invent owner choices if you are signed out.
 
 ### Production data synchronization
 
-The desktop client checks the server for updated data on startup after restoring a saved account session (set `MTG_SCANNER_SYNC_ON_STARTUP=0` to disable this). Use **Sync Server Data** in the application to check on demand. The manifest and file downloads accept a signed-in CardScanner account session, or the legacy trusted scanner key for backward compatibility. Synchronization does not require SSH or a database password.
+The desktop client checks the server for updated data on startup after restoring a saved account session (set `MTG_SCANNER_SYNC_ON_STARTUP=0` to disable this). Use **Sync Server Data** in the application to check on demand. Both the manifest and file downloads require the signed-in CardScanner account session. Synchronization does not require SSH or a database password.
 
 The server publishes a small authenticated manifest for `mtg_art_hashes.db` and `tcg_prices.json`. The client compares SHA256 hashes and downloads only changed files. Downloads are staged beside the local file, checksum-verified, schema/JSON-validated, and atomically replaced. An interrupted or invalid download leaves the previous local copy untouched. The local files remain usable when the server is offline.
 
@@ -181,7 +179,7 @@ For server setup, deployment, security, database backups, and web features, see 
 
 ### Account, location, and vending behavior
 
-The desktop scan confirmation now includes an account-aware person selector, an independent storage-location selector, and a **Mark for vending** checkbox. When the server offers `/api/scanner/options`, the client displays the account associated with each person and preserves person/account IDs; it falls back to the legacy `/api/people` endpoint when needed. Vending is not inferred from the storage location, including `free`.
+The desktop scan confirmation includes an account-aware person selector, an independent storage-location selector, and a **Mark for vending** checkbox. It loads people and locations from the session-authorized `/api/scanner/mobile/options` endpoint. Vending is not inferred from the storage location, including `free`.
 
 The updated server validates person/account mappings, persists physical location separately from vending status, and stores scans under the canonical active person. Non-admin mobile sessions can scan only into their linked person’s collection. Client-side controls are not a security boundary. Read `SERVER_INTEGRATION.md` before deploying these features to your friends.
 
