@@ -789,76 +789,80 @@ def _request_scryfall_card(sid):
 
 
 def get_remote_card_pricing(match):
-    """Resolve a missing TCGplayer mapping and retrieve price data.
+    """Resolve the printing's TCGplayer mapping using the active auth model.
 
-    Preferred path is the central server's card endpoint. For compatibility with
-    older servers that only expose /api/price/<tcg_id>, a 404 falls back to a
-    single Scryfall lookup on the scanner, followed by the legacy price endpoint.
+    Account sessions use only the per-session mobile pricing route. Legacy
+    trusted-key clients retain the older Scryfall fallback for older servers.
     """
     if not SERVER_URL or not server_authenticated() or not match or not match.get("id"):
         return None
     sid = str(match.get("id")).strip()
+    if not sid:
+        return None
 
     try:
         if SESSION_AUTHENTICATED:
-            response = server_request("GET", f"/api/scanner/mobile/price/{sid}", timeout=REQUEST_TIMEOUT)
-        else:
-            response = server_request("GET", f"/api/price/card/{sid}", timeout=REQUEST_TIMEOUT)
-        if response.status_code != 404:
-            response.raise_for_status()
-            data = response.json()
-            if not data.get("success"):
-                print(f"[REMOTE CARD] Server returned an error for {sid}: {data}")
-                return None
-            tcg_id = data.get("tcgplayer_id")
-            if tcg_id:
-                match["tcg_id"] = tcg_id
-            match["server_finishes"] = data.get("finishes") or []
-            print(
-                f"[REMOTE CARD] {match.get('name')} · {match.get('set')} #{match.get('collector_number','?')} "
-                f"· resolved TCGplayer ID={tcg_id or 'MISSING'} · normal={data.get('normal')} foil={data.get('foil')} "
-                f"· finishes={data.get('finishes') or []}"
+            response = server_request(
+                "GET", f"/api/scanner/mobile/price/{sid}", timeout=REQUEST_TIMEOUT
             )
-            return {
-                "normal": data.get("normal"),
-                "foil": data.get("foil"),
-                "finishes": data.get("finishes") or [],
-                "tcgplayer_id": tcg_id,
-                "source_updated": data.get("source_updated"),
-            }
+            # Do not fall back to the shared-key endpoint under an account session.
+            if response.status_code == 404:
+                return None
+        else:
+            response = server_request(
+                "GET", f"/api/price/card/{sid}", timeout=REQUEST_TIMEOUT
+            )
+            if response.status_code == 404:
+                print(f"[REMOTE CARD] Server does not support /api/price/card/{sid}; using legacy compatibility lookup.")
+                sf = _request_scryfall_card(sid)
+                tcg_id = sf.get("tcgplayer_id")
+                finishes = sf.get("finishes") if isinstance(sf.get("finishes"), list) else []
+                match["server_finishes"] = finishes
+                if not tcg_id:
+                    print(f"[REMOTE CARD] Scryfall has no TCGplayer ID for {sid}.")
+                    return {
+                        "normal": None, "foil": None, "finishes": finishes,
+                        "tcgplayer_id": None, "source_updated": None,
+                    }
+                tcg_id = str(tcg_id)
+                match["tcg_id"] = tcg_id
+                price_response = server_request(
+                    "GET", f"/api/price/{tcg_id}", timeout=REQUEST_TIMEOUT
+                )
+                price_response.raise_for_status()
+                price_data = price_response.json()
+                if not price_data.get("success"):
+                    print(f"[REMOTE PRICE] Legacy server endpoint rejected TCGplayer {tcg_id}: {price_data}")
+                    return None
+                return {
+                    "normal": price_data.get("normal"),
+                    "foil": price_data.get("foil"),
+                    "finishes": finishes,
+                    "tcgplayer_id": tcg_id,
+                    "source_updated": price_data.get("source_updated"),
+                }
 
-        print(f"[REMOTE CARD] Server does not support /api/price/card/{sid}; using compatibility lookup.")
-        sf = _request_scryfall_card(sid)
-        tcg_id = sf.get("tcgplayer_id")
-        finishes = sf.get("finishes") if isinstance(sf.get("finishes"), list) else []
-        match["server_finishes"] = finishes
-        if not tcg_id:
-            print(f"[REMOTE CARD] Scryfall has no TCGplayer ID for {sid}.")
-            return {"normal": None, "foil": None, "finishes": finishes, "tcgplayer_id": None, "source_updated": None}
-
-        tcg_id = str(tcg_id)
-        match["tcg_id"] = tcg_id
-        price_response = requests.get(
-            f"{SERVER_URL}/api/price/{tcg_id}",
-            headers=headers,
-            timeout=REQUEST_TIMEOUT,
-        )
-        price_response.raise_for_status()
-        price_data = price_response.json()
-        if not price_data.get("success"):
-            print(f"[REMOTE PRICE] Legacy server endpoint rejected TCGplayer {tcg_id}: {price_data}")
+        response.raise_for_status()
+        data = response.json()
+        if not data.get("success"):
+            print(f"[REMOTE CARD] Server returned an error for {sid}: {data}")
             return None
+        tcg_id = data.get("tcgplayer_id")
+        if tcg_id:
+            match["tcg_id"] = tcg_id
+        finishes = data.get("finishes") or []
+        match["server_finishes"] = finishes
         print(
-            f"[REMOTE CARD] Compatibility lookup resolved {match.get('name')} · "
-            f"TCGplayer ID={tcg_id} · normal={price_data.get('normal')} foil={price_data.get('foil')} "
+            f"[REMOTE CARD] {match.get('name')} · {match.get('set')} #{match.get('collector_number','?')} "
+            f"· resolved TCGplayer ID={tcg_id or 'MISSING'} · normal={data.get('normal')} foil={data.get('foil')} "
             f"· finishes={finishes}"
         )
         return {
-            "normal": price_data.get("normal"),
-            "foil": price_data.get("foil"),
+            "normal": data.get("normal"),
+            "foil": data.get("foil"),
             "finishes": finishes,
             "tcgplayer_id": tcg_id,
-            "source_updated": price_data.get("source_updated"),
+            "source_updated": data.get("source_updated"),
         }
     except requests.RequestException as exc:
         print(f"[REMOTE CARD] Request failed for {sid}: {exc}")
