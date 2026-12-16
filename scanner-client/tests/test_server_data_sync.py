@@ -76,7 +76,9 @@ class ScannerServerSyncTests(unittest.TestCase):
         self.eng.DB_NAME = str(self.root / "mtg_art_hashes.db")
         self.eng.PRICE_FILE = str(self.root / "tcg_prices.json")
         self.eng.SERVER_URL = "https://scanner-test.invalid"
-        self.eng.SCANNER_API_KEY = "test-scanner-key"
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "test-session-csrf"
+        self.eng.SESSION_AUTHENTICATED = True
         self.eng.cards_by_name.clear()
         self.eng.all_card_names.clear()
         self.eng.all_hashes_flat.clear()
@@ -142,7 +144,7 @@ class ScannerServerSyncTests(unittest.TestCase):
                 "X-Scanner-File-SHA256": manifest["files"]["tcg_prices.json"]["sha256"]
             }),
         ]
-        with patch.object(self.eng.requests, "get", side_effect=replies) as get:
+        with patch.object(self.eng, "server_request", side_effect=replies) as get:
             result = self.eng.sync_server_data()
 
         self.assertTrue(result["success"], result)
@@ -166,7 +168,7 @@ class ScannerServerSyncTests(unittest.TestCase):
             FakeResponse(content=self.art_bytes, headers={"X-Scanner-File-SHA256": wrong_sha}),
             FakeResponse(content=self.price_bytes),
         ]
-        with patch.object(self.eng.requests, "get", side_effect=replies):
+        with patch.object(self.eng, "server_request", side_effect=replies):
             result = self.eng.sync_server_data()
         self.assertFalse(result["success"])
         self.assertEqual(old_path.read_bytes(), b"working-local-catalog")
@@ -178,7 +180,7 @@ class ScannerServerSyncTests(unittest.TestCase):
         Path(self.eng.PRICE_FILE).write_bytes(self.price_bytes)
         manifest = self.manifest()
         with patch.object(
-            self.eng.requests, "get",
+            self.eng, "server_request",
             return_value=FakeResponse(payload=manifest),
         ) as get:
             result = self.eng.sync_server_data()

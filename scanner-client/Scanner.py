@@ -15,7 +15,7 @@ from PySide6.QtGui import QImage, QPixmap, QFont, QKeyEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
-    QSpinBox, QVBoxLayout, QWidget
+    QSpinBox, QVBoxLayout, QWidget, QInputDialog
 )
 
 import scanner_engine as eng
@@ -422,11 +422,15 @@ class ScannerWindow(QMainWindow):
         self.camera_settings = QSettings("Woytsekj", "CardScannerDesktop")
         self.camera_frame_error_shown = False
 
-        # Get the latest production art catalog and price snapshot before loading
-        # local lookup data. The client retains its last good copies on any failure.
+        # Validate a saved account session before using any account-scoped endpoint.
+        self.initial_auth_result = None
+        if eng.SERVER_URL and eng.SESSION_AUTHENTICATED:
+            self.initial_auth_result = eng.restore_server_session()
+
+        # Synchronize after account authentication; keep the last good local copies.
         self.initial_sync_result = None
-        if eng.DATA_SYNC_ON_STARTUP and eng.SERVER_URL and eng.SCANNER_API_KEY:
-            print("[SYNC] Checking production scanner data...")
+        if eng.DATA_SYNC_ON_STARTUP and eng.SERVER_URL and eng.server_authenticated():
+            print("[SYNC] Checking CardScanner catalog and price data...")
             self.initial_sync_result = eng.sync_server_data()
             if self.initial_sync_result.get("success"):
                 changed = self.initial_sync_result.get("downloaded", [])
@@ -439,7 +443,7 @@ class ScannerWindow(QMainWindow):
                     print(f"       {self.initial_sync_result['error']}")
 
         eng.load_local_data()
-        if eng.SERVER_URL and eng.SCANNER_API_KEY:
+        if eng.SERVER_URL and eng.server_authenticated():
             eng.flush_pending_queue()
         self.latest_frame = None
         self.latest_warped = None
@@ -556,6 +560,10 @@ class ScannerWindow(QMainWindow):
 
         buttons = QHBoxLayout()
         buttons.setSpacing(10)
+        self.auth_button = QPushButton("Sign in to CardScanner")
+        self.auth_button.clicked.connect(self.authenticate_server)
+        buttons.addWidget(self.auth_button)
+
         self.refresh_people_button = QPushButton("Refresh People")
         self.refresh_people_button.clicked.connect(self.refresh_people)
         buttons.addWidget(self.refresh_people_button)
@@ -701,8 +709,52 @@ class ScannerWindow(QMainWindow):
         self.set_status(f"Camera ready: {self.camera_combo.currentText()}")
         return True
 
+    def authenticate_server(self):
+        """Sign in/out using a normal CardScanner account, never a shared key."""
+        if eng.SESSION_AUTHENTICATED:
+            eng.logout_from_server()
+            self.refresh_people()
+            self.update_connection_status()
+            self.set_status("Signed out of CardScanner. Offline scans remain queued for their originating account.")
+            return
+
+        if not eng.SERVER_URL:
+            self.set_status("Set MTG_SERVER_URL in scanner.env.fish before signing in.")
+            return
+        username, accepted = QInputDialog.getText(
+            self, "Sign in to CardScanner", "Username:"
+        )
+        if not accepted or not username.strip():
+            return
+        password, accepted = QInputDialog.getText(
+            self, "Sign in to CardScanner", "Password:", QLineEdit.Password
+        )
+        if not accepted or not password:
+            return
+
+        self.auth_button.setEnabled(False)
+        self.set_status("Signing in to CardScanner…")
+        QApplication.processEvents()
+        result = eng.login_to_server(username, password)
+        password = ""
+        if not result.get("success"):
+            self.set_status(f"Sign-in failed: {result.get('error', 'Unknown authentication error')}")
+            self.auth_button.setEnabled(True)
+            self.update_connection_status()
+            return
+
+        self.refresh_people()
+        self.update_connection_status()
+        self.set_status(f"Signed in as {result.get('username')}. Synchronizing catalog and prices…")
+        if eng.DATA_SYNC_ON_STARTUP:
+            self.sync_server_data()
+        queued = eng.flush_pending_queue()
+        if queued:
+            self.set_status(f"Signed in as {result.get('username')}. Uploaded {queued} queued scan(s) for this account.")
+        self.auth_button.setEnabled(True)
+
     def sync_server_data(self):
-        """Manually synchronize local card catalog and prices from production."""
+        """Manually synchronize local card catalog and prices from CardScanner."""
         if self.scan_busy or self.pending_card is not None:
             self.set_status("Save or cancel the pending card before synchronizing scanner data.")
             return
@@ -762,6 +814,7 @@ class ScannerWindow(QMainWindow):
             self.set_status(f"Data synchronization failed; existing local files were kept: {exc}")
         finally:
             self.sync_data_button.setEnabled(True)
+            self.update_connection_status()
 
     def refresh_people(self):
         current_person = self.owner_combo.currentData() if hasattr(self, "owner_combo") else None
@@ -820,16 +873,29 @@ class ScannerWindow(QMainWindow):
         if selected.get("account_name"):
             detail += f" ({selected['account_name']})"
         location_note = f" · {len(options.get('locations', []))} location(s)" if options.get("locations") else " · server-default location"
-        if not options.get("options_endpoint_ok") and eng.SERVER_URL and eng.SCANNER_API_KEY:
-            self.set_status(f"People refreshed — {detail}{location_note}. Legacy API detected; confirm the server supports location/vending fields.")
+        if options.get("requires_sign_in"):
+            self.set_status("Sign in to CardScanner to load your account collections and scan permissions.")
+        elif not options.get("options_endpoint_ok") and eng.SERVER_URL and eng.server_authenticated():
+            self.set_status("CardScanner account is signed in, but scanner options could not be loaded.")
         else:
             self.set_status(f"Scanner options refreshed — storing scans for {detail}{location_note}.")
 
     def update_connection_status(self):
-        if eng.SERVER_URL and eng.SCANNER_API_KEY:
-            mode = "Cloudflare Access" if eng.CF_ACCESS_CLIENT_ID and eng.CF_ACCESS_CLIENT_SECRET and eng.SERVER_URL.startswith("https://") else "Server"
-            self.connection_label.setText(f"{mode} mode: {eng.SERVER_URL} · offline queue enabled")
+        if eng.SERVER_URL and eng.SESSION_AUTHENTICATED:
+            self.auth_button.setText("Sign out")
+            self.auth_button.setEnabled(True)
+            self.connection_label.setText(
+                f"CardScanner account: {eng.SESSION_USERNAME} · {eng.SERVER_URL} · offline queue enabled"
+            )
+            self.connection_label.setStyleSheet("color:#9ad8b8; font-size:14px;")
+        elif eng.SERVER_URL:
+            self.auth_button.setText("Sign in to CardScanner")
+            self.auth_button.setEnabled(True)
+            self.connection_label.setText(f"Not signed in: {eng.SERVER_URL}")
+            self.connection_label.setStyleSheet("color:#e5c98c; font-size:14px;")
         else:
+            self.auth_button.setText("Server not configured")
+            self.auth_button.setEnabled(False)
             self.connection_label.setText("Local mode: scans stay on this computer")
             self.connection_label.setStyleSheet("color:#c4c4c4; font-size:14px;")
 
@@ -1182,7 +1248,7 @@ class ScannerWindow(QMainWindow):
         try:
             self.set_status(f"Looking up price for {card.get('name', 'card')}…")
             QApplication.processEvents()
-            price_data = eng.get_remote_card_pricing(card) if eng.SERVER_URL and eng.SCANNER_API_KEY else None
+            price_data = eng.get_remote_card_pricing(card) if eng.SERVER_URL and eng.server_authenticated() else None
             if price_data is None:
                 tcg_id = card.get("tcg_id")
                 price_data = eng.get_remote_prices(str(tcg_id)) if tcg_id else None
@@ -1227,18 +1293,15 @@ class ScannerWindow(QMainWindow):
             if entered_location and entered_location.casefold() != "server default / none":
                 location_name = entered_location[:120]
         is_vending = self.vending_checkbox.isChecked()
-        if eng.SERVER_URL and eng.SCANNER_API_KEY and not getattr(self, "scanner_options_endpoint_ok", False):
-            if location_name or is_vending:
-                self.set_status(
-                    "Not saved: the server does not advertise the updated scanner options API. "
-                    "Install the main-server changes in SERVER_INTEGRATION.md before using location or vending fields."
-                )
-                return
+        if eng.SERVER_URL and not eng.server_authenticated():
+            self.set_status("Not saved: sign in to your CardScanner account first.")
+            return
         result = eng.save_scan(
             self.pending_card, self.pending_price, owner, finish, quantity=quantity,
             person_id=person.get("id"), account_id=person.get("account_id"),
             location=location_name, location_id=location_id, is_vending=is_vending,
         )
+        self.update_connection_status()
         if result.get("mode") == "rejected" or not result.get("success", True):
             error = result.get("error") or "The server rejected this scan."
             self.set_status(f"Not saved: {error}. Change the location/vending/person settings and retry.")

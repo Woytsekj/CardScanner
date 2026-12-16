@@ -22,20 +22,24 @@ The desktop/mobile scanner integration routes are included in this CardScanner v
 - Access is an outer access-control layer. The PWA also uses the normal CardScanner Flask session and CSRF token. Users therefore authenticate through Cloudflare Access and then sign in to CardScanner itself unless your deployment has a separately configured, trusted SSO bridge.
 - The Android PWA intentionally contains **no** scanner API key and no Cloudflare service-token secret. Browser requests use same-origin cookies and the per-session CSRF token.
 - The existing `users.person_id` model links one login account to at most one default person. Non-admin scanner sessions are restricted server-side to that linked person. Admin accounts can choose any active person. If you need multiple people selectable under one login, that requires a separate account-to-people schema and admin UI; this release does not pretend the current one-to-one mapping is many-to-many.
-- Keep `SCANNER_API_KEY` private to trusted desktop scanner installations. It allows access to low-scope scanner endpoints, including scanning to any active person. Do not put it in the PWA or share it with friends. The desktop client can optionally use Cloudflare Access service-token environment variables, but those secrets must stay on the machine running the desktop client.
+- The desktop scanner should use its **Sign in to CardScanner** action and an individual account. It calls the same session-authenticated scanner options, pricing, and scan-write routes as the PWA, with the per-session CSRF token. Each user therefore inherits the server's collection authorization; a shared desktop secret is not required.
+- Desktop and mobile scanner requests use the normal CardScanner login session and server-side collection authorization. There is no shared scanner API key.
+- The desktop client's saved `scanner_session.json` contains only the signed session cookie and CSRF token, is created with owner-only permissions, and is not a password store. Sign out to invalidate the Flask session and remove the local cookie file.
+- Cloudflare Access service-token variables are optional for desktop use. Keep those secrets on the machine running the client.
 - A friend must have an active CardScanner web account linked to an active person in Admin. A Cloudflare Access identity alone does not create an application account or inventory authorization.
 
 ## Routes provided
 
 | Route | Purpose | Auth |
 |---|---|---|
-| `GET /api/scanner/options` | Desktop scanner people/account/location options | `X-Scanner-API-Key` |
-| `GET /api/scanner/mobile/options` | Per-session authorized people and observed storage locations | Flask login session |
-| `GET /api/scanner/mobile/price/<scryfall_id>` | Server-side current card price lookup for PWA | Flask login session |
-| `POST /api/scanner/mobile/scan` | Validated scan write from Android PWA | Flask login session + CSRF |
-| `GET /scanner/mobile/` | PWA shell and install manifest entrypoint | Flask login session |
+| `GET /api/scanner/mobile/options` | Desktop and mobile per-session authorized people/locations | Flask login session |
+| `GET /api/scanner/mobile/price/<scryfall_id>` | Server-side printing price lookup | Flask login session |
+| `POST /api/scanner/mobile/scan` | Validated desktop/mobile scan write | Flask login session + CSRF |
+| `GET /scanner/mobile/` | PWA shell and session CSRF token | Flask login session |
+| `GET /api/scanner/client-data/manifest` | Desktop art/price sync metadata | Flask login session |
+| `GET /api/scanner/client-data/<file>` | Allow-listed desktop data download | Flask login session |
 
-The legacy `GET /api/people`, `POST /api/scan`, and batch scan endpoints remain available for compatible desktop clients.
+All desktop and mobile scanner APIs require a signed-in CardScanner account session. The retired shared-key options, price, and scan routes are not supported.
 
 ## Inventory semantics
 
@@ -47,7 +51,9 @@ The legacy `GET /api/people`, `POST /api/scan`, and batch scan endpoints remain 
 
 ## Troubleshooting
 
-- **Options API gives 401 in desktop app:** check `MTG_SERVER_URL`, `MTG_SCANNER_API_KEY`, and the server's `SCANNER_API_KEY`; then verify that Cloudflare Access permits that client authentication method.
+- **Desktop sign-in fails or options return 401/403:** confirm the CardScanner username/password, active account, and collection mapping. For Cloudflare-protected hosts, confirm that the desktop host is allowed by the Access policy. Vendor-only accounts cannot use the scanner.
+- **The desktop cannot access scanner data:** sign in with a CardScanner account linked to an active collection/person. Confirm Cloudflare Access allows the desktop to reach the server.
+- **The desktop asks you to sign in again:** the Flask session expired or was invalidated; sign in again. Pending scans created by another account remain queued and are not uploaded under the current account.
 - **Mobile page says the account is not mapped:** in CardScanner Admin, link the user's login to an active person, then sign out/in and reload the PWA.
 - **Camera does not open:** use the HTTPS hostname, grant camera permission in Android Chrome, and retry. The PWA camera is intentionally disabled on other application pages by the site's Permissions-Policy.
 - **A save is rejected:** review the JSON error on screen. Refresh options if the person's account mapping changed. Do not bypass server validation by editing the client payload.

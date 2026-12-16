@@ -30,7 +30,6 @@ VIDEO_SOURCE = VIDEO_SOURCE_RAW.strip()
 if VIDEO_SOURCE.isdigit():
     VIDEO_SOURCE = int(VIDEO_SOURCE)
 SERVER_URL = os.environ.get("MTG_SERVER_URL", "").rstrip("/")
-SCANNER_API_KEY = os.environ.get("MTG_SCANNER_API_KEY", "")
 CF_ACCESS_CLIENT_ID = os.environ.get("MTG_CF_ACCESS_CLIENT_ID", "")
 CF_ACCESS_CLIENT_SECRET = os.environ.get("MTG_CF_ACCESS_CLIENT_SECRET", "")
 SCANNER_DEVICE = os.environ.get("MTG_SCANNER_DEVICE", "main-computer")
@@ -40,6 +39,221 @@ REQUEST_TIMEOUT = float(os.environ.get("MTG_SCAN_TIMEOUT", "8"))
 DATA_SYNC_ON_STARTUP = os.environ.get("MTG_SCANNER_SYNC_ON_STARTUP", "1").strip().lower() not in {"0", "false", "no", "off"}
 DATA_SYNC_TIMEOUT = max(15, int(os.environ.get("MTG_SCANNER_SYNC_TIMEOUT", "120")))
 _DATA_SYNC_LOCK = threading.Lock()
+
+# Desktop account sessions reuse CardScanner's normal account/collection checks.
+# The password is never persisted; only the signed Flask cookie and CSRF token
+# are stored in a private local file.
+SESSION_FILE = os.path.expanduser(
+    os.environ.get(
+        "MTG_SCANNER_SESSION_FILE",
+        "~/.local/share/cardscanner-desktop/scanner_session.json",
+    )
+)
+SERVER_SESSION = requests.Session()
+SESSION_USERNAME = ""
+SESSION_CSRF_TOKEN = ""
+SESSION_AUTHENTICATED = False
+
+
+def _access_headers():
+    headers = {"User-Agent": f"MTGScanner/{SCANNER_DEVICE}"}
+    if CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET:
+        headers["CF-Access-Client-Id"] = CF_ACCESS_CLIENT_ID
+        headers["CF-Access-Client-Secret"] = CF_ACCESS_CLIENT_SECRET
+    return headers
+
+
+def _persist_server_session():
+    data = {
+        "username": SESSION_USERNAME,
+        "csrf_token": SESSION_CSRF_TOKEN,
+        "cookies": [
+            {"name": cookie.name, "value": cookie.value, "domain": cookie.domain,
+             "path": cookie.path, "secure": bool(cookie.secure), "expires": cookie.expires}
+            for cookie in SERVER_SESSION.cookies if cookie.name and cookie.value
+        ],
+    }
+    parent = os.path.dirname(SESSION_FILE) or "."
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    temp_path = f"{SESSION_FILE}.tmp"
+    fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, SESSION_FILE)
+        try:
+            os.chmod(SESSION_FILE, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _load_saved_server_session():
+    global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
+    try:
+        with open(SESSION_FILE, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if not isinstance(data, dict) or not isinstance(data.get("cookies"), list):
+            return False
+        SERVER_SESSION.cookies.clear()
+        for item in data["cookies"]:
+            if not isinstance(item, dict) or not item.get("name") or not item.get("value"):
+                continue
+            SERVER_SESSION.cookies.set(
+                str(item["name"]), str(item["value"]),
+                domain=str(item.get("domain") or ""), path=str(item.get("path") or "/"),
+                secure=bool(item.get("secure")), expires=item.get("expires"),
+            )
+        SESSION_USERNAME = str(data.get("username") or "").strip()
+        SESSION_CSRF_TOKEN = str(data.get("csrf_token") or "").strip()
+        SESSION_AUTHENTICATED = bool(SESSION_USERNAME and SESSION_CSRF_TOKEN and len(SERVER_SESSION.cookies))
+        return SESSION_AUTHENTICATED
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def logout_from_server():
+    """Invalidate the server-side Flask session before removing its local cookie."""
+    if SESSION_AUTHENTICATED and SERVER_URL:
+        try:
+            response = server_request("POST", "/logout", timeout=REQUEST_TIMEOUT)
+            response.raise_for_status()
+        except Exception as exc:
+            print(f"[AUTH] Server logout could not be confirmed: {exc}")
+    clear_server_session()
+
+
+def clear_server_session():
+    global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
+    SERVER_SESSION.cookies.clear()
+    SESSION_USERNAME = ""
+    SESSION_CSRF_TOKEN = ""
+    SESSION_AUTHENTICATED = False
+    for path in (SESSION_FILE, f"{SESSION_FILE}.tmp"):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(f"[AUTH] Could not remove saved session file {path}: {exc}")
+
+
+def server_authenticated() -> bool:
+    return bool(SERVER_URL and SESSION_AUTHENTICATED)
+
+
+def server_request(method: str, path: str, **kwargs):
+    """Send a request using the signed-in CardScanner account session."""
+    if not SERVER_URL:
+        raise RuntimeError("CardScanner server URL is not configured")
+    if not SESSION_AUTHENTICATED:
+        raise RuntimeError("Sign in to CardScanner before using server features")
+
+    headers = dict(kwargs.pop("headers", {}) or {})
+    timeout = kwargs.pop("timeout", REQUEST_TIMEOUT)
+    headers.update(_access_headers())
+    if method.upper() not in {"GET", "HEAD", "OPTIONS"}:
+        if not SESSION_CSRF_TOKEN:
+            raise RuntimeError("CardScanner session has no CSRF token; sign in again")
+        headers["X-CSRFToken"] = SESSION_CSRF_TOKEN
+    response = SERVER_SESSION.request(
+        method.upper(), f"{SERVER_URL}{path}", headers=headers,
+        timeout=timeout, **kwargs
+    )
+    if response.status_code == 401:
+        clear_server_session()
+    return response
+
+
+def login_to_server(username: str, password: str) -> dict:
+    """Authenticate with the normal CardScanner login; never persist the password."""
+    global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
+    if not SERVER_URL:
+        return {"success": False, "error": "Configure MTG_SERVER_URL before signing in."}
+    username = str(username or "").strip()
+    if not username or not password:
+        return {"success": False, "error": "Enter both your CardScanner username and password."}
+    SERVER_SESSION.cookies.clear()
+    headers = _access_headers()
+    csrf_pattern = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
+    try:
+        page = SERVER_SESSION.get(f"{SERVER_URL}/login", headers=headers, timeout=REQUEST_TIMEOUT)
+        page.raise_for_status()
+        match = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
+        if not match:
+            raise RuntimeError("The server login page did not provide a CSRF token.")
+        login = SERVER_SESSION.post(
+            f"{SERVER_URL}/login",
+            data={"username": username, "password": password, "csrf_token": match.group(1), "next": "/"},
+            headers=headers, timeout=REQUEST_TIMEOUT, allow_redirects=True,
+        )
+        login.raise_for_status()
+        page = SERVER_SESSION.get(f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT)
+        page.raise_for_status()
+        csrf = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
+        if not csrf:
+            raise RuntimeError("Signed in, but the scanner page did not provide a CSRF token.")
+        SESSION_USERNAME = username
+        SESSION_CSRF_TOKEN = csrf.group(1)
+        SESSION_AUTHENTICATED = True
+        response = SERVER_SESSION.get(
+            f"{SERVER_URL}/api/scanner/mobile/options", headers=headers, timeout=REQUEST_TIMEOUT
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or data.get("success") is not True:
+            raise RuntimeError((data.get("error") if isinstance(data, dict) else None)
+                               or "The account is not authorized to use the card scanner.")
+        # Keep the exact CardScanner login username as the queue ownership key.
+        # Account/person IDs are authorization metadata, not a queue identity.
+        SESSION_USERNAME = username
+        _persist_server_session()
+        return {"success": True, "username": SESSION_USERNAME,
+                "people": data.get("people") or [],
+                "locations": data.get("locations", data.get("storage_locations", [])) or []}
+    except Exception as exc:
+        clear_server_session()
+        return {"success": False, "error": str(exc)}
+
+
+def restore_server_session() -> dict:
+    """Validate a previously saved session before allowing access to server data."""
+    global SESSION_AUTHENTICATED, SESSION_CSRF_TOKEN, SESSION_USERNAME
+    if not _load_saved_server_session() or not SERVER_URL:
+        return {"success": False, "error": "No saved CardScanner account session."}
+    headers = _access_headers()
+    csrf_pattern = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
+    try:
+        page = SERVER_SESSION.get(f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT)
+        page.raise_for_status()
+        csrf = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
+        if not csrf:
+            raise RuntimeError("Saved session has expired; please sign in again.")
+        SESSION_CSRF_TOKEN = csrf.group(1)
+        response = SERVER_SESSION.get(
+            f"{SERVER_URL}/api/scanner/mobile/options", headers=headers, timeout=REQUEST_TIMEOUT
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or data.get("success") is not True:
+            raise RuntimeError((data.get("error") if isinstance(data, dict) else None)
+                               or "Saved account is not authorized to scan.")
+        SESSION_AUTHENTICATED = True
+        _persist_server_session()
+        return {"success": True, "username": SESSION_USERNAME}
+    except Exception as exc:
+        clear_server_session()
+        return {"success": False, "error": str(exc)}
+
+
+_load_saved_server_session()
 OCR_GPU_SETTING = os.environ.get("MTG_OCR_GPU", "auto").strip().lower()
 if OCR_GPU_SETTING in {"0", "false", "no", "off", "cpu"}:
     OCR_GPU = False
@@ -161,19 +375,17 @@ def sync_server_data() -> dict:
     Files are written to temporary siblings, SHA256-checked, validated, and
     atomically replaced. A failed download never overwrites a working local copy.
     """
-    if not SERVER_URL or not SCANNER_API_KEY:
+    if not SERVER_URL or not server_authenticated():
         return {
             "success": False,
-            "error": "Server URL or scanner API key is not configured.",
+            "error": "Sign in to CardScanner before synchronizing server data.",
             "downloaded": [],
             "skipped": [],
         }
 
     with _DATA_SYNC_LOCK:
-        headers = api_headers()
-        manifest_url = f"{SERVER_URL}/api/scanner/client-data/manifest"
         try:
-            response = requests.get(manifest_url, headers=headers, timeout=DATA_SYNC_TIMEOUT)
+            response = server_request("GET", "/api/scanner/client-data/manifest", timeout=DATA_SYNC_TIMEOUT)
             response.raise_for_status()
             manifest = response.json()
         except (requests.RequestException, ValueError) as exc:
@@ -242,7 +454,7 @@ def sync_server_data() -> dict:
                 except OSError:
                     pass
 
-            download_url = f"{SERVER_URL}/api/scanner/client-data/{file_name}"
+            download_path = f"/api/scanner/client-data/{file_name}"
             temp_path = f"{local_path}.download"
             digest = hashlib.sha256()
             received = 0
@@ -254,11 +466,8 @@ def sync_server_data() -> dict:
                 except FileNotFoundError:
                     pass
 
-                with requests.get(
-                    download_url,
-                    headers=headers,
-                    timeout=DATA_SYNC_TIMEOUT,
-                    stream=True,
+                with server_request(
+                    "GET", download_path, timeout=DATA_SYNC_TIMEOUT, stream=True
                 ) as download:
                     download.raise_for_status()
                     header_sha = str(download.headers.get("X-Scanner-File-SHA256") or "").lower()
@@ -502,48 +711,24 @@ def save_to_local_inventory(
 
 
 # ----------------- Remote Scanner API -----------------
-def queue_scan(payload):
-    with open(QUEUE_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(payload, separators=(",", ":")) + "\n")
-
-
-def api_headers():
-    """Build headers for scanner API requests, with optional Cloudflare Access service-token auth."""
-    headers = {
-        "X-Scanner-API-Key": SCANNER_API_KEY,
-        "User-Agent": f"MTGScanner/{SCANNER_DEVICE}",
+def queue_scan(payload, account_username=None):
+    record = {
+        "account_username": str(account_username or SESSION_USERNAME or "").strip() or None,
+        "payload": payload,
     }
-    if CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET:
-        headers["CF-Access-Client-Id"] = CF_ACCESS_CLIENT_ID
-        headers["CF-Access-Client-Secret"] = CF_ACCESS_CLIENT_SECRET
-    return headers
+    with open(QUEUE_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
 def get_remote_prices(tcg_id):
-    """Get current prices from the central server, with useful diagnostics."""
-    if not SERVER_URL or not SCANNER_API_KEY or not tcg_id:
+    """Return the matching price from the synchronized server snapshot."""
+    if not tcg_id or not SESSION_AUTHENTICATED:
         return None
-    try:
-        url = f"{SERVER_URL}/api/price/{tcg_id}"
-        response = requests.get(
-            url,
-            headers=api_headers(),
-            timeout=REQUEST_TIMEOUT,
-        )
-        response.raise_for_status()
-        data = response.json()
-        if data.get("success"):
-            prices = {"normal": data.get("normal"), "foil": data.get("foil")}
-            if prices["normal"] is not None or prices["foil"] is not None:
-                print(f"[REMOTE PRICE] TCGplayer {tcg_id}: normal={prices['normal']} foil={prices['foil']} source={data.get('source_updated','unknown')}")
-                return prices
-            print(f"[REMOTE PRICE] Server has no price for TCGplayer {tcg_id} (snapshot={data.get('snapshot_exists')}, source={data.get('source_updated')}).")
-            return None
-        print(f"[REMOTE PRICE] Server returned an error for TCGplayer {tcg_id}: {data}")
-    except requests.RequestException as exc:
-        print(f"[REMOTE PRICE] Request failed for TCGplayer {tcg_id}: {exc}")
-    except Exception as exc:
-        print(f"[REMOTE PRICE] Unexpected error for TCGplayer {tcg_id}: {exc}")
+    prices = tcg_prices.get(str(tcg_id).strip())
+    if isinstance(prices, dict) and (
+        prices.get("normal") is not None or prices.get("foil") is not None
+    ):
+        return {"normal": prices.get("normal"), "foil": prices.get("foil")}
     return None
 
 
@@ -565,80 +750,35 @@ def _request_scryfall_card(sid):
 
 
 def get_remote_card_pricing(match):
-    """Resolve a missing TCGplayer mapping and retrieve price data.
-
-    Preferred path is the central server's card endpoint. For compatibility with
-    older servers that only expose /api/price/<tcg_id>, a 404 falls back to a
-    single Scryfall lookup on the scanner, followed by the legacy price endpoint.
-    """
-    if not SERVER_URL or not SCANNER_API_KEY or not match or not match.get("id"):
+    """Retrieve current prices and printing metadata with the signed-in account."""
+    if not SERVER_URL or not server_authenticated() or not match or not match.get("id"):
         return None
     sid = str(match.get("id")).strip()
     if not sid:
         return None
-    headers = api_headers()
 
     try:
-        response = requests.get(
-            f"{SERVER_URL}/api/price/card/{sid}",
-            headers=headers,
-            timeout=REQUEST_TIMEOUT,
+        response = server_request(
+            "GET", f"/api/scanner/mobile/price/{sid}", timeout=REQUEST_TIMEOUT
         )
-        if response.status_code != 404:
-            response.raise_for_status()
-            data = response.json()
-            if not data.get("success"):
-                print(f"[REMOTE CARD] Server returned an error for {sid}: {data}")
-                return None
-            tcg_id = data.get("tcgplayer_id")
-            if tcg_id:
-                match["tcg_id"] = tcg_id
-            match["server_finishes"] = data.get("finishes") or []
-            print(
-                f"[REMOTE CARD] {match.get('name')} · {match.get('set')} #{match.get('collector_number','?')} "
-                f"· resolved TCGplayer ID={tcg_id or 'MISSING'} · normal={data.get('normal')} foil={data.get('foil')} "
-                f"· finishes={data.get('finishes') or []}"
-            )
-            return {
-                "normal": data.get("normal"),
-                "foil": data.get("foil"),
-                "finishes": data.get("finishes") or [],
-                "tcgplayer_id": tcg_id,
-                "source_updated": data.get("source_updated"),
-            }
-
-        print(f"[REMOTE CARD] Server does not support /api/price/card/{sid}; using compatibility lookup.")
-        sf = _request_scryfall_card(sid)
-        tcg_id = sf.get("tcgplayer_id")
-        finishes = sf.get("finishes") if isinstance(sf.get("finishes"), list) else []
-        match["server_finishes"] = finishes
-        if not tcg_id:
-            print(f"[REMOTE CARD] Scryfall has no TCGplayer ID for {sid}.")
-            return {"normal": None, "foil": None, "finishes": finishes, "tcgplayer_id": None, "source_updated": None}
-
-        tcg_id = str(tcg_id)
-        match["tcg_id"] = tcg_id
-        price_response = requests.get(
-            f"{SERVER_URL}/api/price/{tcg_id}",
-            headers=headers,
-            timeout=REQUEST_TIMEOUT,
-        )
-        price_response.raise_for_status()
-        price_data = price_response.json()
-        if not price_data.get("success"):
-            print(f"[REMOTE PRICE] Legacy server endpoint rejected TCGplayer {tcg_id}: {price_data}")
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or not data.get("success"):
+            print(f"[REMOTE CARD] Server returned an error for {sid}: {data}")
             return None
-        print(
-            f"[REMOTE CARD] Compatibility lookup resolved {match.get('name')} · "
-            f"TCGplayer ID={tcg_id} · normal={price_data.get('normal')} foil={price_data.get('foil')} "
-            f"· finishes={finishes}"
-        )
+        tcg_id = data.get("tcgplayer_id")
+        if tcg_id:
+            match["tcg_id"] = tcg_id
+        # The endpoint does not return Scryfall finish metadata. Retain the
+        # selected printing's local metadata instead of replacing it with [].
+        finishes = data.get("finishes") or match.get("server_finishes") or match.get("finishes") or []
+        match["server_finishes"] = finishes
         return {
-            "normal": price_data.get("normal"),
-            "foil": price_data.get("foil"),
+            "normal": data.get("normal"),
+            "foil": data.get("foil"),
             "finishes": finishes,
             "tcgplayer_id": tcg_id,
-            "source_updated": price_data.get("source_updated"),
+            "source_updated": data.get("source_updated"),
         }
     except requests.RequestException as exc:
         print(f"[REMOTE CARD] Request failed for {sid}: {exc}")
@@ -728,78 +868,53 @@ def _normalize_location_options(raw_locations):
 
 
 def fetch_scanner_options():
-    """Load account/person and storage-location choices from the server.
-
-    New servers may implement GET /api/scanner/options. Older servers fall back
-    to /api/people and a best-effort GET /api/locations. Missing optional routes
-    do not prevent the desktop scanner from starting.
-    """
+    """Load only the signed-in account's authorized people and locations."""
     raw_people = []
-    raw_accounts = []
     raw_locations = []
     options_endpoint_ok = False
-    if SERVER_URL and SCANNER_API_KEY:
+    if SERVER_URL and server_authenticated():
         try:
-            response = requests.get(
-                f"{SERVER_URL}/api/scanner/options",
-                headers=api_headers(), timeout=REQUEST_TIMEOUT,
+            response = server_request(
+                "GET", "/api/scanner/mobile/options", timeout=REQUEST_TIMEOUT
             )
-            if response.ok:
-                data = response.json()
-                if isinstance(data, dict) and data.get("success", True):
-                    raw_people = data.get("people", data.get("persons", [])) or []
-                    raw_accounts = data.get("accounts", []) or []
-                    raw_locations = data.get("locations", data.get("storage_locations", [])) or []
-                    options_endpoint_ok = True
+            response.raise_for_status()
+            data = response.json()
+            if isinstance(data, dict) and data.get("success") is True:
+                raw_people = data.get("people") or []
+                raw_locations = data.get("locations", data.get("storage_locations", [])) or []
+                options_endpoint_ok = True
         except Exception as exc:
-            print(f"[OPTIONS] Combined scanner options endpoint unavailable; trying legacy endpoints: {exc}")
+            print(f"[OPTIONS] Could not load account scanner options: {exc}")
 
-        if not raw_people:
-            try:
-                response = requests.get(
-                    f"{SERVER_URL}/api/people",
-                    headers=api_headers(), timeout=REQUEST_TIMEOUT,
-                )
-                response.raise_for_status()
-                data = response.json()
-                raw_people = data.get("people", data.get("persons", [])) if isinstance(data, dict) else []
-                if not raw_people and isinstance(data, list):
-                    raw_people = data
-            except Exception as exc:
-                print(f"[PEOPLE] Could not refresh from server: {exc}")
-
-        if not raw_locations:
-            for path in ("/api/locations", "/api/storage-locations"):
-                try:
-                    response = requests.get(f"{SERVER_URL}{path}", headers=api_headers(), timeout=REQUEST_TIMEOUT)
-                    if response.status_code == 404:
-                        continue
-                    response.raise_for_status()
-                    data = response.json()
-                    if isinstance(data, dict):
-                        raw_locations = data.get("locations", data.get("storage_locations", data.get("data", []))) or []
-                    elif isinstance(data, list):
-                        raw_locations = data
-                    if raw_locations:
-                        break
-                except Exception as exc:
-                    print(f"[LOCATIONS] Optional endpoint {path} unavailable: {exc}")
-
-    people = _normalize_person_options(raw_people, raw_accounts)
-    if not people:
-        names = [x.strip() for x in os.environ.get("MTG_SCANNER_OWNERS", "Me,Trade Binder,Friend").split(",") if x.strip()]
+    people = _normalize_person_options(raw_people)
+    if not SERVER_URL and not people:
+        names = [
+            x.strip()
+            for x in os.environ.get("MTG_SCANNER_OWNERS", "Me,Trade Binder,Friend").split(",")
+            if x.strip()
+        ]
         people = _normalize_person_options(names or ["Me"])
 
     locations = _normalize_location_options(raw_locations)
-    if not locations:
-        names = [x.strip() for x in os.environ.get("MTG_SCANNER_LOCATIONS", "").split(",") if x.strip()]
+    if not locations and not SERVER_URL:
+        names = [
+            x.strip()
+            for x in os.environ.get("MTG_SCANNER_LOCATIONS", "").split(",")
+            if x.strip()
+        ]
         locations = _normalize_location_options(names)
 
+    authenticated = bool(SERVER_URL and server_authenticated())
     return {
         "people": people,
         "locations": locations,
         "options_endpoint_ok": options_endpoint_ok,
-        "supports_account_mapping": any(p.get("id") is not None or p.get("account_id") is not None for p in people),
+        "supports_account_mapping": any(
+            p.get("id") is not None or p.get("account_id") is not None for p in people
+        ),
+        "authenticated": authenticated,
+        "account_name": SESSION_USERNAME if SESSION_AUTHENTICATED else "",
+        "requires_sign_in": bool(SERVER_URL and not authenticated),
     }
 
 
@@ -808,13 +923,10 @@ class ScannerAPIRejected(RuntimeError):
 
 
 def post_remote_scan(payload):
-    if not SERVER_URL or not SCANNER_API_KEY:
-        raise RuntimeError("Remote server URL/API key not configured")
-    response = requests.post(
-        f"{SERVER_URL}/api/scan",
-        json=payload,
-        headers=api_headers(),
-        timeout=REQUEST_TIMEOUT,
+    if not SERVER_URL or not server_authenticated():
+        raise RuntimeError("Sign in to CardScanner before saving server scans")
+    response = server_request(
+        "POST", "/api/scanner/mobile/scan", json=payload, timeout=REQUEST_TIMEOUT
     )
     response.raise_for_status()
     data = response.json()
@@ -836,7 +948,7 @@ def _record_rejected_queued_scan(payload, error, status_code=None):
 
 
 def flush_pending_queue():
-    if not SERVER_URL or not SCANNER_API_KEY or not os.path.exists(QUEUE_FILE):
+    if not SERVER_URL or not server_authenticated() or not os.path.exists(QUEUE_FILE):
         return 0
     try:
         with open(QUEUE_FILE, "r", encoding="utf-8") as f:
@@ -851,8 +963,27 @@ def flush_pending_queue():
     rejected = 0
     for idx, line in enumerate(lines):
         payload = {}
+        queued_account = ""
         try:
-            payload = json.loads(line)
+            record = json.loads(line)
+            if isinstance(record, dict) and isinstance(record.get("payload"), dict):
+                payload = record["payload"]
+                queued_account = str(record.get("account_username") or "").strip()
+            else:
+                # Pre-account queue lines have no safe collection identity.
+                queued_account = ""
+
+            if not queued_account:
+                _record_rejected_queued_scan(
+                    {"queued_record": record},
+                    "This offline scan has no originating CardScanner account. Review it and re-save it while signed in.",
+                )
+                rejected += 1
+                continue
+            if queued_account.casefold() != SESSION_USERNAME.casefold():
+                remaining.append(line)
+                continue
+
             post_remote_scan(payload)
             sent += 1
         except ScannerAPIRejected as exc:
@@ -867,6 +998,12 @@ def flush_pending_queue():
                 break
         except requests.HTTPError as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status == 401 and queued_account:
+                # server_request clears the expired session. Keep this and later
+                # entries associated with the account for the next sign-in.
+                remaining.extend(lines[idx:])
+                print("[QUEUE] CardScanner session expired; queued scans are waiting for sign-in.")
+                break
             if status is not None and 400 <= status < 500:
                 detail = str(exc)
                 try:
@@ -901,7 +1038,7 @@ def flush_pending_queue():
     if sent:
         print(f"[QUEUE] Uploaded {sent} pending scan(s) to the server.")
     if rejected:
-        print(f"[QUEUE] {rejected} rejected scan(s) were preserved for review in {REJECTED_QUEUE_FILE}.")
+        print(f"[QUEUE] {rejected} unscoped or rejected scan(s) were preserved for review in {REJECTED_QUEUE_FILE}.")
     return sent
 
 
@@ -939,7 +1076,8 @@ def save_scan(
         "scan_time": datetime.now(timezone.utc).isoformat(),
     }
 
-    if SERVER_URL and SCANNER_API_KEY:
+    queued_account = SESSION_USERNAME if SESSION_AUTHENTICATED else None
+    if SERVER_URL and server_authenticated():
         try:
             result = post_remote_scan(payload)
             flush_pending_queue()
@@ -952,6 +1090,19 @@ def save_scan(
             # Do NOT silently queue validation/auth failures (e.g. trying to put
             # a deck-assigned card in vending). Retrying those would hide errors.
             status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status == 401 and queued_account:
+                # The session expired while submitting. Preserve the reviewed scan
+                # with the original account so it can only be retried after sign-in.
+                try:
+                    queue_scan(payload, account_username=queued_account)
+                except OSError as queue_exc:
+                    return {"success": False, "mode": "error", "error": str(queue_exc)}
+                return {
+                    "success": True,
+                    "mode": "queued",
+                    "error": "CardScanner session expired; scan queued for this account. Sign in again to upload it.",
+                    "quantity": max(1, int(quantity)),
+                }
             if status is not None and 400 <= status < 500:
                 detail = "Server rejected the scan"
                 try:
@@ -959,7 +1110,7 @@ def save_scan(
                     detail = body.get("error") or body.get("message") or detail
                 except Exception:
                     if status == 401 or status == 403:
-                        detail = "Server authorization failed. Check the scanner credential and Cloudflare Access policy."
+                        detail = "CardScanner account authorization failed. Sign in again or check your collection access."
                 print(f"[REMOTE] Scan rejected with HTTP {status}: {detail}")
                 return {"success": False, "mode": "rejected", "error": detail, "status_code": status}
             print(f"[REMOTE] Server returned an HTTP error; queueing scan: {exc}")
@@ -968,14 +1119,20 @@ def save_scan(
         except Exception as exc:
             print(f"[REMOTE] Scan failed; queueing scan: {exc}")
         try:
-            queue_scan(payload)
+            queue_scan(payload, account_username=queued_account)
         except OSError as queue_exc:
             print(f"[!] Could not queue scan locally: {queue_exc}")
             return {"success": False, "mode": "error", "error": str(queue_exc)}
         return {"success": True, "mode": "queued", "error": "Server unavailable; scan saved to the local retry queue.", "quantity": max(1, int(quantity))}
 
-    # Local fallback stores the new fields in the expanded local inventory DB,
-    # but they are not synchronized until a remote server is configured.
+    if SERVER_URL:
+        return {
+            "success": False,
+            "mode": "rejected",
+            "error": "Sign in to CardScanner before saving. No local or unauthorized server write was attempted.",
+        }
+
+    # Local inventory mode is available only when no server URL is configured.
     return save_to_local_inventory(
         match, price, owner, finish, quantity=quantity, person_id=person_id,
         account_id=account_id, location=location, is_vending=is_vending,

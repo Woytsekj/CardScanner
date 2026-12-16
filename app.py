@@ -47,7 +47,6 @@ DB_INV = DB_DIR / "mtg_inventory.db"
 DB_ART = DB_DIR / "mtg_art_hashes.db"
 PRICES_FILE = DATA_DIR / "tcg_prices.json"
 PRICE_META_FILE = DATA_DIR / "price_sync.json"
-SCANNER_API_KEY = os.environ.get("SCANNER_API_KEY", "").strip()
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "").strip()
 REQUIRE_LOGIN = os.environ.get("REQUIRE_LOGIN", "1").strip().lower() not in {"0", "false", "no", "off"}
 PUBLIC_HTTPS = os.environ.get("PUBLIC_HTTPS", "1").strip().lower() not in {"0", "false", "no", "off"}
@@ -1161,27 +1160,6 @@ def inject_security_context():
     }
 
 
-def scanner_api_path_allowed(path: str) -> bool:
-    """Only these low-scope endpoints may be accessed with the scanner API key.
-
-    Browser/admin APIs remain login-protected even if someone obtains the scanner key.
-    """
-    return (
-        path == "/api/health"
-        or path == "/api/version"
-        or path == "/api/people"
-        or path == "/api/scanner/options"
-        or path == "/api/scanner/client-data/manifest"
-        or path in {
-            "/api/scanner/client-data/mtg_art_hashes.db",
-            "/api/scanner/client-data/tcg_prices.json",
-        }
-        or path.startswith("/api/price/")
-        or path == "/api/scan"
-        or path == "/api/scan/batch"
-    )
-
-
 @app.before_request
 def security_gate():
     # PostgreSQL mode exposes only routes with explicit database support.
@@ -1237,8 +1215,6 @@ def security_gate():
             "catalog_search",
             "catalog_suggest",
             "search_suggest",
-            "api_people",
-            "api_scanner_options",
             "scanner_desktop_download",
             "scanner_mobile_index",
             "scanner_mobile_asset",
@@ -1249,8 +1225,6 @@ def security_gate():
             "api_scanner_client_data_download",
             "api_health",
             "api_version",
-            "api_price_by_card",
-            "api_price",
             "api_price_history",
             "analytics_history_api",
             "deck_missing_csv",
@@ -1299,8 +1273,6 @@ def security_gate():
             "delete_deck": "POST",
             "decks_import": "POST",
             "import_csv": "POST",
-            "api_scan": "POST",
-            "api_scan_batch": "POST",
             "api_scanner_mobile_scan": "POST",
             "api_scanner_mobile_recognize": "POST",
             "refresh_prices": "POST",
@@ -1333,14 +1305,12 @@ def security_gate():
     ):
         pass
     elif path.startswith("/api/"):
-        # Browser APIs require a logged-in user. Only the explicitly listed scanner
-        # endpoints can use the separate scanner API key. This keeps the scanner
-        # credential from becoming a backdoor into admin-only endpoints.
+        # Every application API, including scanner catalog sync, requires a
+        # signed-in CardScanner account session.
         user = current_user()
-        api_key_ok = (not user) and scanner_api_path_allowed(path) and check_api_key()
-        if not user and not api_key_ok:
+        if not user:
             return jsonify({"success": False, "error": "Authentication required"}), 401
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and user and not csrf_valid():
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not csrf_valid():
             return jsonify({"success": False, "error": "CSRF validation failed"}), 400
     elif REQUIRE_LOGIN and not current_user():
         return redirect(url_for("login", next=request.full_path if request.query_string else request.path))
@@ -2455,11 +2425,15 @@ def inventory_rows(
     return inventory, owner_totals, owner_counts, grand_total, finish_totals, len(inventory)
 
 
-def check_api_key() -> bool:
-    if not SCANNER_API_KEY:
-        return False
-    supplied = request.headers.get("X-Scanner-API-Key", "")
-    return hmac.compare_digest(supplied, SCANNER_API_KEY)
+def _scanner_client_data_auth_failure():
+    """Require an authorized CardScanner account for desktop catalog downloads."""
+    user = current_user()
+    if not user:
+        return jsonify({"success": False, "error": "Sign in to CardScanner to synchronize desktop scanner data."}), 401
+    role = str(user["role"] or "").strip().lower()
+    if role == "vendor" and not _scanner_user_is_admin(user):
+        return jsonify({"success": False, "error": "Vendor accounts cannot use the card scanner."}), 403
+    return None
 
 
 def _scanner_client_file_sha256(path: Path) -> str:
@@ -3303,8 +3277,6 @@ def _server_scanner_diagnostic():
     finally:
         if conn is not None:
             conn.close()
-    if not SCANNER_API_KEY:
-        return _server_diagnostic(configured=False)
     if query_failed:
         return _server_diagnostic(last_attempt_at=checked_at, failed=True)
     if last_scan is None:
@@ -3429,7 +3401,6 @@ def server_info_page():
         scryfall_bulk_meta=get_scryfall_bulk_meta(),
         postgres_scryfall_status=postgres_scryfall_status,
         price_history_days=PRICE_HISTORY_DAYS,
-        scanner_api_enabled=bool(SCANNER_API_KEY),
         postgres_mode=(DATABASE_BACKEND == "postgres"),
         display_timezone=DISPLAY_TIMEZONE,
         discord_configured=bool(DISCORD_WEBHOOK_URL),
@@ -5682,57 +5653,11 @@ def export_manabox_csv():
     )
 
 
-@app.get("/api/people")
-def api_people():
-    if not SCANNER_API_KEY or not check_api_key():
-        return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
-    if DATABASE_BACKEND == "postgres":
-        from postgres.postgres_app_db import connect_app_database
-        from postgres.postgres_scanner import fetch_active_people
-
-        conn = connect_app_database()
-        try:
-            return jsonify({"success": True, "people": fetch_active_people(conn)})
-        finally:
-            conn.close()
-
-    conn = connect_inventory()
-    ensure_people_and_auth(conn)
-    people = active_people(conn)
-    conn.close()
-    return jsonify({"success": True, "people": people})
-
-
 try:
     _version_info = json.loads((BASE_DIR / "VERSION.json").read_text(encoding="utf-8"))
     APP_VERSION = str(_version_info.get("version") or "unknown")
 except (OSError, json.JSONDecodeError, AttributeError):
     APP_VERSION = "unknown"
-
-
-def _scanner_person_options(conn: sqlite3.Connection, people_rows=None) -> list[dict[str, Any]]:
-    if people_rows is None:
-        people_rows = conn.execute(
-            """SELECT p.id, p.name, u.username AS account_id
-               FROM people p
-               LEFT JOIN users u
-                 ON u.active=1 AND (
-                   u.person_id=p.id
-                 )
-               WHERE p.active=1 ORDER BY p.name COLLATE NOCASE"""
-        ).fetchall()
-    return [
-        {
-            "id": int(row["id"]),
-            "person_id": int(row["id"]),
-            "name": str(row["name"]),
-            # This app's current schema links at most one default person to each
-            # login account. The account ID is therefore the login username.
-            "account_id": str(row["account_id"]) if row["account_id"] else None,
-            "account_name": str(row["account_id"]) if row["account_id"] else None,
-        }
-        for row in people_rows
-    ]
 
 
 def _scanner_location_options(conn: sqlite3.Connection, owner: str | None = None) -> list[dict[str, str]]:
@@ -5759,44 +5684,31 @@ def _scanner_location_options(conn: sqlite3.Connection, owner: str | None = None
     return [{"id": name, "name": name} for name in names]
 
 
-@app.get("/api/scanner/options")
-def api_scanner_options():
-    """Compatibility options route for the trusted desktop scanner API key."""
-    if not SCANNER_API_KEY or not check_api_key():
-        return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
-    if DATABASE_BACKEND == "postgres":
-        from postgres.postgres_app_db import connect_app_database
-        from postgres.postgres_scanner import fetch_scanner_options
-
-        conn = connect_app_database()
-        try:
-            return jsonify({"success": True, **fetch_scanner_options(conn)})
-        finally:
-            conn.close()
-
-    conn = connect_inventory()
-    try:
-        ensure_people_and_auth(conn)
-        people = _scanner_person_options(conn)
-        accounts = conn.execute(
-            "SELECT username AS id, username AS name FROM users WHERE active=1 ORDER BY username COLLATE NOCASE"
-        ).fetchall()
-        locations = _scanner_location_options(conn)
-        return jsonify({
-            "success": True,
-            "people": people,
-            "persons": people,
-            "accounts": [dict(row) for row in accounts],
-            "locations": locations,
-            "storage_locations": locations,
-        })
-    finally:
-        conn.close()
-
-
 def _scanner_user_is_admin(user) -> bool:
     return bool(user and (int(user["is_admin"] or 0) or int(user["is_superadmin"] or 0)
                           or str(user["role"] or "").lower() in {"admin", "superadmin"}))
+
+
+def _scanner_person_options(conn: sqlite3.Connection, people_rows=None) -> list[dict[str, Any]]:
+    """Normalize database rows for the session-authorized scanner UI."""
+    if people_rows is None:
+        people_rows = conn.execute(
+            """SELECT p.id, p.name, u.username AS account_id
+               FROM people p
+               LEFT JOIN users u
+                 ON u.active=1 AND u.person_id=p.id
+               WHERE p.active=1 ORDER BY p.name COLLATE NOCASE"""
+        ).fetchall()
+    return [
+        {
+            "id": int(row["id"]),
+            "person_id": int(row["id"]),
+            "name": str(row["name"]),
+            "account_id": str(row["account_id"]) if row["account_id"] else None,
+            "account_name": str(row["account_id"]) if row["account_id"] else None,
+        }
+        for row in people_rows
+    ]
 
 
 def _scanner_mobile_authorized_people(conn: sqlite3.Connection, user) -> list[dict[str, Any]]:
@@ -5849,21 +5761,19 @@ _DESKTOP_SCANNER_DOWNLOAD_FILES = (
 
 @app.get("/api/scanner/client-data/manifest")
 def api_scanner_client_data_manifest():
-    """Return hashes and metadata for authenticated desktop-client data sync."""
-    if not SCANNER_API_KEY:
-        return jsonify({"success": False, "error": "SCANNER_API_KEY is not configured on the server"}), 503
-    if not check_api_key():
-        return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
+    """Return metadata for desktop sync using the signed-in account session."""
+    auth_failure = _scanner_client_data_auth_failure()
+    if auth_failure:
+        return auth_failure
     return jsonify(_scanner_client_data_manifest())
 
 
 @app.get("/api/scanner/client-data/<file_name>")
 def api_scanner_client_data_download(file_name: str):
-    """Download one allow-listed scanner data file using the scanner API key."""
-    if not SCANNER_API_KEY:
-        return jsonify({"success": False, "error": "SCANNER_API_KEY is not configured on the server"}), 503
-    if not check_api_key():
-        return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
+    """Download one allow-listed scanner data file through an account session."""
+    auth_failure = _scanner_client_data_auth_failure()
+    if auth_failure:
+        return auth_failure
 
     if file_name == "mtg_art_hashes.db":
         try:
@@ -6851,7 +6761,6 @@ def api_health():
         "success": True,
         "service": "mtg-scanner-inventory",
         "version": APP_VERSION,
-        "scanner_api_enabled": bool(SCANNER_API_KEY),
         "card_price_endpoint": True,
     })
 
@@ -6859,154 +6768,6 @@ def api_health():
 @app.get("/api/version")
 def api_version():
     return jsonify({"success": True, "version": APP_VERSION, "card_price_endpoint": True})
-
-
-@app.get("/api/price/card/<scryfall_id>")
-def api_price_by_card(scryfall_id: str):
-    """Resolve a card by Scryfall ID, repair missing TCGplayer mappings, and return current prices."""
-    if not SCANNER_API_KEY:
-        return jsonify({"success": False, "error": "SCANNER_API_KEY is not configured on the server"}), 503
-    if not check_api_key():
-        return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
-    if DATABASE_BACKEND == "postgres":
-        from postgres.postgres_app_db import connect_app_database
-        from postgres.postgres_scanner import resolve_printing_price_mapping
-
-        conn = connect_app_database()
-        try:
-            mapping = resolve_printing_price_mapping(conn, scryfall_id)
-        finally:
-            conn.close()
-    else:
-        conn = connect_inventory()
-        try:
-            mapping = resolve_scryfall_mapping(scryfall_id, conn)
-        finally:
-            conn.close()
-    tcg_id = mapping.get("tcgplayer_id")
-    prices = get_tcg_prices().get(str(tcg_id), {"normal": None, "foil": None}) if tcg_id else {"normal": None, "foil": None}
-    meta = get_price_meta()
-    normal = prices.get("normal")
-    foil = prices.get("foil")
-    return jsonify({
-        "success": True,
-        "scryfall_id": str(scryfall_id),
-        "tcgplayer_id": tcg_id,
-        "normal": normal,
-        "foil": foil,
-        "finishes": mapping.get("finishes", []),
-        "name": mapping.get("name"),
-        "set": mapping.get("set"),
-        "collector_number": mapping.get("collector_number"),
-        "source_updated": meta.get("source_updated"),
-        "snapshot_exists": PRICES_FILE.exists(),
-        "mapping_repaired": bool(tcg_id),
-    })
-
-
-@app.get("/api/price/<tcg_id>")
-def api_price(tcg_id: str):
-    if not SCANNER_API_KEY:
-        return jsonify({"success": False, "error": "SCANNER_API_KEY is not configured on the server"}), 503
-    if not check_api_key():
-        return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
-
-    key = str(tcg_id).strip()
-    prices = get_tcg_prices().get(key, {"normal": None, "foil": None})
-    meta = get_price_meta()
-    normal = prices.get("normal")
-    foil = prices.get("foil")
-
-    # If the live snapshot has no entry but history exists, return the newest
-    # historical point so the scanner can still display a known price.
-    if normal is None and foil is None:
-        try:
-            if DATABASE_BACKEND == "postgres":
-                from postgres.postgres_app_db import connect_app_database
-
-                conn = connect_app_database()
-                try:
-                    row = conn.execute(
-                        """
-                        SELECT
-                            MAX(COALESCE(market_price, mid_price, low_price))
-                                FILTER (WHERE subtype_name = 'Normal') AS normal_price,
-                            MAX(COALESCE(market_price, mid_price, low_price))
-                                FILTER (WHERE subtype_name = 'Foil') AS foil_price
-                        FROM catalog.provider_price_current
-                        WHERE game_id = 'mtg'
-                          AND provider_id = 'tcgcsv'
-                          AND external_product_id = ?
-                          AND is_available IS TRUE
-                        """,
-                        (key,),
-                    ).fetchone()
-                finally:
-                    conn.close()
-            elif DB_INV.exists():
-                conn = connect_inventory()
-                try:
-                    row = conn.execute(
-                        "SELECT normal_price, foil_price FROM price_history WHERE tcgplayer_id = ? ORDER BY captured_at DESC LIMIT 1",
-                        (key,),
-                    ).fetchone()
-                finally:
-                    conn.close()
-            else:
-                row = None
-            if row:
-                normal = row[0]
-                foil = row[1]
-        except Exception:
-            app.logger.exception("Historical price fallback failed for %s", key)
-
-    return jsonify({
-        "success": True,
-        "tcgplayer_id": key,
-        "normal": normal,
-        "foil": foil,
-        "source_updated": meta.get("source_updated"),
-        "snapshot_exists": PRICES_FILE.exists(),
-    })
-
-
-@app.post("/api/scan")
-def api_scan():
-    if not SCANNER_API_KEY:
-        return jsonify({"success": False, "error": "SCANNER_API_KEY is not configured on the server"}), 503
-    if not check_api_key():
-        return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
-    payload = request.get_json(silent=True) or {}
-    try:
-        result = insert_or_increment_scan(payload)
-    except UserInputError as exc:
-        return jsonify({"success": False, "error": exc.public_message}), 400
-    except Exception as exc:
-        app.logger.exception("Remote scan failed")
-        return jsonify({"success": False, "error": "Server error while saving scan"}), 500
-    return jsonify(result)
-
-
-@app.post("/api/scan/batch")
-def api_scan_batch():
-    if not SCANNER_API_KEY:
-        return jsonify({"success": False, "error": "SCANNER_API_KEY is not configured on the server"}), 503
-    if not check_api_key():
-        return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
-    payload = request.get_json(silent=True) or {}
-    scans = payload.get("scans") or []
-    if not isinstance(scans, list):
-        return jsonify({"success": False, "error": "scans must be a list"}), 400
-    results = []
-    for scan in scans:
-        try:
-            results.append(insert_or_increment_scan(scan))
-        except UserInputError as exc:
-            results.append({"success": False, "error": exc.public_message})
-        except Exception:
-            app.logger.exception("Batch scan item failed")
-            results.append({"success": False, "error": "Server error while saving scan"})
-    return jsonify({"success": all(r.get("success") for r in results), "results": results})
 
 
 @app.get("/api/price-history/<tcg_id>")
@@ -9934,8 +9695,6 @@ def refresh_prices():
 
 if REQUIRE_LOGIN and (not SESSION_SECRET or len(SESSION_SECRET) < 32 or SESSION_SECRET in {"change-this-session-secret", "replace-with-a-long-random-session-secret"}):
     raise RuntimeError("SECURITY: Set SESSION_SECRET to a random value of at least 32 characters before starting the public server.")
-if REQUIRE_LOGIN and (not SCANNER_API_KEY or len(SCANNER_API_KEY) < 32 or SCANNER_API_KEY in {"change-this-scanner-key", "replace-with-a-long-random-scanner-key"}):
-    raise RuntimeError("SECURITY: Set SCANNER_API_KEY to a random value of at least 32 characters before public scanner use.")
 if not ADMIN_INITIAL_PASSWORD:
     app.logger.info("ADMIN_PASSWORD is empty. Existing admin users will be preserved; set it only for first-time bootstrap.")
 if DATABASE_BACKEND == "sqlite":

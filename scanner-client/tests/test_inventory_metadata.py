@@ -43,7 +43,9 @@ class ScannerMetadataTests(unittest.TestCase):
         self.eng.QUEUE_FILE = str(root / "scan_queue.jsonl")
         self.eng.REJECTED_QUEUE_FILE = str(root / "scan_queue_rejected.jsonl")
         self.eng.SERVER_URL = "https://scanner-test.invalid"
-        self.eng.SCANNER_API_KEY = "test-only-key"
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "test-session-csrf"
+        self.eng.SESSION_AUTHENTICATED = True
         self.match = {
             "id": "scryfall-123", "name": "Sol Ring", "set": "C21",
             "rarity": "uncommon", "collector_number": "123", "tcg_id": "555",
@@ -91,6 +93,45 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertTrue(captured["is_vending"])
         self.assertTrue(captured["vending"])
 
+    def test_account_price_response_preserves_local_printing_finish_metadata(self):
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        response = self.eng.requests.Response()
+        response.status_code = 200
+        response._content = b'{"success":true,"tcgplayer_id":"555","normal":1.25,"foil":2.5}'
+        match = dict(self.match, finishes=["foil"])
+        with patch.object(self.eng, "server_request", return_value=response):
+            result = self.eng.get_remote_card_pricing(match)
+        self.assertEqual(result["finishes"], ["foil"])
+        self.assertEqual(match["server_finishes"], ["foil"])
+
+    def test_missing_account_price_endpoint_does_not_use_external_fallback(self):
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        response = self.eng.requests.Response()
+        response.status_code = 404
+        match = dict(self.match)
+        with patch.object(self.eng, "server_request", return_value=response) as request, \
+             patch.object(self.eng, "_request_scryfall_card", side_effect=AssertionError("account mode must not use legacy fallback")):
+            self.assertIsNone(self.eng.get_remote_card_pricing(match))
+        request.assert_called_once_with(
+            "GET", "/api/scanner/mobile/price/scryfall-123",
+            timeout=self.eng.REQUEST_TIMEOUT,
+        )
+
+    def test_account_session_uses_synced_prices_without_legacy_price_endpoint(self):
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        self.eng.tcg_prices["555"] = {"normal": 1.25, "foil": 2.50}
+        with patch.object(self.eng, "server_request", side_effect=AssertionError("account mode must not call the legacy price API")):
+            self.assertEqual(
+                self.eng.get_remote_prices("555"),
+                {"normal": 1.25, "foil": 2.50},
+            )
+
     def test_http_409_validation_failure_is_not_queued(self):
         response = self.eng.requests.Response()
         response.status_code = 409
@@ -111,9 +152,65 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(result["mode"], "rejected")
 
+    def test_account_session_posts_to_authorized_mobile_route_with_csrf_not_shared_key(self):
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "session-csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        response = self.eng.requests.Response()
+        response.status_code = 200
+        response._content = b'{"success":true,"quantity":1}'
+        with patch.object(self.eng.SERVER_SESSION, "request", return_value=response) as request:
+            result = self.eng.post_remote_scan({"scan_id": "scan-1"})
+        self.assertTrue(result["success"])
+        args, kwargs = request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertTrue(args[1].endswith("/api/scanner/mobile/scan"))
+        self.assertEqual(kwargs["headers"]["X-CSRFToken"], "session-csrf")
+
+    def test_account_session_queue_replays_only_for_originating_account(self):
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        records = [
+            {"account_username": "alice", "payload": {"scan_id": "alice-1"}},
+            {"account_username": "bob", "payload": {"scan_id": "bob-1"}},
+            {"account_username": None, "payload": {"scan_id": "unscoped-1"}},
+        ]
+        Path(self.eng.QUEUE_FILE).write_text(
+            "".join(json.dumps(item) + "\n" for item in records), encoding="utf-8"
+        )
+        sent = []
+        with patch.object(self.eng, "post_remote_scan", side_effect=lambda payload: sent.append(payload) or {"success": True}):
+            count = self.eng.flush_pending_queue()
+        self.assertEqual(count, 1)
+        self.assertEqual([item["scan_id"] for item in sent], ["alice-1"])
+        remaining = [json.loads(line) for line in Path(self.eng.QUEUE_FILE).read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([item["account_username"] for item in remaining], ["bob"])
+        rejected = [
+            json.loads(line)
+            for line in Path(self.eng.REJECTED_QUEUE_FILE).read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertIn("unscoped-1", json.dumps(rejected))
+
+    def test_expired_account_session_keeps_pending_scans_for_next_login(self):
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        record = {"account_username": "alice", "payload": {"scan_id": "pending-1"}}
+        Path(self.eng.QUEUE_FILE).write_text(json.dumps(record) + "\n", encoding="utf-8")
+        response = self.eng.requests.Response()
+        response.status_code = 401
+        error = self.eng.requests.HTTPError("session expired", response=response)
+        with patch.object(self.eng, "post_remote_scan", side_effect=error):
+            self.assertEqual(self.eng.flush_pending_queue(), 0)
+        remaining = [json.loads(line) for line in Path(self.eng.QUEUE_FILE).read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(remaining, [record])
+        self.assertFalse(Path(self.eng.REJECTED_QUEUE_FILE).exists())
+
     def test_queued_validation_rejection_is_preserved_and_does_not_block_queue(self):
         payload = {"name": "Sol Ring", "is_vending": True}
-        Path(self.eng.QUEUE_FILE).write_text(json.dumps(payload) + "\n", encoding="utf-8")
+        queued = {"account_username": "alice", "payload": payload}
+        Path(self.eng.QUEUE_FILE).write_text(json.dumps(queued) + "\n", encoding="utf-8")
         with patch.object(self.eng, "post_remote_scan", side_effect=self.eng.ScannerAPIRejected("Deck conflict")):
             self.eng.flush_pending_queue()
         rejected_path = Path(self.eng.REJECTED_QUEUE_FILE)

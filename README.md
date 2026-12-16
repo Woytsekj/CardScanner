@@ -65,11 +65,10 @@ Features and behavior may change. See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) f
 
 3. Edit `.env`. At minimum, set unique, strong values for:
    - `SESSION_SECRET`
-   - `SCANNER_API_KEY`
    - `ADMIN_PASSWORD` (used to bootstrap the initial admin account when the database has no users)
    - `TRUSTED_HOSTS` and `LOCAL_HOSTS` to match your actual access method
 
-   Generate secrets rather than reusing passwords. Use values of at least 32 random characters for `SESSION_SECRET` and `SCANNER_API_KEY`. Never commit `.env`.
+   Generate secrets rather than reusing passwords. Use a value of at least 32 random characters for `SESSION_SECRET`. Never commit `.env`.
 
 4. Prepare the persistent data and local database directories:
 
@@ -179,8 +178,7 @@ The first run downloads Scryfall's current bulk snapshots and generates hashes f
 - **Do not port-forward TCP port 5000 directly from your router to the internet.**
 - For the existing intended public deployment, put the app behind a Cloudflare Tunnel and Cloudflare Access (or an equivalent properly configured access-control proxy).
 - A tunnel alone is not an authentication system. Configure Access policies for the people who should be able to sign in.
-- Use strong, unique `SESSION_SECRET`, `SCANNER_API_KEY`, and account passwords.
-- The scanner API key is separate from a web administrator login, but it still grants access to the specific scanner endpoints. Treat it as a secret.
+- Use a strong, unique `SESSION_SECRET` and unique account passwords. Scanner access is always tied to a signed-in CardScanner account and its collection permissions.
 - Never commit `.env`, database files, backups, tokens, passwords, or real scanner configuration.
 - Before making this repository public or deploying a change, review the code and staged Git diff for hardcoded secrets and unsafe defaults.
 - Login/security settings and behavior can change; verify the current configuration in `app.py`, `docker-compose.yml`, and `.env.example`.

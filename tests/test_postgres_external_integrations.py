@@ -42,7 +42,6 @@ class PostgreSQLExternalIntegrationRouteTests(unittest.TestCase):
         self.token = uuid4().hex
         self.username = f"pg-integration-admin-{self.token}"
         self.csrf = f"csrf-integration-{self.token}"
-        self.scanner_key = f"scanner-integration-key-{self.token}"
 
         self.temp_dir = tempfile.TemporaryDirectory(prefix="cardscanner-pg-integrations-")
         self.data_dir = Path(self.temp_dir.name)
@@ -77,7 +76,6 @@ class PostgreSQLExternalIntegrationRouteTests(unittest.TestCase):
             session["csrf_token"] = self.csrf
 
         self.patchers = [
-            patch.object(self.app_module, "SCANNER_API_KEY", self.scanner_key),
             patch.object(self.app_module, "DATA_DIR", self.data_dir),
             patch.object(self.app_module, "DB_ART", self.art_path),
             patch.object(self.app_module, "PRICES_FILE", self.prices_path),
@@ -168,27 +166,24 @@ class PostgreSQLExternalIntegrationRouteTests(unittest.TestCase):
 
         self.temp_dir.cleanup()
 
-    def scanner_headers(self, key=None):
-        return {"X-Scanner-API-Key": self.scanner_key if key is None else key}
-
-    def test_scanner_manifest_requires_api_key(self):
-        missing = self.client.get(
+    def test_scanner_manifest_requires_account_session(self):
+        guest = self.app_module.app.test_client()
+        missing = guest.get(
             "/api/scanner/client-data/manifest",
             base_url="http://localhost",
         )
         self.assertEqual(missing.status_code, 401)
 
-        invalid = self.client.get(
+        # The class client carries a signed-in administrator session.
+        response = self.client.get(
             "/api/scanner/client-data/manifest",
-            headers=self.scanner_headers("incorrect-key"),
             base_url="http://localhost",
         )
-        self.assertEqual(invalid.status_code, 401)
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
 
     def test_scanner_manifest_reports_art_and_price_file_metadata(self):
         response = self.client.get(
             "/api/scanner/client-data/manifest",
-            headers=self.scanner_headers(),
             base_url="http://localhost",
         )
 
@@ -213,7 +208,6 @@ class PostgreSQLExternalIntegrationRouteTests(unittest.TestCase):
     def test_scanner_price_download_returns_sha256_and_private_cache_headers(self):
         response = self.client.get(
             "/api/scanner/client-data/tcg_prices.json",
-            headers=self.scanner_headers(),
             base_url="http://localhost",
         )
         self.addCleanup(response.close)
@@ -229,7 +223,6 @@ class PostgreSQLExternalIntegrationRouteTests(unittest.TestCase):
     def test_scanner_art_download_is_a_valid_sqlite_snapshot(self):
         response = self.client.get(
             "/api/scanner/client-data/mtg_art_hashes.db",
-            headers=self.scanner_headers(),
             base_url="http://localhost",
         )
         self.addCleanup(response.close)
@@ -260,7 +253,6 @@ class PostgreSQLExternalIntegrationRouteTests(unittest.TestCase):
     def test_scanner_download_rejects_unknown_file_names(self):
         response = self.client.get(
             "/api/scanner/client-data/not-allow-listed.db",
-            headers=self.scanner_headers(),
             base_url="http://localhost",
         )
 

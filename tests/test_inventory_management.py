@@ -19,7 +19,6 @@ _IMPORT_DATA_DIR = tempfile.mkdtemp(prefix="cardscanner-inventory-test-import-")
 os.environ["DATA_DIR"] = _IMPORT_DATA_DIR
 os.environ["REQUIRE_LOGIN"] = "1"
 os.environ["SESSION_SECRET"] = "unit-test-session-secret-0123456789-this-is-not-production"
-os.environ["SCANNER_API_KEY"] = "unit-test-scanner-api-key-0123456789-not-production"
 os.environ["ADMIN_USERNAME"] = "ci-admin"
 os.environ["ADMIN_PASSWORD"] = "unit-test-admin-password-0123456789"
 os.environ["TRUSTED_HOSTS"] = "localhost,127.0.0.1"

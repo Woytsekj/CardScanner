@@ -8,7 +8,6 @@ import unittest
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="cardscanner-deck-pricing-import-"))
 os.environ.setdefault("REQUIRE_LOGIN", "1")
 os.environ.setdefault("SESSION_SECRET", "unit-test-session-secret-0123456789-this-is-not-production")
-os.environ.setdefault("SCANNER_API_KEY", "unit-test-scanner-api-key-0123456789-not-production")
 os.environ.setdefault("ADMIN_USERNAME", "ci-admin")
 os.environ.setdefault("ADMIN_PASSWORD", "unit-test-admin-password-0123456789")
 os.environ.setdefault("TRUSTED_HOSTS", "localhost,127.0.0.1")

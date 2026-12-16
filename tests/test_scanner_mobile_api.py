@@ -16,7 +16,6 @@ _TEST_DATA = tempfile.mkdtemp(prefix="cardscanner-mobile-import-")
 os.environ.setdefault("DATA_DIR", _TEST_DATA)
 os.environ.setdefault("REQUIRE_LOGIN", "1")
 os.environ.setdefault("SESSION_SECRET", "mobile-api-test-session-secret-0123456789")
-os.environ.setdefault("SCANNER_API_KEY", "mobile-api-test-scanner-key-0123456789")
 os.environ.setdefault("ADMIN_USERNAME", "ci-admin")
 os.environ.setdefault("ADMIN_PASSWORD", "mobile-api-test-admin-password-0123456789")
 os.environ.setdefault("TRUSTED_HOSTS", "localhost,127.0.0.1")
@@ -66,9 +65,6 @@ class ScannerMobileApiTests(unittest.TestCase):
     def connect(self):
         return app_module.connect_inventory()
 
-    def api_key_headers(self):
-        return {"X-Scanner-API-Key": app_module.SCANNER_API_KEY}
-
     def csrf_headers(self):
         return {"X-CSRFToken": self.csrf}
 
@@ -83,45 +79,6 @@ class ScannerMobileApiTests(unittest.TestCase):
         conn.commit()
         conn.close()
         return person_id
-
-    def test_desktop_options_include_people_account_mapping_and_locations(self):
-        member_id = self.add_member()
-        conn = self.connect()
-        conn.execute("INSERT INTO inventory(scryfall_id,name,owner,location,quantity,finish,for_vending) VALUES(?,?,?,?,?,?,?)",
-                     ("sid-location", "Sample", "Member Collection", "Binder A", 1, "normal", 0))
-        conn.commit(); conn.close()
-        response = self.client.get("/api/scanner/options", headers={**self.api_key_headers(), **self.csrf_headers()}, base_url="http://localhost")
-        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
-        data = response.get_json()
-        member = next(p for p in data["people"] if p["id"] == member_id)
-        self.assertEqual(member["account_id"], "member1")
-        self.assertIn({"id": "Binder A", "name": "Binder A"}, data["locations"])
-        self.assertIn({"id": "Free", "name": "Free"}, data["locations"])
-
-    def test_desktop_scan_persists_location_vending_and_idempotency(self):
-        payload = {
-            "scan_id": "idempotent-mobile-test-1", "scryfall_id": "sid-test-1", "name": "Sol Ring",
-            "set_code": "C21", "rarity": "uncommon", "collector_number": "123", "tcgplayer_id": "555",
-            "price": "1.25", "owner": "Me", "person_id": self.me_id, "account_id": None,
-            "quantity": 2, "finish": "normal", "location": "Binder A", "location_id": "Binder A",
-            "is_vending": True,
-        }
-        first = self.client.post("/api/scan", json=payload, headers={**self.api_key_headers(), **self.csrf_headers()}, base_url="http://localhost")
-        self.assertEqual(first.status_code, 200, first.get_data(as_text=True))
-        second = self.client.post("/api/scan", json=payload, headers={**self.api_key_headers(), **self.csrf_headers()}, base_url="http://localhost")
-        self.assertEqual(second.status_code, 200, second.get_data(as_text=True))
-        self.assertTrue(second.get_json().get("duplicate"))
-        conn = self.connect()
-        row = conn.execute("SELECT quantity,location,for_vending,deck_id FROM inventory WHERE scryfall_id='sid-test-1'").fetchone()
-        conn.close()
-        self.assertEqual(tuple(row), (2, "Binder A", 1, None))
-
-    def test_wrong_account_mapping_is_rejected(self):
-        payload = {"scryfall_id": "sid-wrong-map", "name": "Test", "owner": "Me",
-                   "person_id": self.me_id, "account_id": "some-other-account", "tcgplayer_id": "555"}
-        response = self.client.post("/api/scan", json=payload, headers={**self.api_key_headers(), **self.csrf_headers()}, base_url="http://localhost")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("mapping", response.get_json().get("error", "").lower())
 
     def test_mobile_options_scope_non_admin_to_linked_person(self):
         member_id = self.add_member()
@@ -762,7 +719,7 @@ class ScannerMobileApiTests(unittest.TestCase):
         conn.commit()
         conn.close()
 
-    def test_scanner_client_data_manifest_requires_scanner_key_and_reports_hash_counts(self):
+    def test_session_authenticated_desktop_manifest_reports_hash_counts(self):
         guest = app_module.app.test_client()
         rejected = guest.get("/api/scanner/client-data/manifest", base_url="http://localhost")
         self.assertEqual(rejected.status_code, 401)
@@ -784,7 +741,6 @@ class ScannerMobileApiTests(unittest.TestCase):
 
         response = self.client.get(
             "/api/scanner/client-data/manifest",
-            headers=self.api_key_headers(),
             base_url="http://localhost",
         )
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
@@ -797,6 +753,24 @@ class ScannerMobileApiTests(unittest.TestCase):
         self.assertEqual(len(art["sha256"]), 64)
         self.assertTrue(data["files"]["tcg_prices.json"]["available"])
 
+    def test_vendor_session_cannot_download_desktop_scanner_data(self):
+        conn = self.connect()
+        conn.execute(
+            "INSERT INTO users(username,password_hash,is_admin,role,is_superadmin,active) VALUES(?,?,?,?,?,1)",
+            ("vendor-only", generate_password_hash("unit-test-password-not-used"), 0, "vendor", 0),
+        )
+        conn.commit()
+        conn.close()
+        vendor = app_module.app.test_client()
+        with vendor.session_transaction() as session:
+            session["username"] = "vendor-only"
+            session["csrf_token"] = self.csrf
+        response = vendor.get(
+            "/api/scanner/client-data/manifest",
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 403, response.get_data(as_text=True))
+
     def test_scanner_client_data_download_is_allowlisted_and_checksum_header_matches(self):
         art_path = Path(self.temp.name) / "mtg_art_hashes.db"
         self._make_test_art_database(art_path)
@@ -807,7 +781,6 @@ class ScannerMobileApiTests(unittest.TestCase):
 
         response = self.client.get(
             "/api/scanner/client-data/mtg_art_hashes.db",
-            headers=self.api_key_headers(),
             base_url="http://localhost",
         )
         self.assertEqual(response.status_code, 200, repr(response.data[:500]))
@@ -830,7 +803,6 @@ class ScannerMobileApiTests(unittest.TestCase):
         )
         price_response = self.client.get(
             "/api/scanner/client-data/tcg_prices.json",
-            headers=self.api_key_headers(),
             base_url="http://localhost",
         )
         self.assertEqual(price_response.status_code, 200, repr(price_response.data[:500]))
@@ -842,7 +814,6 @@ class ScannerMobileApiTests(unittest.TestCase):
 
         unsupported = self.client.get(
             "/api/scanner/client-data/mtg_inventory.db",
-            headers=self.api_key_headers(),
             base_url="http://localhost",
         )
         self.assertEqual(unsupported.status_code, 404)

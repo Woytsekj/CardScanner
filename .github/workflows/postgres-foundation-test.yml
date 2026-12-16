@@ -33,7 +33,6 @@ jobs:
       CARD_SCANNER_POSTGRES_EXPECTED_DATABASE: cardscanner_dev
       CARD_SCANNER_DATABASE_BACKEND: postgres
       SESSION_SECRET: ci-postgres-session-secret-only-for-tests-0123456789
-      SCANNER_API_KEY: ci-postgres-scanner-api-key-only-for-tests-0123456789
       CARD_SCANNER_PG_POOL_MIN: "1"
       CARD_SCANNER_PG_POOL_MAX: "3"
     steps:
