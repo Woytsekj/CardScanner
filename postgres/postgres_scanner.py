@@ -503,6 +503,29 @@ def fetch_catalog_card_names(conn) -> tuple[int, list[str]]:
     return revision, [str(row["name"]) for row in rows]
 
 
+def fetch_catalog_art_hashes(conn) -> list[tuple[str, str, str]]:
+    """Return ``(scryfall_id, phash, name)`` for every hashed MTG printing."""
+    rows = conn.execute(
+        """
+        SELECT
+            e.external_id AS scryfall_id,
+            COALESCE(h.hash_value, p.metadata->>'phash') AS phash,
+            COALESCE(p.metadata->>'name', c.name) AS name
+        FROM catalog.external_ids AS e
+        JOIN catalog.printings AS p
+          ON p.printing_id = e.printing_id AND p.game_id = e.game_id
+        LEFT JOIN catalog.cards AS c
+          ON c.card_id = p.card_id AND c.game_id = p.game_id
+        LEFT JOIN catalog.image_hashes AS h
+          ON h.game_id = p.game_id AND h.image_id = p.image_id
+         AND h.hash_algorithm = 'phash' AND h.hash_version = '1'
+        WHERE e.game_id = 'mtg' AND e.provider_id = 'scryfall'
+          AND e.entity_type = 'printing' AND e.external_id_type = 'scryfall_id'
+        """
+    ).fetchall()
+    return [(row["scryfall_id"], row["phash"], row["name"]) for row in rows]
+
+
 def fetch_catalog_set_codes(conn) -> tuple[int, set[str]]:
     """Return known MTG set codes and their catalog revision."""
     revision = fetch_catalog_revision(conn)
@@ -525,6 +548,7 @@ def fetch_mobile_catalog_search_results(
     set_code: str = "",
     collector_number: str = "",
     limit: int = 40,
+    scryfall_ids: list[str] | None = None,
 ) -> list[dict]:
     """Search normalized MTG printings for the mobile scanner, without network calls."""
     name = str(name or "").strip()[:120]
@@ -534,7 +558,7 @@ def fetch_mobile_catalog_search_results(
 
     if name and (len(name) < 2 or not any(len(token) >= 2 for token in name.split())):
         return []
-    if not name and not (set_code and collector_number):
+    if not name and not (set_code and collector_number) and not scryfall_ids:
         return []
 
     predicates = [
@@ -545,6 +569,10 @@ def fetch_mobile_catalog_search_results(
     ]
     filter_params = []
 
+    if scryfall_ids:
+        marks = ", ".join("?" for _ in scryfall_ids)
+        predicates.append(f"e.external_id IN ({marks})")
+        filter_params.extend(scryfall_ids)
     if name:
         predicates.append(
             "STRPOS(LOWER(COALESCE(c.name, p.metadata->>'name', '')), LOWER(?)) > 0"

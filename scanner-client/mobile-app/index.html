@@ -157,6 +157,7 @@
     options: '/api/scanner/mobile/options',
     search: '/api/scanner/mobile/search',
     recognize: '/api/scanner/mobile/recognize',
+    matchImage: '/api/scanner/mobile/match-image',
     save: '/api/scanner/mobile/scan'
   };
   const $ = (id) => document.getElementById(id);
@@ -183,7 +184,7 @@
     const card = match.card;
     const set = String(card.set || card.set_code || '').toUpperCase();
     const collector = String(card.collector_number || '').trim();
-    $('quick-confirm-detail').textContent = `${card.name} · ${set || 'set unknown'}${collector ? ` #${collector}` : ''} · only one local result`;
+    $('quick-confirm-detail').textContent = `${card.name} · ${set || 'set unknown'}${collector ? ` #${collector}` : ''} · ${match.reason || 'only one local result'}`;
     $('quick-confirm-bar').classList.add('visible');
   }
   function syncSaveControls() {
@@ -925,6 +926,10 @@
         if(footerLookupFailed) message+=' Footer lookup was unavailable.';
         status(message,!guess && !useUnconfirmedFooter);
 
+        // A title and footer that agree already identify the printing; otherwise let the artwork decide.
+        if(autoSearch && !metadataSupported && await showImageMatches(sourceBitmap, localFragmentSuggestion ? '' : guess,
+          usableTitle ? () => findPrintings(state.metadataText,{name:guess,silentNoMatch:false}) : null)) return;
+
         if(autoSearch) {
           if(useUnconfirmedFooter) {
             await findPrintings(state.metadataText,{name:'',allowMetadataOnly:true,allowQuickConfirm:false});
@@ -957,6 +962,66 @@
     if (setCode) parts.push(`set:${setCode}`);
     return { name, collector:collector.replace(/^#/,'').split('/')[0], setCode, query:parts.join(' ') };
   }
+  function renderCandidates(matches) {
+    const renderedMatches = [];
+    for (const card of matches) {
+      const normalized={...card,id:card.scryfall_id||card.id,set:card.set||card.set_code||'',set_name:card.set_name||null,
+        image_uris:card.image_url?{small:card.image_url,normal:card.image_url}:undefined,
+        prices:card.prices||{usd:null,usd_foil:null},finishes:Array.isArray(card.finishes)?card.finishes:[]};
+      const b=document.createElement('button'); b.type='button'; b.className='candidate';
+      const imageUrl=normalized.image_uris?.small||'';
+      if (imageUrl) { const img=document.createElement('img'); img.src=imageUrl; img.alt=''; img.loading='lazy'; b.append(img); }
+      const d=document.createElement('span'); d.className='details';
+      const title=document.createElement('strong'); title.textContent=normalized.name;
+      const setName=String(normalized.set_name||'').trim();
+      const setLabel=setName && setName.toLowerCase()!==String(normalized.set).toLowerCase()?`${setName} · `:'';
+      const sub=document.createElement('small'); sub.textContent=`${setLabel}${String(normalized.set||'').toUpperCase()} #${normalized.collector_number||'?'} · ${normalized.rarity||'unknown rarity'}`;
+      const price=document.createElement('small'); price.textContent=`Local price snapshot — Normal ${normalized.prices.usd!=null?'$'+normalized.prices.usd:'N/A'} · Foil ${normalized.prices.usd_foil!=null?'$'+normalized.prices.usd_foil:'N/A'}`;
+      d.append(title,sub,price); b.append(d);
+      b.addEventListener('click',()=>selectPrinting(normalized,b)); $('candidate-list').append(b);
+      renderedMatches.push({card:normalized, button:b});
+    }
+    return renderedMatches;
+  }
+  async function showImageMatches(bitmap, name, searchByTitle) {
+    // Compare the whole photo with the catalog artwork. Returns false when there is
+    // no usable match, so the text-only search can carry on.
+    const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.max(1,Math.round(bitmap.width*scale)); canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+    canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
+    let data;
+    try {
+      const body=new FormData();
+      body.append('card_image', await canvasBlob(canvas,.9), 'card.jpg');
+      body.append('name', String(name||''));
+      data=await apiFetch(API.matchImage,{method:'POST',body});
+    } catch(e) { console.debug('Image matching unavailable:',e); return false; }
+    const matches=Array.isArray(data.results)?data.results:[];
+    if (!matches.length) return false;
+    // A title that finds printings beats a short list of look-alikes.
+    // Title text can be wrong, so keep the look-alikes underneath whatever it finds.
+    const fromTitle=data.mode==='possible' && searchByTitle ? await searchByTitle() : null;
+    if (fromTitle) {
+      const listed=new Set(fromTitle.matches.map(card=>card.scryfall_id||card.id));
+      renderCandidates(matches.filter(card=>!listed.has(card.scryfall_id||card.id)));
+      status(`${fromTitle.matches.length} printing(s) match the title text, followed by cards with similar artwork. Confirm before saving.`);
+      return true;
+    }
+    hideQuickConfirm();
+    state.selected=null; $('candidate-list').replaceChildren(); syncSaveControls();
+    const rendered=renderCandidates(matches);
+    const best=rendered[0];
+    if (data.mode!=='possible') { $('card-name').value=best.card.name; state.predictionName=best.card.name; }
+    if (data.mode==='possible') { $('card-name').value=''; state.predictionName=null; } // the title text led nowhere
+    if (data.confident) showQuickConfirm({...best, reason:'closest artwork match'});
+    status(data.mode==='possible'
+      ? `Not certain. These ${matches.length} cards have the most similar artwork: pick yours, or type the name and press Find printings.`
+      : data.mode==='image'
+      ? `The artwork looks like ${best.card.name}. The title text did not settle it, so check the name, set, and number before saving.`
+      : `${matches.length} printing(s) of ${best.card.name}, closest artwork first. Check the set and number. Not listed? Press Find printings.`);
+    return true;
+  }
   async function findPrintings(metadataText = state.metadataText, options = {}) {
     // Event listeners may pass an Event as the first argument; never serialize it as OCR metadata.
     if (typeof Event !== 'undefined' && metadataText instanceof Event) metadataText=state.metadataText;
@@ -982,24 +1047,7 @@
         if (!options.silentNoMatch) status('No matching printings in the local catalog. Check the title, set code, or collector number. No live Scryfall search was made.',true);
         return null;
       }
-      const renderedMatches = [];
-      for (const card of matches) {
-        const normalized={...card,id:card.scryfall_id||card.id,set:card.set||card.set_code||'',set_name:card.set_name||null,
-          image_uris:card.image_url?{small:card.image_url,normal:card.image_url}:undefined,
-          prices:card.prices||{usd:null,usd_foil:null},finishes:Array.isArray(card.finishes)?card.finishes:[]};
-        const b=document.createElement('button'); b.type='button'; b.className='candidate';
-        const imageUrl=normalized.image_uris?.small||'';
-        if (imageUrl) { const img=document.createElement('img'); img.src=imageUrl; img.alt=''; img.loading='lazy'; b.append(img); }
-        const d=document.createElement('span'); d.className='details';
-        const title=document.createElement('strong'); title.textContent=normalized.name;
-        const setName=String(normalized.set_name||'').trim();
-        const setLabel=setName && setName.toLowerCase()!==String(normalized.set).toLowerCase()?`${setName} · `:'';
-        const sub=document.createElement('small'); sub.textContent=`${setLabel}${String(normalized.set||'').toUpperCase()} #${normalized.collector_number||'?'} · ${normalized.rarity||'unknown rarity'}`;
-        const price=document.createElement('small'); price.textContent=`Local price snapshot — Normal ${normalized.prices.usd!=null?'$'+normalized.prices.usd:'N/A'} · Foil ${normalized.prices.usd_foil!=null?'$'+normalized.prices.usd_foil:'N/A'}`;
-        d.append(title,sub,price); b.append(d);
-        b.addEventListener('click',()=>selectPrinting(normalized,b)); $('candidate-list').append(b);
-        renderedMatches.push({card:normalized, button:b});
-      }
+      const renderedMatches = renderCandidates(matches);
       if (renderedMatches.length === 1 && options.allowQuickConfirm !== false) showQuickConfirm(renderedMatches[0]);
       else hideQuickConfirm();
       const effectiveSet=parsed.setCode || data.detected_set_code || '';
