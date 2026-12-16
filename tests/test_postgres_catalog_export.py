@@ -289,10 +289,8 @@ class PostgreSQLCatalogExportTests(unittest.TestCase):
                 "source_modified_at": str(info["source_updated_at"]),
                 "catalog_revision": info["catalog_revision"],
             }
-            api_key = "postgres-export-test-api-key"
             with (
                 mock.patch.object(app_module, "DATABASE_BACKEND", "postgres"),
-                mock.patch.object(app_module, "SCANNER_API_KEY", api_key),
                 mock.patch.object(
                     app_module,
                     "_scanner_client_postgres_art_snapshot",
@@ -300,10 +298,12 @@ class PostgreSQLCatalogExportTests(unittest.TestCase):
                 ),
             ):
                 client = app_module.app.test_client()
-                headers = {"X-Scanner-API-Key": api_key}
+                # The PostgreSQL CI seed creates this test-only superadmin identity.
+                with client.session_transaction() as session:
+                    session["username"] = "ci-superadmin"
+                    session["csrf_token"] = "postgres-catalog-export-test-csrf"
                 manifest_response = client.get(
                     "/api/scanner/client-data/manifest",
-                    headers=headers,
                     base_url="http://localhost",
                 )
                 self.assertEqual(
@@ -319,7 +319,6 @@ class PostgreSQLCatalogExportTests(unittest.TestCase):
 
                 download_response = client.get(
                     "/api/scanner/client-data/mtg_art_hashes.db",
-                    headers=headers,
                     base_url="http://localhost",
                 )
                 self.assertEqual(download_response.status_code, 200)
