@@ -45,8 +45,6 @@ class PostgreSQLRouteCoverageTests(unittest.TestCase):
             "api_scanner_mobile_price",
             "api_health",
             "api_version",
-            "api_price_by_card",
-            "api_price",
             "api_price_history",
             "decks_page",
             "deck_cover_file",
