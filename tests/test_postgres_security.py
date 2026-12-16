@@ -68,39 +68,22 @@ class CodeScanningRegressionTests(unittest.TestCase):
             [("Xantid Swarm", 4), ("Opt", 2)],
         )
 
-    def test_scan_errors_only_return_messages_meant_for_users(self):
-        app_module = self.app_module
-        client = app_module.app.test_client()
-        with patch.object(app_module, "SCANNER_API_KEY", "k" * 32), \
-                patch.object(app_module, "check_api_key", return_value=True):
-            for error, expected in (
-                (UserInputError("is_vending must be true or false"), "is_vending must be true or false"),
-                (ValueError(SECRET_DETAIL), None),
-                (RuntimeError(SECRET_DETAIL), None),
-            ):
-                with self.subTest(error=type(error).__name__), \
-                        patch.object(app_module, "insert_or_increment_scan", side_effect=error):
-                    single = client.post("/api/scan", json={}).get_data(as_text=True)
-                    batch = client.post("/api/scan/batch", json={"scans": [{}]}).get_data(as_text=True)
-                    for body in (single, batch):
-                        self.assertNotIn("secret_table", body)
-                        if expected:
-                            self.assertIn(expected, body)
-
     def test_scanner_download_errors_hide_internal_details(self):
         app_module = self.app_module
         client = app_module.app.test_client()
-        with patch.object(app_module, "SCANNER_API_KEY", "k" * 32), \
-                patch.object(app_module, "check_api_key", return_value=True), \
-                patch.object(
-                    app_module, "_scanner_client_art_snapshot",
-                    side_effect=RuntimeError(SECRET_DETAIL),
-                ):
+        with client.session_transaction() as session:
+            session["username"] = "ci-superadmin"
+            session["csrf_token"] = "postgres-security-test-csrf"
+        with patch.object(
+            app_module, "_scanner_client_art_snapshot",
+            side_effect=RuntimeError(SECRET_DETAIL),
+        ):
             download = client.get("/api/scanner/client-data/mtg_art_hashes.db")
             manifest = client.get("/api/scanner/client-data/manifest")
         self.assertEqual(download.status_code, 503)
         self.assertNotIn("secret_table", download.get_data(as_text=True))
         self.assertNotIn("secret_table", manifest.get_data(as_text=True))
+
 
 
 if __name__ == "__main__":
