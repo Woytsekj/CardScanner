@@ -797,6 +797,35 @@ class ScannerMobileApiTests(unittest.TestCase):
         self.assertEqual(len(art["sha256"]), 64)
         self.assertTrue(data["files"]["tcg_prices.json"]["available"])
 
+    def test_session_authenticated_desktop_manifest_works_without_shared_scanner_key(self):
+        # The default authenticated test client is logged in as ci-admin.
+        with patch.object(app_module, "SCANNER_API_KEY", ""):
+            response = self.client.get(
+                "/api/scanner/client-data/manifest",
+                base_url="http://localhost",
+            )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertTrue(response.get_json()["success"])
+
+    def test_vendor_session_cannot_download_desktop_scanner_data(self):
+        conn = self.connect()
+        conn.execute(
+            "INSERT INTO users(username,password_hash,is_admin,role,is_superadmin,active) VALUES(?,?,?,?,?,1)",
+            ("vendor-only", generate_password_hash("unit-test-password-not-used"), 0, "vendor", 0),
+        )
+        conn.commit()
+        conn.close()
+        vendor = app_module.app.test_client()
+        with vendor.session_transaction() as session:
+            session["username"] = "vendor-only"
+            session["csrf_token"] = self.csrf
+        with patch.object(app_module, "SCANNER_API_KEY", ""):
+            response = vendor.get(
+                "/api/scanner/client-data/manifest",
+                base_url="http://localhost",
+            )
+        self.assertEqual(response.status_code, 403, response.get_data(as_text=True))
+
     def test_scanner_client_data_download_is_allowlisted_and_checksum_header_matches(self):
         art_path = Path(self.temp.name) / "mtg_art_hashes.db"
         self._make_test_art_database(art_path)
