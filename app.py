@@ -2462,6 +2462,34 @@ def check_api_key() -> bool:
     return hmac.compare_digest(supplied, SCANNER_API_KEY)
 
 
+def _scanner_client_data_auth_failure():
+    """Authorize desktop catalog downloads through an account session or legacy key.
+
+    Account sessions are preferred because they use the same role/account checks
+    as the mobile scanner. The shared scanner key remains only for trusted legacy
+    desktop installations and is not an account-level permission boundary.
+    """
+    user = current_user()
+    if user:
+        role = str(user["role"] or "").strip().lower()
+        is_admin = bool(
+            int(user["is_admin"] or 0)
+            or int(user["is_superadmin"] or 0)
+            or role in {"admin", "superadmin"}
+        )
+        if role == "vendor" and not is_admin:
+            return jsonify({"success": False, "error": "Vendor accounts cannot use the card scanner."}), 403
+        return None
+
+    if SCANNER_API_KEY and check_api_key():
+        return None
+    if SCANNER_API_KEY:
+        message = "Sign in with your CardScanner account or provide a valid trusted scanner key."
+    else:
+        message = "Sign in with your CardScanner account to synchronize desktop scanner data."
+    return jsonify({"success": False, "error": message}), 401
+
+
 def _scanner_client_file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -5849,21 +5877,19 @@ _DESKTOP_SCANNER_DOWNLOAD_FILES = (
 
 @app.get("/api/scanner/client-data/manifest")
 def api_scanner_client_data_manifest():
-    """Return hashes and metadata for authenticated desktop-client data sync."""
-    if not SCANNER_API_KEY:
-        return jsonify({"success": False, "error": "SCANNER_API_KEY is not configured on the server"}), 503
-    if not check_api_key():
-        return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
+    """Return metadata for desktop sync, using an account session or legacy key."""
+    auth_failure = _scanner_client_data_auth_failure()
+    if auth_failure:
+        return auth_failure
     return jsonify(_scanner_client_data_manifest())
 
 
 @app.get("/api/scanner/client-data/<file_name>")
 def api_scanner_client_data_download(file_name: str):
-    """Download one allow-listed scanner data file using the scanner API key."""
-    if not SCANNER_API_KEY:
-        return jsonify({"success": False, "error": "SCANNER_API_KEY is not configured on the server"}), 503
-    if not check_api_key():
-        return jsonify({"success": False, "error": "Invalid scanner API key"}), 401
+    """Download one allow-listed scanner data file through an authorized session/key."""
+    auth_failure = _scanner_client_data_auth_failure()
+    if auth_failure:
+        return auth_failure
 
     if file_name == "mtg_art_hashes.db":
         try:
