@@ -736,11 +736,24 @@ def api_headers():
 
 
 def get_remote_prices(tcg_id):
-    """Get current prices from the central server, with useful diagnostics."""
-    if not SERVER_URL or not server_authenticated() or not tcg_id:
+    """Get a price from the local sync snapshot or the legacy trusted-key API."""
+    if not tcg_id:
+        return None
+    key = str(tcg_id).strip()
+    if SESSION_AUTHENTICATED:
+        # Account sessions intentionally do not call the old /api/price route,
+        # which is restricted to the legacy shared scanner key. Prices arrive
+        # through the authenticated catalog/price sync and mobile printing route.
+        prices = tcg_prices.get(key)
+        if isinstance(prices, dict) and (
+            prices.get("normal") is not None or prices.get("foil") is not None
+        ):
+            return {"normal": prices.get("normal"), "foil": prices.get("foil")}
+        return None
+    if not SERVER_URL or not SCANNER_API_KEY:
         return None
     try:
-        response = server_request("GET", f"/api/price/{tcg_id}", timeout=REQUEST_TIMEOUT)
+        response = server_request("GET", f"/api/price/{key}", timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         data = response.json()
         if data.get("success"):
