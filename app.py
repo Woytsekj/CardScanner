@@ -5694,6 +5694,28 @@ def _scanner_user_is_admin(user) -> bool:
                           or str(user["role"] or "").lower() in {"admin", "superadmin"}))
 
 
+def _scanner_person_options(conn: sqlite3.Connection, people_rows=None) -> list[dict[str, Any]]:
+    """Normalize database rows for the session-authorized scanner UI."""
+    if people_rows is None:
+        people_rows = conn.execute(
+            """SELECT p.id, p.name, u.username AS account_id
+               FROM people p
+               LEFT JOIN users u
+                 ON u.active=1 AND u.person_id=p.id
+               WHERE p.active=1 ORDER BY p.name COLLATE NOCASE"""
+        ).fetchall()
+    return [
+        {
+            "id": int(row["id"]),
+            "person_id": int(row["id"]),
+            "name": str(row["name"]),
+            "account_id": str(row["account_id"]) if row["account_id"] else None,
+            "account_name": str(row["account_id"]) if row["account_id"] else None,
+        }
+        for row in people_rows
+    ]
+
+
 def _scanner_mobile_authorized_people(conn: sqlite3.Connection, user) -> list[dict[str, Any]]:
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_scanner import fetch_mobile_authorized_people
