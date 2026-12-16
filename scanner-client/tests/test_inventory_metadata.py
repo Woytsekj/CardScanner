@@ -94,6 +94,28 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertTrue(captured["is_vending"])
         self.assertTrue(captured["vending"])
 
+    def test_account_session_uses_synced_prices_without_legacy_price_endpoint(self):
+        self.eng.SCANNER_API_KEY = ""
+        self.eng.SESSION_USERNAME = "alice"
+        self.eng.SESSION_CSRF_TOKEN = "csrf"
+        self.eng.SESSION_AUTHENTICATED = True
+        self.eng.tcg_prices["555"] = {"normal": 1.25, "foil": 2.50}
+        with patch.object(self.eng, "server_request", side_effect=AssertionError("account mode must not call the legacy price API")):
+            self.assertEqual(
+                self.eng.get_remote_prices("555"),
+                {"normal": 1.25, "foil": 2.50},
+            )
+
+    def test_legacy_key_still_uses_legacy_price_endpoint(self):
+        self.eng.SESSION_AUTHENTICATED = False
+        self.eng.SCANNER_API_KEY = "test-only-key"
+        response = self.eng.requests.Response()
+        response.status_code = 200
+        response._content = b'{"success":true,"normal":1.25,"foil":2.5}'
+        with patch.object(self.eng, "server_request", return_value=response) as request:
+            self.assertEqual(self.eng.get_remote_prices("555"), {"normal": 1.25, "foil": 2.5})
+        request.assert_called_once_with("GET", "/api/price/555", timeout=self.eng.REQUEST_TIMEOUT)
+
     def test_http_409_validation_failure_is_not_queued(self):
         response = self.eng.requests.Response()
         response.status_code = 409
