@@ -1225,8 +1225,6 @@ def security_gate():
             "api_scanner_client_data_download",
             "api_health",
             "api_version",
-            "api_price_by_card",
-            "api_price",
             "api_price_history",
             "analytics_history_api",
             "deck_missing_csv",
