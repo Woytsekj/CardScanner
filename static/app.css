@@ -2450,3 +2450,7 @@ body[data-vending-mode] .deck-card-inspector.oracle-dialog:not([hidden])[data-di
 @media (max-width:760px) {
   body[data-vending-mode] .deck-card-inspector.oracle-dialog:not([hidden])[data-display-mode="sidebar"] { width:100vw; }
 }
+
+/* Sign-in screen background (#65) */
+body.login-screen { background:var(--bg) url("login-background.svg") center / 100% 100% no-repeat fixed; }
+.login-screen .auth-card { background:rgba(22,22,26,.92); box-shadow:0 18px 50px rgba(0,0,0,.55); }
