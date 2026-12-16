@@ -40,6 +40,214 @@ REQUEST_TIMEOUT = float(os.environ.get("MTG_SCAN_TIMEOUT", "8"))
 DATA_SYNC_ON_STARTUP = os.environ.get("MTG_SCANNER_SYNC_ON_STARTUP", "1").strip().lower() not in {"0", "false", "no", "off"}
 DATA_SYNC_TIMEOUT = max(15, int(os.environ.get("MTG_SCANNER_SYNC_TIMEOUT", "120")))
 _DATA_SYNC_LOCK = threading.Lock()
+
+# Desktop account sessions reuse CardScanner's normal account/collection checks.
+# The password is never persisted; only the signed Flask cookie and CSRF token
+# are stored in a private local file.
+SESSION_FILE = os.path.join(SCRIPT_DIR, os.environ.get("MTG_SCANNER_SESSION_FILE", "scanner_session.json"))
+SERVER_SESSION = requests.Session()
+SESSION_USERNAME = ""
+SESSION_CSRF_TOKEN = ""
+SESSION_AUTHENTICATED = False
+
+
+def _access_headers():
+    headers = {"User-Agent": f"MTGScanner/{SCANNER_DEVICE}"}
+    if CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET:
+        headers["CF-Access-Client-Id"] = CF_ACCESS_CLIENT_ID
+        headers["CF-Access-Client-Secret"] = CF_ACCESS_CLIENT_SECRET
+    return headers
+
+
+def _persist_server_session():
+    data = {
+        "username": SESSION_USERNAME,
+        "csrf_token": SESSION_CSRF_TOKEN,
+        "cookies": [
+            {"name": cookie.name, "value": cookie.value, "domain": cookie.domain,
+             "path": cookie.path, "secure": bool(cookie.secure), "expires": cookie.expires}
+            for cookie in SERVER_SESSION.cookies if cookie.name and cookie.value
+        ],
+    }
+    parent = os.path.dirname(SESSION_FILE) or "."
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    temp_path = f"{SESSION_FILE}.tmp"
+    fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, SESSION_FILE)
+        try:
+            os.chmod(SESSION_FILE, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _load_saved_server_session():
+    global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
+    try:
+        with open(SESSION_FILE, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if not isinstance(data, dict) or not isinstance(data.get("cookies"), list):
+            return False
+        SERVER_SESSION.cookies.clear()
+        for item in data["cookies"]:
+            if not isinstance(item, dict) or not item.get("name") or not item.get("value"):
+                continue
+            SERVER_SESSION.cookies.set(
+                str(item["name"]), str(item["value"]),
+                domain=str(item.get("domain") or ""), path=str(item.get("path") or "/"),
+                secure=bool(item.get("secure")), expires=item.get("expires"),
+            )
+        SESSION_USERNAME = str(data.get("username") or "").strip()
+        SESSION_CSRF_TOKEN = str(data.get("csrf_token") or "").strip()
+        SESSION_AUTHENTICATED = bool(SESSION_USERNAME and SESSION_CSRF_TOKEN and len(SERVER_SESSION.cookies))
+        return SESSION_AUTHENTICATED
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def clear_server_session():
+    global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
+    SERVER_SESSION.cookies.clear()
+    SESSION_USERNAME = ""
+    SESSION_CSRF_TOKEN = ""
+    SESSION_AUTHENTICATED = False
+    try:
+        os.remove(SESSION_FILE)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print(f"[AUTH] Could not remove saved session file: {exc}")
+
+
+def server_authenticated() -> bool:
+    return bool(SESSION_AUTHENTICATED or (SERVER_URL and SCANNER_API_KEY))
+
+
+def server_auth_mode() -> str:
+    if SESSION_AUTHENTICATED:
+        return "account"
+    if SERVER_URL and SCANNER_API_KEY:
+        return "legacy-key"
+    return "none"
+
+
+def server_request(method: str, path: str, **kwargs):
+    """Send one server request using an account session or legacy trusted key."""
+    if not SERVER_URL:
+        raise RuntimeError("CardScanner server URL is not configured")
+    headers = dict(kwargs.pop("headers", {}) or {})
+    if SESSION_AUTHENTICATED:
+        headers.update(_access_headers())
+        if method.upper() not in {"GET", "HEAD", "OPTIONS"}:
+            if not SESSION_CSRF_TOKEN:
+                raise RuntimeError("CardScanner session has no CSRF token; sign in again")
+            headers["X-CSRFToken"] = SESSION_CSRF_TOKEN
+        return SERVER_SESSION.request(
+            method.upper(), f"{SERVER_URL}{path}", headers=headers,
+            timeout=REQUEST_TIMEOUT, **kwargs
+        )
+    if SCANNER_API_KEY:
+        headers.update(api_headers())
+        return requests.request(
+            method.upper(), f"{SERVER_URL}{path}", headers=headers,
+            timeout=REQUEST_TIMEOUT, **kwargs
+        )
+    raise RuntimeError("Sign in to CardScanner before using server features")
+
+
+def login_to_server(username: str, password: str) -> dict:
+    """Authenticate with the normal CardScanner login; never persist the password."""
+    global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
+    if not SERVER_URL:
+        return {"success": False, "error": "Configure MTG_SERVER_URL before signing in."}
+    username = str(username or "").strip()
+    if not username or not password:
+        return {"success": False, "error": "Enter both your CardScanner username and password."}
+    SERVER_SESSION.cookies.clear()
+    headers = _access_headers()
+    csrf_pattern = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
+    try:
+        page = SERVER_SESSION.get(f"{SERVER_URL}/login", headers=headers, timeout=REQUEST_TIMEOUT)
+        page.raise_for_status()
+        match = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
+        if not match:
+            raise RuntimeError("The server login page did not provide a CSRF token.")
+        login = SERVER_SESSION.post(
+            f"{SERVER_URL}/login",
+            data={"username": username, "password": password, "csrf_token": match.group(1), "next": "/"},
+            headers=headers, timeout=REQUEST_TIMEOUT, allow_redirects=True,
+        )
+        login.raise_for_status()
+        page = SERVER_SESSION.get(f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT)
+        page.raise_for_status()
+        csrf = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
+        if not csrf:
+            raise RuntimeError("Signed in, but the scanner page did not provide a CSRF token.")
+        SESSION_USERNAME = username
+        SESSION_CSRF_TOKEN = csrf.group(1)
+        SESSION_AUTHENTICATED = True
+        response = SERVER_SESSION.get(
+            f"{SERVER_URL}/api/scanner/mobile/options", headers=headers, timeout=REQUEST_TIMEOUT
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or data.get("success") is not True:
+            raise RuntimeError((data.get("error") if isinstance(data, dict) else None)
+                               or "The account is not authorized to use the card scanner.")
+        account = data.get("account") if isinstance(data.get("account"), dict) else {}
+        SESSION_USERNAME = str(account.get("id") or username)
+        _persist_server_session()
+        return {"success": True, "username": SESSION_USERNAME,
+                "people": data.get("people") or [],
+                "locations": data.get("locations", data.get("storage_locations", [])) or []}
+    except Exception as exc:
+        clear_server_session()
+        return {"success": False, "error": str(exc)}
+
+
+def restore_server_session() -> dict:
+    """Validate a previously saved session before allowing access to server data."""
+    global SESSION_AUTHENTICATED, SESSION_CSRF_TOKEN, SESSION_USERNAME
+    if not _load_saved_server_session() or not SERVER_URL:
+        return {"success": False, "error": "No saved CardScanner account session."}
+    headers = _access_headers()
+    csrf_pattern = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
+    try:
+        page = SERVER_SESSION.get(f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT)
+        page.raise_for_status()
+        csrf = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
+        if not csrf:
+            raise RuntimeError("Saved session has expired; please sign in again.")
+        SESSION_CSRF_TOKEN = csrf.group(1)
+        response = SERVER_SESSION.get(
+            f"{SERVER_URL}/api/scanner/mobile/options", headers=headers, timeout=REQUEST_TIMEOUT
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or data.get("success") is not True:
+            raise RuntimeError((data.get("error") if isinstance(data, dict) else None)
+                               or "Saved account is not authorized to scan.")
+        account = data.get("account") if isinstance(data.get("account"), dict) else {}
+        SESSION_USERNAME = str(account.get("id") or SESSION_USERNAME)
+        SESSION_AUTHENTICATED = True
+        _persist_server_session()
+        return {"success": True, "username": SESSION_USERNAME}
+    except Exception as exc:
+        clear_server_session()
+        return {"success": False, "error": str(exc)}
+
+
+_load_saved_server_session()
 OCR_GPU_SETTING = os.environ.get("MTG_OCR_GPU", "auto").strip().lower()
 if OCR_GPU_SETTING in {"0", "false", "no", "off", "cpu"}:
     OCR_GPU = False
@@ -161,19 +369,17 @@ def sync_server_data() -> dict:
     Files are written to temporary siblings, SHA256-checked, validated, and
     atomically replaced. A failed download never overwrites a working local copy.
     """
-    if not SERVER_URL or not SCANNER_API_KEY:
+    if not SERVER_URL or not server_authenticated():
         return {
             "success": False,
-            "error": "Server URL or scanner API key is not configured.",
+            "error": "Sign in to CardScanner before synchronizing server data.",
             "downloaded": [],
             "skipped": [],
         }
 
     with _DATA_SYNC_LOCK:
-        headers = api_headers()
-        manifest_url = f"{SERVER_URL}/api/scanner/client-data/manifest"
         try:
-            response = requests.get(manifest_url, headers=headers, timeout=DATA_SYNC_TIMEOUT)
+            response = server_request("GET", "/api/scanner/client-data/manifest", timeout=DATA_SYNC_TIMEOUT)
             response.raise_for_status()
             manifest = response.json()
         except (requests.RequestException, ValueError) as exc:
@@ -242,7 +448,7 @@ def sync_server_data() -> dict:
                 except OSError:
                     pass
 
-            download_url = f"{SERVER_URL}/api/scanner/client-data/{file_name}"
+            download_path = f"/api/scanner/client-data/{file_name}"
             temp_path = f"{local_path}.download"
             digest = hashlib.sha256()
             received = 0
@@ -254,11 +460,8 @@ def sync_server_data() -> dict:
                 except FileNotFoundError:
                     pass
 
-                with requests.get(
-                    download_url,
-                    headers=headers,
-                    timeout=DATA_SYNC_TIMEOUT,
-                    stream=True,
+                with server_request(
+                    "GET", download_path, timeout=DATA_SYNC_TIMEOUT, stream=True
                 ) as download:
                     download.raise_for_status()
                     header_sha = str(download.headers.get("X-Scanner-File-SHA256") or "").lower()
@@ -503,33 +706,26 @@ def save_to_local_inventory(
 
 # ----------------- Remote Scanner API -----------------
 def queue_scan(payload):
+    record = {
+        "account_username": SESSION_USERNAME if SESSION_AUTHENTICATED else None,
+        "auth_mode": server_auth_mode(),
+        "payload": payload,
+    }
     with open(QUEUE_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(payload, separators=(",", ":")) + "\n")
+        f.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
 def api_headers():
-    """Build headers for scanner API requests, with optional Cloudflare Access service-token auth."""
-    headers = {
-        "X-Scanner-API-Key": SCANNER_API_KEY,
-        "User-Agent": f"MTGScanner/{SCANNER_DEVICE}",
-    }
-    if CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET:
-        headers["CF-Access-Client-Id"] = CF_ACCESS_CLIENT_ID
-        headers["CF-Access-Client-Secret"] = CF_ACCESS_CLIENT_SECRET
-    return headers
+    """Build headers for legacy trusted-key requests only."""
+    return {"X-Scanner-API-Key": SCANNER_API_KEY, **_access_headers()}
 
 
 def get_remote_prices(tcg_id):
     """Get current prices from the central server, with useful diagnostics."""
-    if not SERVER_URL or not SCANNER_API_KEY or not tcg_id:
+    if not SERVER_URL or not server_authenticated() or not tcg_id:
         return None
     try:
-        url = f"{SERVER_URL}/api/price/{tcg_id}"
-        response = requests.get(
-            url,
-            headers=api_headers(),
-            timeout=REQUEST_TIMEOUT,
-        )
+        response = server_request("GET", f"/api/price/{tcg_id}", timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         data = response.json()
         if data.get("success"):
@@ -571,19 +767,15 @@ def get_remote_card_pricing(match):
     older servers that only expose /api/price/<tcg_id>, a 404 falls back to a
     single Scryfall lookup on the scanner, followed by the legacy price endpoint.
     """
-    if not SERVER_URL or not SCANNER_API_KEY or not match or not match.get("id"):
+    if not SERVER_URL or not server_authenticated() or not match or not match.get("id"):
         return None
     sid = str(match.get("id")).strip()
-    if not sid:
-        return None
-    headers = api_headers()
 
     try:
-        response = requests.get(
-            f"{SERVER_URL}/api/price/card/{sid}",
-            headers=headers,
-            timeout=REQUEST_TIMEOUT,
-        )
+        if SESSION_AUTHENTICATED:
+            response = server_request("GET", f"/api/scanner/mobile/price/{sid}", timeout=REQUEST_TIMEOUT)
+        else:
+            response = server_request("GET", f"/api/price/card/{sid}", timeout=REQUEST_TIMEOUT)
         if response.status_code != 404:
             response.raise_for_status()
             data = response.json()
@@ -738,12 +930,13 @@ def fetch_scanner_options():
     raw_accounts = []
     raw_locations = []
     options_endpoint_ok = False
-    if SERVER_URL and SCANNER_API_KEY:
+    authenticated = bool(SERVER_URL and server_authenticated())
+    auth_mode = server_auth_mode()
+    account_name = SESSION_USERNAME if SESSION_AUTHENTICATED else ""
+    if authenticated:
         try:
-            response = requests.get(
-                f"{SERVER_URL}/api/scanner/options",
-                headers=api_headers(), timeout=REQUEST_TIMEOUT,
-            )
+            path = "/api/scanner/mobile/options" if SESSION_AUTHENTICATED else "/api/scanner/options"
+            response = server_request("GET", path, timeout=REQUEST_TIMEOUT)
             if response.ok:
                 data = response.json()
                 if isinstance(data, dict) and data.get("success", True):
@@ -754,12 +947,9 @@ def fetch_scanner_options():
         except Exception as exc:
             print(f"[OPTIONS] Combined scanner options endpoint unavailable; trying legacy endpoints: {exc}")
 
-        if not raw_people:
+        if not raw_people and not SESSION_AUTHENTICATED:
             try:
-                response = requests.get(
-                    f"{SERVER_URL}/api/people",
-                    headers=api_headers(), timeout=REQUEST_TIMEOUT,
-                )
+                response = server_request("GET", "/api/people", timeout=REQUEST_TIMEOUT)
                 response.raise_for_status()
                 data = response.json()
                 raw_people = data.get("people", data.get("persons", [])) if isinstance(data, dict) else []
@@ -771,7 +961,7 @@ def fetch_scanner_options():
         if not raw_locations:
             for path in ("/api/locations", "/api/storage-locations"):
                 try:
-                    response = requests.get(f"{SERVER_URL}{path}", headers=api_headers(), timeout=REQUEST_TIMEOUT)
+                    response = server_request("GET", path, timeout=REQUEST_TIMEOUT)
                     if response.status_code == 404:
                         continue
                     response.raise_for_status()
@@ -786,7 +976,8 @@ def fetch_scanner_options():
                     print(f"[LOCATIONS] Optional endpoint {path} unavailable: {exc}")
 
     people = _normalize_person_options(raw_people, raw_accounts)
-    if not people:
+    # Never invent a server collection when the configured account is unauthenticated.
+    if not SERVER_URL and not people:
         names = [x.strip() for x in os.environ.get("MTG_SCANNER_OWNERS", "Me,Trade Binder,Friend").split(",") if x.strip()]
         people = _normalize_person_options(names or ["Me"])
 
@@ -800,6 +991,10 @@ def fetch_scanner_options():
         "locations": locations,
         "options_endpoint_ok": options_endpoint_ok,
         "supports_account_mapping": any(p.get("id") is not None or p.get("account_id") is not None for p in people),
+        "authenticated": authenticated,
+        "auth_mode": auth_mode,
+        "account_name": account_name,
+        "requires_sign_in": bool(SERVER_URL and not authenticated),
     }
 
 
@@ -808,14 +1003,12 @@ class ScannerAPIRejected(RuntimeError):
 
 
 def post_remote_scan(payload):
-    if not SERVER_URL or not SCANNER_API_KEY:
-        raise RuntimeError("Remote server URL/API key not configured")
-    response = requests.post(
-        f"{SERVER_URL}/api/scan",
-        json=payload,
-        headers=api_headers(),
-        timeout=REQUEST_TIMEOUT,
-    )
+    if not SERVER_URL or not server_authenticated():
+        raise RuntimeError("Sign in to CardScanner before saving server scans")
+    if SESSION_AUTHENTICATED:
+        response = server_request("POST", "/api/scanner/mobile/scan", json=payload, timeout=REQUEST_TIMEOUT)
+    else:
+        response = server_request("POST", "/api/scan", json=payload, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     data = response.json()
     if not data.get("success"):
@@ -836,7 +1029,7 @@ def _record_rejected_queued_scan(payload, error, status_code=None):
 
 
 def flush_pending_queue():
-    if not SERVER_URL or not SCANNER_API_KEY or not os.path.exists(QUEUE_FILE):
+    if not SERVER_URL or not server_authenticated() or not os.path.exists(QUEUE_FILE):
         return 0
     try:
         with open(QUEUE_FILE, "r", encoding="utf-8") as f:
@@ -852,7 +1045,30 @@ def flush_pending_queue():
     for idx, line in enumerate(lines):
         payload = {}
         try:
-            payload = json.loads(line)
+            record = json.loads(line)
+            if isinstance(record, dict) and isinstance(record.get("payload"), dict):
+                payload = record["payload"]
+                queued_account = str(record.get("account_username") or "").strip()
+                queued_mode = str(record.get("auth_mode") or "legacy-key")
+                if SESSION_AUTHENTICATED and (
+                    queued_mode != "account" or not queued_account
+                    or queued_account.casefold() != SESSION_USERNAME.casefold()
+                ):
+                    remaining.append(line)
+                    continue
+                if not SESSION_AUTHENTICATED and queued_mode == "account":
+                    remaining.append(line)
+                    continue
+            else:
+                # Unscoped legacy entries cannot safely be replayed as an account.
+                if SESSION_AUTHENTICATED:
+                    _record_rejected_queued_scan(
+                        {"legacy_queue_line": line},
+                        "Legacy queued scan has no originating account identity; review it before re-saving.",
+                    )
+                    rejected += 1
+                    continue
+                payload = record
             post_remote_scan(payload)
             sent += 1
         except ScannerAPIRejected as exc:
@@ -939,7 +1155,7 @@ def save_scan(
         "scan_time": datetime.now(timezone.utc).isoformat(),
     }
 
-    if SERVER_URL and SCANNER_API_KEY:
+    if SERVER_URL and server_authenticated():
         try:
             result = post_remote_scan(payload)
             flush_pending_queue()
@@ -974,8 +1190,14 @@ def save_scan(
             return {"success": False, "mode": "error", "error": str(queue_exc)}
         return {"success": True, "mode": "queued", "error": "Server unavailable; scan saved to the local retry queue.", "quantity": max(1, int(quantity))}
 
-    # Local fallback stores the new fields in the expanded local inventory DB,
-    # but they are not synchronized until a remote server is configured.
+    if SERVER_URL:
+        return {
+            "success": False,
+            "mode": "rejected",
+            "error": "Sign in to CardScanner before saving. No local or unauthorized server write was attempted.",
+        }
+
+    # Local inventory mode is available only when no server URL is configured.
     return save_to_local_inventory(
         match, price, owner, finish, quantity=quantity, person_id=person_id,
         account_id=account_id, location=location, is_vending=is_vending,
