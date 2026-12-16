@@ -43,8 +43,8 @@ jobs:
       - name: Run inventory, price-history, and backup regression tests
         run: python -m unittest discover -s tests -t . -p 'test_*.py' -v
 
-      - name: Run desktop scanner server-data synchronization tests
-        run: python -m unittest discover -s scanner-client/tests -p 'test_server_data_sync.py' -v
+      - name: Run desktop scanner regression tests
+        run: python -m unittest discover -s scanner-client/tests -p 'test_*.py' -v
 
       - name: Check desktop scanner Python syntax
         run: python -m py_compile scanner-client/Scanner.py scanner-client/scanner_engine.py scanner-client/camera_probe.py postgres/scripts/benchmark_postgres_catalog_export.py
