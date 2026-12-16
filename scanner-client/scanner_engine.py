@@ -146,21 +146,25 @@ def server_request(method: str, path: str, **kwargs):
     if not SERVER_URL:
         raise RuntimeError("CardScanner server URL is not configured")
     headers = dict(kwargs.pop("headers", {}) or {})
+    timeout = kwargs.pop("timeout", REQUEST_TIMEOUT)
     if SESSION_AUTHENTICATED:
         headers.update(_access_headers())
         if method.upper() not in {"GET", "HEAD", "OPTIONS"}:
             if not SESSION_CSRF_TOKEN:
                 raise RuntimeError("CardScanner session has no CSRF token; sign in again")
             headers["X-CSRFToken"] = SESSION_CSRF_TOKEN
-        return SERVER_SESSION.request(
+        response = SERVER_SESSION.request(
             method.upper(), f"{SERVER_URL}{path}", headers=headers,
-            timeout=REQUEST_TIMEOUT, **kwargs
+            timeout=timeout, **kwargs
         )
+        if response.status_code == 401:
+            clear_server_session()
+        return response
     if SCANNER_API_KEY:
         headers.update(api_headers())
         return requests.request(
             method.upper(), f"{SERVER_URL}{path}", headers=headers,
-            timeout=REQUEST_TIMEOUT, **kwargs
+            timeout=timeout, **kwargs
         )
     raise RuntimeError("Sign in to CardScanner before using server features")
 
