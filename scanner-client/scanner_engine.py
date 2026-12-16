@@ -1059,6 +1059,7 @@ def flush_pending_queue():
     rejected = 0
     for idx, line in enumerate(lines):
         payload = {}
+        queued_mode = server_auth_mode()
         try:
             record = json.loads(line)
             if isinstance(record, dict) and isinstance(record.get("payload"), dict):
@@ -1098,8 +1099,10 @@ def flush_pending_queue():
                 break
         except requests.HTTPError as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status == 401 and SESSION_AUTHENTICATED:
-                # A timed-out Flask session is an authentication problem, not
+            if status == 401 and queued_mode == "account":
+                # server_request clears an expired session after the 401. The
+                # envelope still tells us this record belongs to account auth.
+                # Keep this and later entries for the next sign-in.
                 # a bad scan. Keep this and later entries for the next sign-in.
                 remaining.extend(lines[idx:])
                 print("[QUEUE] CardScanner session expired; queued scans are waiting for sign-in.")
