@@ -211,8 +211,9 @@ def login_to_server(username: str, password: str) -> dict:
         if not isinstance(data, dict) or data.get("success") is not True:
             raise RuntimeError((data.get("error") if isinstance(data, dict) else None)
                                or "The account is not authorized to use the card scanner.")
-        account = data.get("account") if isinstance(data.get("account"), dict) else {}
-        SESSION_USERNAME = str(account.get("id") or username)
+        # Keep the exact CardScanner login username as the queue ownership key.
+        # Account/person IDs are authorization metadata, not a queue identity.
+        SESSION_USERNAME = username
         _persist_server_session()
         return {"success": True, "username": SESSION_USERNAME,
                 "people": data.get("people") or [],
@@ -244,8 +245,6 @@ def restore_server_session() -> dict:
         if not isinstance(data, dict) or data.get("success") is not True:
             raise RuntimeError((data.get("error") if isinstance(data, dict) else None)
                                or "Saved account is not authorized to scan.")
-        account = data.get("account") if isinstance(data.get("account"), dict) else {}
-        SESSION_USERNAME = str(account.get("id") or SESSION_USERNAME)
         SESSION_AUTHENTICATED = True
         _persist_server_session()
         return {"success": True, "username": SESSION_USERNAME}
