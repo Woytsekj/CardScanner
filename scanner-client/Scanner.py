@@ -15,7 +15,7 @@ from PySide6.QtGui import QImage, QPixmap, QFont, QKeyEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
-    QSpinBox, QVBoxLayout, QWidget, QInputDialog
+    QSpinBox, QVBoxLayout, QWidget
 )
 
 import scanner_engine as eng
@@ -183,8 +183,74 @@ def search_local_cards(query, limit=40):
     return [x[5] for x in results[:limit]]
 
 
+
+def _manual_collector_key(value):
+    return re.sub(r"[^0-9a-z]", "", str(value or "").casefold()).lstrip("0") or "0"
+
+
+def search_manual_printings(query, limit=40):
+    """Search by card name, optional set code, and collector number."""
+    raw = str(query or "").strip()
+    if not raw:
+        return []
+
+    known_sets = {
+        str(card.get("set") or "").upper()
+        for card in eng.all_hashes_flat
+        if card.get("set")
+    }
+    name_tokens = []
+    set_code = None
+    collector_number = None
+
+    for token in raw.split():
+        cleaned = re.sub(r"[^0-9a-z/]", "", token.casefold())
+        if re.fullmatch(r"\d{1,4}[a-z]?(?:/\d{1,4}[a-z]?)?", cleaned):
+            collector_number = cleaned
+        elif len(cleaned) in range(2, 6) and (
+            token.isupper() or cleaned.upper() in known_sets
+        ):
+            set_code = cleaned.upper()
+        elif cleaned:
+            name_tokens.append(token)
+
+    name = " ".join(name_tokens).strip()
+    if not name:
+        return []
+
+    def matches(card):
+        if set_code and str(card.get("set") or "").upper() != set_code:
+            return False
+        if collector_number and (
+            _manual_collector_key(card.get("collector_number"))
+            != _manual_collector_key(collector_number)
+        ):
+            return False
+        return True
+
+    local_query = " ".join([name, collector_number or ""]).strip()
+    local_cards = search_local_cards(local_query, max(limit * 5, 200))
+    local_cards = [card for card in local_cards if matches(card)]
+    if local_cards:
+        return local_cards[:limit]
+
+    # Fall back to Scryfall if the local image-hash catalog lacks this printing.
+    try:
+        remote_cards = eng._scryfall_exact_name_prints(name)
+        results = []
+        for card in remote_cards:
+            if matches(card):
+                item = dict(card)
+                item.setdefault("rarity", "?")
+                results.append(item)
+        return results[:limit]
+    except Exception as exc:
+        print(f"[MANUAL SEARCH] Online printing lookup failed: {exc}")
+        return []
+
+
 class ManualAddDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, initial_query="", button_text="Add Card"):
         super().__init__(parent)
         self.setWindowTitle("Manually Add Card")
         self.resize(1050, 720)
@@ -218,7 +284,7 @@ class ManualAddDialog(QDialog):
         self.search_mode.setFixedWidth(250)
         search_row.addWidget(self.search_mode)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Type card name + collector number (e.g. Forest 304). Set symbol is optional…")
+        self.search.setPlaceholderText("Card name + optional SET + collector number (e.g. Dwalin Weaponmaster HOB 311)")
         self.search.textChanged.connect(self.schedule_search)
         self.search.returnPressed.connect(lambda: self.accept_selection())
         search_row.addWidget(self.search, 1)
@@ -271,7 +337,7 @@ class ManualAddDialog(QDialog):
         root.addLayout(controls)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
-        self.add_button = QPushButton("Add Card")
+        self.add_button = QPushButton(button_text)
         self.add_button.setObjectName("primary")
         self.add_button.setEnabled(False)
         self.add_button.clicked.connect(self.accept_selection)
@@ -279,13 +345,15 @@ class ManualAddDialog(QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
         self.update_results("")
+        if initial_query:
+            self.search.setText(initial_query)
         self.search.setFocus()
 
     def on_search_mode_changed(self):
         if self.search_mode.currentData() == "artist":
             self.search.setPlaceholderText("Type artist name, e.g. Rob Alexander…")
         else:
-            self.search.setPlaceholderText("Type card name + collector number (e.g. Forest 304). Set symbol is optional…")
+            self.search.setPlaceholderText("Card name + optional SET + collector number (e.g. Dwalin Weaponmaster HOB 311)")
         self.schedule_search(self.search.text())
 
     def schedule_search(self, text):
@@ -308,7 +376,7 @@ class ManualAddDialog(QDialog):
         if not str(text).strip():
             return
 
-        cards = _scryfall_artist_search(text, 40) if mode == "artist" else search_local_cards(text, 40)
+        cards = _scryfall_artist_search(text, 40) if mode == "artist" else search_manual_printings(text, 40)
         for card in cards:
             collector = card.get("collector_number") or "?"
             artist = card.get("artist")
@@ -398,7 +466,7 @@ class ScannerWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("MTG Card Scanner")
         self.resize(1280, 900)
-        self.setMinimumSize(1000, 720)
+        self.setMinimumSize(1000, 940)
         self.setStyleSheet("""
             QMainWindow, QWidget { background:#111; color:#f1f1f1; }
             QLabel { color:#f1f1f1; }
@@ -465,7 +533,7 @@ class ScannerWindow(QMainWindow):
         root.setSpacing(12)
 
         self.video_label = QLabel(alignment=Qt.AlignCenter)
-        self.video_label.setMinimumHeight(560)
+        self.video_label.setMinimumSize(480, 360)
         self.video_label.setStyleSheet("background:#090909; border:1px solid #3a3a3a; border-radius:10px;")
         root.addWidget(self.video_label, 1)
 
@@ -558,50 +626,70 @@ class ScannerWindow(QMainWindow):
         inventory_controls.addWidget(self.vending_checkbox, 1, Qt.AlignVCenter)
         panel_layout.addLayout(inventory_controls)
 
-        buttons = QHBoxLayout()
-        buttons.setSpacing(10)
+        buttons = QVBoxLayout()
+        buttons.setSpacing(8)
+
+        utility_buttons = QHBoxLayout()
+        utility_buttons.setSpacing(10)
+
         self.auth_button = QPushButton("Sign in to CardScanner")
         self.auth_button.clicked.connect(self.authenticate_server)
-        buttons.addWidget(self.auth_button)
+        utility_buttons.addWidget(self.auth_button, 2)
 
         self.refresh_people_button = QPushButton("Refresh People")
         self.refresh_people_button.clicked.connect(self.refresh_people)
-        buttons.addWidget(self.refresh_people_button)
+        utility_buttons.addWidget(self.refresh_people_button, 1)
 
         self.sync_data_button = QPushButton("Sync Server Data")
         self.sync_data_button.setToolTip(
-            "Download updated art hashes and TCGCSV prices from the configured production server."
+            "Download updated art hashes and TCGCSV prices from the configured server."
         )
         self.sync_data_button.clicked.connect(self.sync_server_data)
-        buttons.addWidget(self.sync_data_button)
+        utility_buttons.addWidget(self.sync_data_button, 2)
 
         self.manual_add_button = QPushButton("Manual Add")
         self.manual_add_button.clicked.connect(self.manual_add_card)
-        buttons.addWidget(self.manual_add_button)
+        utility_buttons.addWidget(self.manual_add_button, 1)
+
+        self.change_printing_button = QPushButton("Change Printing")
+        self.change_printing_button.setEnabled(False)
+        self.change_printing_button.setToolTip(
+            "Choose the exact card printing and collector number before saving."
+        )
+        self.change_printing_button.clicked.connect(self.change_printing)
+        utility_buttons.addWidget(self.change_printing_button, 1)
+
+        buttons.addLayout(utility_buttons)
+
+        action_buttons = QHBoxLayout()
+        action_buttons.setSpacing(10)
 
         self.zoom_out_button = QPushButton("− Zoom")
         self.zoom_out_button.clicked.connect(lambda: self.change_zoom(-0.1))
-        buttons.addWidget(self.zoom_out_button)
+        action_buttons.addWidget(self.zoom_out_button, 1)
+
         self.zoom_in_button = QPushButton("+ Zoom")
         self.zoom_in_button.clicked.connect(lambda: self.change_zoom(0.1))
-        buttons.addWidget(self.zoom_in_button)
+        action_buttons.addWidget(self.zoom_in_button, 1)
 
         self.scan_button = QPushButton("Scan Card")
         self.scan_button.setObjectName("primary")
         self.scan_button.clicked.connect(self.scan_card)
-        buttons.addWidget(self.scan_button, 2)
+        action_buttons.addWidget(self.scan_button, 2)
 
         self.save_button = QPushButton("Save Card")
         self.save_button.setObjectName("primary")
         self.save_button.setEnabled(False)
         self.save_button.clicked.connect(self.save_pending)
-        buttons.addWidget(self.save_button, 1)
+        action_buttons.addWidget(self.save_button, 1)
 
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setObjectName("danger")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_pending)
-        buttons.addWidget(self.cancel_button, 1)
+        action_buttons.addWidget(self.cancel_button, 1)
+
+        buttons.addLayout(action_buttons)
         panel_layout.addLayout(buttons)
 
         self.hotkey_label = QLabel("Hotkeys: Space = Scan · Y = Save · N = Cancel · F = Normal/Foil · +/− = Zoom")
@@ -721,15 +809,72 @@ class ScannerWindow(QMainWindow):
         if not eng.SERVER_URL:
             self.set_status("Set MTG_SERVER_URL in scanner.env.fish before signing in.")
             return
-        username, accepted = QInputDialog.getText(
-            self, "Sign in to CardScanner", "Username:"
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Sign in to CardScanner")
+        dialog.setFixedWidth(440)
+        dialog.setModal(True)
+        dialog.setStyleSheet("""
+            QDialog { background:#1a1a1a; color:#f1f1f1; }
+            QLabel { color:#f1f1f1; font-size:14px; }
+            QLineEdit {
+                min-height:40px;
+                padding:5px 10px;
+                border:1px solid #454545;
+                border-radius:6px;
+                background:#242424;
+                color:#f1f1f1;
+                font-size:15px;
+            }
+            QPushButton {
+                min-height:38px;
+                padding:0 16px;
+                border:1px solid #454545;
+                border-radius:6px;
+                background:#242424;
+                color:#f1f1f1;
+            }
+        """)
+
+        dialog_layout = QVBoxLayout(dialog)
+        dialog_layout.setContentsMargins(22, 20, 22, 18)
+        dialog_layout.setSpacing(10)
+
+        intro = QLabel("Enter your CardScanner account credentials.")
+        intro.setWordWrap(True)
+        dialog_layout.addWidget(intro)
+
+        dialog_layout.addWidget(QLabel("Username"))
+        username_edit = QLineEdit()
+        username_edit.setPlaceholderText("CardScanner username")
+        username_edit.setClearButtonEnabled(True)
+        dialog_layout.addWidget(username_edit)
+
+        dialog_layout.addWidget(QLabel("Password"))
+        password_edit = QLineEdit()
+        password_edit.setPlaceholderText("Password")
+        password_edit.setEchoMode(QLineEdit.Password)
+        dialog_layout.addWidget(password_edit)
+
+        dialog_buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel
         )
-        if not accepted or not username.strip():
+        dialog_buttons.button(QDialogButtonBox.Ok).setText("Sign in")
+        dialog_buttons.accepted.connect(dialog.accept)
+        dialog_buttons.rejected.connect(dialog.reject)
+        dialog_layout.addWidget(dialog_buttons)
+
+        username_edit.returnPressed.connect(password_edit.setFocus)
+        password_edit.returnPressed.connect(dialog.accept)
+        username_edit.setFocus()
+
+        if dialog.exec() != QDialog.Accepted:
             return
-        password, accepted = QInputDialog.getText(
-            self, "Sign in to CardScanner", "Password:", QLineEdit.Password
-        )
-        if not accepted or not password:
+
+        username = username_edit.text().strip()
+        password = password_edit.text()
+
+        if not username or not password:
+            self.set_status("Enter both your CardScanner username and password.")
             return
 
         self.auth_button.setEnabled(False)
@@ -1210,6 +1355,9 @@ class ScannerWindow(QMainWindow):
                 chosen = prices.get("normal") if finish == "foil" else prices.get("foil")
             price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
             self.pending_card = match
+            self.pending_finish = finish
+            self.pending_quantity = 1
+            self.change_printing_button.setEnabled(True)
             self.pending_price = price
             cn = f" #{match.get('collector_number')}" if match.get('collector_number') else ""
             self.set_status(f"Found {match['name']} · {finish.title()} · {match['set']}{cn} · ${price}.\nConfirm with Save Card or Cancel.")
@@ -1232,6 +1380,80 @@ class ScannerWindow(QMainWindow):
             if self.pending_card is None:
                 self.scan_button.setEnabled(True)
                 self.scan_button.blockSignals(False)
+
+    def change_printing(self):
+        """Replace a recognized pending card with a manually verified printing."""
+        if not self.pending_card:
+            return
+
+        current = self.pending_card
+        initial_query = " ".join((
+            str(current.get("name") or ""),
+            str(current.get("set") or "").upper(),
+            str(current.get("collector_number") or ""),
+        )).strip()
+
+        dialog = ManualAddDialog(
+            self,
+            initial_query=initial_query,
+            button_text="Use This Printing",
+        )
+        dialog.setWindowTitle("Change Card Printing")
+        dialog.resize(1050, 720)
+
+        current_finish = getattr(self, "pending_finish", "normal")
+        dialog.finish_combo.setCurrentIndex(1 if current_finish == "foil" else 0)
+
+        if dialog.exec() != QDialog.Accepted:
+            return
+
+        selected, finish, _dialog_quantity = dialog.values()
+        if not selected:
+            return
+
+        quantity = max(1, int(getattr(self, "pending_quantity", 1)))
+        finishes = {str(value).lower() for value in selected.get("finishes", [])}
+        if finish == "normal" and finishes and "nonfoil" not in finishes:
+            if "foil" in finishes or "etched" in finishes:
+                finish = "foil"
+
+        self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
+        self.set_status(f"Looking up price for {selected.get('name', 'card')}…")
+        QApplication.processEvents()
+
+        tcg_id = selected.get("tcg_id")
+        prices = eng.get_remote_prices(str(tcg_id)) if tcg_id else None
+        if prices is None and selected.get("id"):
+            pricing = eng.get_remote_card_pricing(selected)
+            if pricing:
+                prices = {
+                    "normal": pricing.get("normal"),
+                    "foil": pricing.get("foil"),
+                }
+                tcg_id = pricing.get("tcgplayer_id") or tcg_id
+
+        if prices is None:
+            prices = eng.tcg_prices.get(str(tcg_id), {}) if tcg_id else {}
+
+        chosen = prices.get(finish) if prices else None
+        if chosen is None and prices:
+            chosen = prices.get("normal") if finish == "foil" else prices.get("foil")
+        price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
+
+        self.pending_card = selected
+        self.pending_finish = finish
+        self.pending_quantity = quantity
+        self.pending_price = price
+
+        collector = selected.get("collector_number") or "?"
+        price_text = f"${price}" if price != "N/A" else "Price unavailable"
+        self.set_status(
+            f"Printing selected: {selected.get('name')} · {finish.title()} · "
+            f"{selected.get('set')} #{collector} · {price_text}. "
+            "Confirm with Save Card or Cancel."
+        )
+        self.save_button.setEnabled(True)
+        self.cancel_button.setEnabled(True)
 
     def manual_add_card(self):
         if self.pending_card is not None:
@@ -1261,6 +1483,7 @@ class ScannerWindow(QMainWindow):
                 chosen = price_data.get("normal") if finish == "foil" else price_data.get("foil")
             price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
             self.pending_card = card
+            self.change_printing_button.setEnabled(True)
             self.pending_price = price
             self.pending_finish = finish
             self.pending_quantity = quantity
@@ -1331,6 +1554,7 @@ class ScannerWindow(QMainWindow):
         self.pending_quantity = 1
         self.save_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
+        self.change_printing_button.setEnabled(False)
         self.scan_button.blockSignals(False)
         self.scan_button.setEnabled(True)
 
