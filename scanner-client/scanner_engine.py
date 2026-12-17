@@ -1331,14 +1331,37 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
     cached = cache.get(key)
     if isinstance(cached, list):
         return cached
+
     headers = {"User-Agent": SCRYFALL_USER_AGENT, "Accept": "application/json"}
-    try:
-        response = requests.get(
+
+    def search_printings(card_name):
+        return requests.get(
             "https://api.scryfall.com/cards/search",
-            params={"q": f'name:"{key}"', "unique": "prints", "order": "released"},
+            params={"q": f'name:"{card_name}"', "unique": "prints", "order": "released"},
             headers=headers,
             timeout=SCRYFALL_TIMEOUT,
         )
+
+    try:
+        response = search_printings(key)
+        if response.status_code == 404:
+            # OCR punctuation can differ from Scryfall's canonical card name.
+            fuzzy = requests.get(
+                "https://api.scryfall.com/cards/named",
+                params={"fuzzy": key},
+                headers=headers,
+                timeout=SCRYFALL_TIMEOUT,
+            )
+            fuzzy.raise_for_status()
+            canonical_name = fuzzy.json().get("name")
+            if not canonical_name:
+                raise RuntimeError("Scryfall fuzzy lookup returned no card name.")
+            print(
+                f"[SCRYFALL] Exact lookup missed '{key}'; "
+                f"fuzzy match resolved to '{canonical_name}'."
+            )
+            response = search_printings(canonical_name)
+
         response.raise_for_status()
         data = response.json()
         prints = []
@@ -1351,6 +1374,7 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
                 "tcg_id": card.get("tcgplayer_id"),
                 "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
                 "image_url": ((card.get("image_uris") or {}).get("normal") if isinstance(card.get("image_uris"), dict) else None),
+                "rarity": str(card.get("rarity") or "?").capitalize(),
             })
         cache[key] = prints
         _write_scryfall_cache(cache)
@@ -1358,6 +1382,7 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
     except Exception as exc:
         print(f"[SCRYFALL] Name lookup failed for '{name}': {exc}")
         return []
+
 
 
 def _scryfall_image_hash(url: str):
