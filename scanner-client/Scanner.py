@@ -593,6 +593,12 @@ class ScannerWindow(QMainWindow):
         self.scan_busy = False
         self.scan_worker = None
         self.last_detection_state = None
+        self.last_detection_run = 0.0
+        self.detection_interval = 0.10
+        self.last_good_warped = None
+        self.last_good_corners = None
+        self.last_good_detection_at = 0.0
+        self.detection_grace_seconds = 0.20
         self.scan_block_until = 0.0
         self.space_latched = False
         self.status_text = "Scan a card, or type a name in Card Review for manual entry."
@@ -1956,212 +1962,178 @@ class ScannerWindow(QMainWindow):
                 self.set_status("Camera frame unavailable. Check the selected camera connection.")
                 self.camera_frame_error_shown = True
             return
+
         self.camera_frame_error_shown = False
         self.latest_frame = frame.copy()
         display = frame.copy()
-        warped, corners = self.detect_card(display)
-        self.latest_warped = warped
-        detected = warped is not None
-        if detected != self.last_detection_state:
-            self.last_detection_state = detected
+        now = time.monotonic()
+
+        # Keep the display at capture rate, but run contour analysis at 10 Hz.
+        # A short hold over intermittent misses prevents the green outline from
+        # flashing as lighting/reflections change around white card faces.
+        if now - self.last_detection_run >= self.detection_interval:
+            self.last_detection_run = now
+            warped, corners = self.detect_card(frame)
+            if warped is not None and corners is not None:
+                self.last_good_warped = warped.copy()
+                self.last_good_corners = np.asarray(corners, dtype=np.float32).copy()
+                self.last_good_detection_at = now
+
+        detection_fresh = (
+            self.last_good_warped is not None
+            and now - self.last_good_detection_at <= self.detection_grace_seconds
+        )
+        if detection_fresh:
+            self.latest_warped = self.last_good_warped.copy()
+            corners = self.last_good_corners
+        else:
+            self.latest_warped = None
+            corners = None
+
+        if detection_fresh != self.last_detection_state:
+            self.last_detection_state = detection_fresh
             self.debug_event(
-                "Card detection acquired from raw camera frame; "
-                + str(getattr(self, "last_detector_diagnostic", "geometry candidate accepted"))
-                if detected else
-                "Card detection lost; "
-                + str(getattr(self, "last_detector_diagnostic", "no card-like rectangle"))
+                "Card detection stable; "
+                + str(getattr(self, "last_detector_diagnostic", "valid portrait card geometry"))
+                if detection_fresh else
+                "Card detection lost after grace period; "
+                + str(getattr(self, "last_detector_diagnostic", "no valid card geometry"))
             )
+
         if corners is not None and self.pending_card is None:
             cv2.polylines(display, [np.int32(corners)], True, (80, 210, 150), 4)
         if self.pending_card is not None:
-            cv2.rectangle(display, (10, 10), (display.shape[1]-10, display.shape[0]-10), (70, 180, 230), 5)
+            cv2.rectangle(
+                display,
+                (10, 10),
+                (display.shape[1] - 10, display.shape[0] - 10),
+                (70, 180, 230),
+                5,
+            )
         self.show_cv_frame(display)
 
     def detect_card(self, frame):
-        """Detect the actual card rectangle instead of the surrounding tray/foam.
+        """Detect a portrait card on a reduced-resolution, contrast-normalized frame.
 
-        The old detector chose the largest external contour after heavy morphology.
-        In this physical setup that often connected the card, sleeve shadow, and foam
-        into one large blob. This detector looks for real 4-corner quadrilaterals from
-        Canny/threshold edges, scores rectangularity + MTG aspect ratio + center position,
-        and prefers a strong inner card candidate over a larger enclosing contour.
+        Detection uses a resized copy for speed, but perspective rectification
+        always samples the untouched camera frame so OCR keeps maximum detail.
+        The rotated-rectangle approach is tolerant of rounded sleeves and white
+        card faces while aspect/edge/size scoring rejects tray boundaries.
         """
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        # Light denoise only; large morphology made the tray become one contour.
-        blur = cv2.GaussianBlur(gray, (5, 5), 0)
-        edges = cv2.Canny(blur, 45, 135)
-        edges = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
-
-        # A modest adaptive threshold is a fallback for dark/sleeved borders.
-        thresh = cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                                       cv2.THRESH_BINARY_INV, 31, 7)
-        mask = cv2.bitwise_or(edges, thresh)
-
-        contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-        h, w = frame.shape[:2]
-        frame_area = float(h * w)
-        frame_center = np.array([w / 2.0, h / 2.0], dtype=np.float32)
-        frame_diag = max(1.0, float(np.hypot(w, h)))
-        target_aspect = 63.0 / 88.0  # width / height for a normal MTG card
-        candidates = []
-
-        def angle_cos(a, b, c):
-            ba = a - b
-            bc = c - b
-            den = max(1e-6, float(np.linalg.norm(ba) * np.linalg.norm(bc)))
-            return abs(float(np.dot(ba, bc)) / den)
-
-        for contour in contours:
-            area = float(cv2.contourArea(contour))
-            if area < frame_area * 0.004 or area > frame_area * 0.90:
-                continue
-            peri = cv2.arcLength(contour, True)
-            if peri <= 0:
-                continue
-            approx = cv2.approxPolyDP(contour, 0.018 * peri, True)
-            if len(approx) != 4 or not cv2.isContourConvex(approx):
-                # A second approximation is useful on slightly rounded card sleeves.
-                approx = cv2.approxPolyDP(contour, 0.028 * peri, True)
-            if len(approx) != 4 or not cv2.isContourConvex(approx):
-                continue
-
-            pts = eng.order_points(approx.reshape(4, 2).astype(np.float32))
-            tl, tr, br, bl = pts
-            width_top = float(np.linalg.norm(tr - tl))
-            width_bottom = float(np.linalg.norm(br - bl))
-            height_left = float(np.linalg.norm(bl - tl))
-            height_right = float(np.linalg.norm(br - tr))
-            card_w = (width_top + width_bottom) / 2.0
-            card_h = (height_left + height_right) / 2.0
-            if card_w <= 10 or card_h <= 10:
-                continue
-            aspect = min(card_w, card_h) / max(card_w, card_h)
-            # Expected width/height ratio is 0.716; accept a little perspective.
-            if aspect < 0.48 or aspect > 0.95:
-                continue
-            if card_w >= card_h:
-                # Landscape candidate is not our target phone orientation.
-                continue
-
-            polygon_area = float(cv2.contourArea(pts.astype(np.float32)))
-            box_area = max(1.0, card_w * card_h)
-            rectangularity = min(1.0, polygon_area / box_area)
-            if rectangularity < 0.50:
-                continue
-
-            angles = [angle_cos(pts[(i - 1) % 4], pts[i], pts[(i + 1) % 4]) for i in range(4)]
-            right_angle_score = max(0.0, 1.0 - (sum(angles) / 4.0) / 0.30)
-            center = pts.mean(axis=0)
-            center_score = max(0.0, 1.0 - float(np.linalg.norm(center - frame_center)) / frame_diag * 2.2)
-            area_ratio = area / frame_area
-            # Prefer realistic card sizes, but do not hard-code one camera resolution.
-            size_score = 1.0 if 0.12 <= area_ratio <= 0.48 else max(0.0, 1.0 - abs(area_ratio - 0.30) / 0.45)
-            aspect_score = max(0.0, 1.0 - abs((card_w / card_h) - target_aspect) / 0.30)
-
-            # Strong edges around the card perimeter beat soft tray/foam boundaries.
-            edge_band = cv2.Canny(gray, 60, 160)
-            edge_vals = []
-            for a, b in zip(pts, np.roll(pts, -1, axis=0)):
-                steps = max(20, int(np.linalg.norm(b - a)))
-                xs = np.linspace(a[0], b[0], steps).astype(np.int32)
-                ys = np.linspace(a[1], b[1], steps).astype(np.int32)
-                valid = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
-                if np.any(valid):
-                    edge_vals.append(float(edge_band[ys[valid], xs[valid]].mean()) / 255.0)
-            edge_score = min(1.0, (sum(edge_vals) / len(edge_vals)) * 2.2) if edge_vals else 0.0
-
-            score = (
-                rectangularity * 0.27
-                + right_angle_score * 0.17
-                + aspect_score * 0.19
-                + edge_score * 0.19
-                + center_score * 0.10
-                + size_score * 0.08
+        raw_h, raw_w = frame.shape[:2]
+        detector_scale = min(1.0, 1440.0 / max(raw_h, raw_w))
+        if detector_scale < 1.0:
+            detector_frame = cv2.resize(
+                frame,
+                (
+                    max(2, int(round(raw_w * detector_scale))),
+                    max(2, int(round(raw_h * detector_scale))),
+                ),
+                interpolation=cv2.INTER_AREA,
             )
+        else:
+            detector_frame = frame
+
+        work_h, work_w = detector_frame.shape[:2]
+        frame_area = float(work_h * work_w)
+        frame_center = np.array([work_w / 2.0, work_h / 2.0], dtype=np.float32)
+        frame_diag = max(1.0, float(np.hypot(work_w, work_h)))
+        target_aspect = 63.0 / 88.0
+
+        gray = cv2.cvtColor(detector_frame, cv2.COLOR_BGR2GRAY)
+        # CLAHE strengthens the dark edge of a white card against a bright
+        # tray; this is detection-only and never changes the OCR source image.
+        gray = cv2.createCLAHE(
+            clipLimit=2.0, tileGridSize=(8, 8)
+        ).apply(gray)
+        blur = cv2.GaussianBlur(gray, (5, 5), 0)
+        edges = cv2.Canny(blur, 35, 120)
+        edges = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
+        threshold = cv2.adaptiveThreshold(
+            blur,
+            255,
+            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY_INV,
+            31,
+            5,
+        )
+        mask = cv2.bitwise_or(edges, threshold)
+        contours, _hierarchy = cv2.findContours(
+            mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE
+        )
+        edge_support = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
+
+        candidates = []
+        for contour in contours:
+            contour_area = float(cv2.contourArea(contour))
+            if contour_area < frame_area * 0.0008 or contour_area > frame_area * 0.82:
+                continue
+
+            rect = cv2.minAreaRect(contour)
+            (cx, cy), (rw, rh), _angle = rect
+            if rw <= 1 or rh <= 1:
+                continue
+            card_w, card_h = (rw, rh) if rw < rh else (rh, rw)
+            aspect = float(card_w) / max(float(card_h), 1.0)
+            if not (0.55 <= aspect <= 0.88):
+                continue
+
+            rect_area = float(card_w * card_h)
+            area_ratio = rect_area / frame_area
+            if not (0.018 <= area_ratio <= 0.72):
+                continue
+            if card_w < work_w * 0.075 or card_h < work_h * 0.07:
+                continue
+
+            center = np.array([cx, cy], dtype=np.float32)
+            center_distance = float(np.linalg.norm(center - frame_center)) / frame_diag
+            center_score = max(0.0, 1.0 - center_distance * 2.0)
+            aspect_score = max(
+                0.0, 1.0 - abs(aspect - target_aspect) / 0.22
+            )
+            size_score = (
+                1.0 if 0.035 <= area_ratio <= 0.48
+                else max(0.0, 1.0 - abs(area_ratio - 0.22) / 0.55)
+            )
+
+            # Support from the actual rectangle edges prevents a smooth patch
+            # of white foam/background from winning based on aspect ratio alone.
+            pts = eng.order_points(cv2.boxPoints(rect).astype(np.float32))
+            edge_samples = []
+            for first, second in zip(pts, np.roll(pts, -1, axis=0)):
+                steps = max(24, int(np.linalg.norm(second - first) / 4))
+                xs = np.linspace(first[0], second[0], steps).astype(np.int32)
+                ys = np.linspace(first[1], second[1], steps).astype(np.int32)
+                valid = (
+                    (xs >= 1) & (xs < work_w - 1)
+                    & (ys >= 1) & (ys < work_h - 1)
+                )
+                if np.any(valid):
+                    edge_samples.extend(
+                        edge_support[ys[valid], xs[valid]].astype(np.float32) / 255.0
+                    )
+            edge_score = float(np.mean(edge_samples)) if edge_samples else 0.0
+
+            fill_ratio = contour_area / max(rect_area, 1.0)
+            fill_score = min(1.0, fill_ratio / 0.22)
+            score = (
+                aspect_score * 0.38
+                + center_score * 0.18
+                + size_score * 0.14
+                + edge_score * 0.22
+                + fill_score * 0.08
+            )
+            if score < 0.43:
+                continue
+
             candidates.append({
                 "score": score,
-                "area": area,
+                "area": rect_area,
                 "pts": pts,
                 "center": center,
-                "rectangularity": rectangularity,
+                "aspect": aspect,
+                "edge_score": edge_score,
             })
-
-        if not candidates:
-            # Last-resort fallback: use a tighter morphology pass, but still score
-            # quadrilaterals rather than blindly taking the external contour.
-            kernel = np.ones((5, 5), np.uint8)
-            fallback = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2)
-            fallback_contours, _ = cv2.findContours(fallback, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-            for contour in fallback_contours:
-                area = float(cv2.contourArea(contour))
-                if area < frame_area * 0.003 or area > frame_area * 0.90:
-                    continue
-                peri = cv2.arcLength(contour, True)
-                approx = cv2.approxPolyDP(contour, 0.02 * peri, True)
-                if len(approx) != 4:
-                    continue
-                pts = eng.order_points(approx.reshape(4, 2).astype(np.float32))
-                tl, tr, br, bl = pts
-                cw = (np.linalg.norm(tr-tl) + np.linalg.norm(br-bl)) / 2
-                ch = (np.linalg.norm(bl-tl) + np.linalg.norm(br-tr)) / 2
-                if ch <= cw * 1.25:
-                    continue
-                aspect_score = max(0.0, 1.0 - abs((cw/ch) - target_aspect) / 0.20)
-                candidates.append({
-                    "score": aspect_score * 0.65 + (area / frame_area) * 0.25,
-                    "area": area,
-                    "pts": pts,
-                    "center": pts.mean(axis=0),
-                    "rectangularity": 0.75,
-                })
-
-        if not candidates:
-            # Rounded-corner/sleeved-card fallback: a real card contour may not simplify
-            # cleanly to four points. Use a rotated rectangle ONLY as a last resort,
-            # and only for candidates with plausible MTG-card geometry and center position.
-            for contour in contours:
-                area = float(cv2.contourArea(contour))
-                area_ratio = area / frame_area
-                if area_ratio < 0.002 or area_ratio > 0.85:
-                    continue
-                rect = cv2.minAreaRect(contour)
-                (cx, cy), (rw, rh), _ = rect
-                if rw <= 0 or rh <= 0:
-                    continue
-                cw, ch = (rw, rh) if rw < rh else (rh, rw)
-                ar = cw / max(ch, 1.0)
-                if not (0.48 <= ar <= 0.95):
-                    continue
-                center = np.array([cx, cy], dtype=np.float32)
-                center_score = max(0.0, 1.0 - float(np.linalg.norm(center - frame_center)) / frame_diag * 2.0)
-                aspect_score = max(0.0, 1.0 - abs(ar - target_aspect) / 0.30)
-                rect_area_ratio = float(cw * ch) / frame_area
-                if rect_area_ratio < 0.008 or rect_area_ratio > 0.78:
-                    continue
-                size_score = (
-                    1.0 if 0.04 <= rect_area_ratio <= 0.55
-                    else max(0.0, 1.0 - abs(rect_area_ratio - 0.28) / 0.50)
-                )
-                # Edge-only contours can have a small filled area even when
-                # their rotated bounds describe a complete card. Use fill as
-                # weak evidence rather than a hard gate.
-                fill_score = min(1.0, area / max(1.0, cw * ch) / 0.45)
-                pts = eng.order_points(cv2.boxPoints(rect).astype(np.float32))
-                candidates.append({
-                    "score": (
-                        aspect_score * 0.38
-                        + center_score * 0.27
-                        + size_score * 0.20
-                        + fill_score * 0.15
-                    ),
-                    "area": rect_area_ratio * frame_area,
-                    "pts": pts,
-                    "center": center,
-                    "rectangularity": fill_score,
-                })
-                # Keep only a few fallback candidates; normal contour detection is preferred.
-                if len(candidates) >= 5:
-                    break
 
         if not candidates:
             largest_area = max(
@@ -2169,39 +2141,64 @@ class ScannerWindow(QMainWindow):
                 default=0.0,
             )
             self.last_detector_diagnostic = (
-                f"frame={w}x{h}; contours={len(contours)}; "
-                f"largest_contour={largest_area / frame_area:.3%} of frame; "
-                "no portrait card candidate passed geometry checks"
+                f"raw_frame={raw_w}x{raw_h}; detect_frame={work_w}x{work_h}; "
+                f"contours={len(contours)}; largest_contour={largest_area / frame_area:.3%}; "
+                "no card candidate passed aspect/edge/size scoring"
             )
             return None, None
 
-        candidates.sort(key=lambda c: c["score"], reverse=True)
-        self.last_detector_diagnostic = (
-            f"frame={w}x{h}; candidates={len(candidates)}; "
-            f"selected_area={candidates[0]['area'] / frame_area:.3%}; "
-            f"selected_score={candidates[0]['score']:.3f}"
+        candidates.sort(
+            key=lambda item: (
+                item["score"],
+                -float(np.linalg.norm(item["center"] - frame_center)),
+            ),
+            reverse=True,
         )
         best = candidates[0]
 
-        # If the top candidate is a large enclosing shape and a good smaller
-        # quadrilateral sits inside it, prefer the inner candidate.
-        for alt in candidates[1:8]:
-            if alt["area"] >= best["area"] * 0.45:
-                continue
-            inside = cv2.pointPolygonTest(best["pts"].astype(np.float32), tuple(alt["center"]), False) >= 0
-            if inside and alt["score"] >= best["score"] - 0.06:
-                best = alt
-                break
+        # Convert the detected corners back into the raw camera frame.
+        best_pts = best["pts"].astype(np.float32) / max(detector_scale, 1e-6)
+        top_width = float(np.linalg.norm(best_pts[1] - best_pts[0]))
+        bottom_width = float(np.linalg.norm(best_pts[2] - best_pts[3]))
+        left_height = float(np.linalg.norm(best_pts[3] - best_pts[0]))
+        right_height = float(np.linalg.norm(best_pts[2] - best_pts[1]))
+        crop_width = max(2.0, (top_width + bottom_width) / 2.0)
+        crop_height = max(2.0, (left_height + right_height) / 2.0)
+        crop_aspect = crop_width / crop_height
 
-        best_pts = best["pts"]
-        width = max(2, int(round((np.linalg.norm(best_pts[1]-best_pts[0]) + np.linalg.norm(best_pts[2]-best_pts[3])) / 2.0)))
-        height = max(2, int(round((np.linalg.norm(best_pts[3]-best_pts[0]) + np.linalg.norm(best_pts[2]-best_pts[1])) / 2.0)))
-        # Normalize every card to a consistent portrait size for OCR/hash matching.
-        target_w = 720
-        target_h = max(960, int(round(target_w * height / max(width, 1))))
-        dst = np.float32([[0,0],[target_w-1,0],[target_w-1,target_h-1],[0,target_h-1]])
-        matrix = cv2.getPerspectiveTransform(best_pts, dst)
-        warped = cv2.warpPerspective(frame, matrix, (target_w, target_h), flags=cv2.INTER_CUBIC)
+        # This final guard prevents malformed/tall strips from ever reaching OCR.
+        if not (0.55 <= crop_aspect <= 0.86):
+            self.last_detector_diagnostic = (
+                f"raw_frame={raw_w}x{raw_h}; selected_aspect={crop_aspect:.3f}; "
+                "rejected invalid rectified card geometry"
+            )
+            return None, None
+
+        target_width = 720
+        target_height = int(round(target_width / crop_aspect))
+        if not (840 <= target_height <= 1310):
+            self.last_detector_diagnostic = (
+                f"raw_frame={raw_w}x{raw_h}; proposed_crop={target_width}x{target_height}; "
+                "rejected implausible crop dimensions"
+            )
+            return None, None
+
+        destination = np.float32([
+            [0, 0],
+            [target_width - 1, 0],
+            [target_width - 1, target_height - 1],
+            [0, target_height - 1],
+        ])
+        transform = cv2.getPerspectiveTransform(best_pts, destination)
+        warped = cv2.warpPerspective(
+            frame, transform, (target_width, target_height), flags=cv2.INTER_CUBIC
+        )
+        self.last_detector_diagnostic = (
+            f"raw_frame={raw_w}x{raw_h}; detect_frame={work_w}x{work_h}; "
+            f"contours={len(contours)}; candidates={len(candidates)}; "
+            f"crop={target_width}x{target_height}; aspect={crop_aspect:.3f}; "
+            f"score={best['score']:.3f}; edge={best['edge_score']:.3f}"
+        )
         return warped, best_pts
 
     def show_cv_frame(self, frame):
