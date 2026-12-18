@@ -86,6 +86,60 @@ SERVER_SESSION = requests.Session()
 SESSION_USERNAME = ""
 SESSION_CSRF_TOKEN = ""
 SESSION_AUTHENTICATED = False
+DEBUG_MODE = os.environ.get("MTG_SCANNER_DEBUG", "0").strip().lower() in {"1", "true", "yes", "on"}
+_DEBUG_CALLBACK = None
+
+
+def set_debug_mode(enabled: bool, callback=None) -> None:
+    """Enable safe diagnostic events and optionally forward them to the UI."""
+    global DEBUG_MODE, _DEBUG_CALLBACK
+    DEBUG_MODE = bool(enabled)
+    _DEBUG_CALLBACK = callback
+
+
+def _safe_debug_url(value: str) -> str:
+    """Return URL origin/path only; never include query strings or credentials."""
+    try:
+        parsed = urlsplit(str(value or ""))
+        host = parsed.hostname or ""
+        if parsed.port:
+            host = f"{host}:{parsed.port}"
+        return f"{parsed.scheme}://{host}{parsed.path}"
+    except Exception:
+        return "<unavailable>"
+
+
+def debug_event(message: str) -> None:
+    """Write opt-in diagnostic details without secrets or authentication values."""
+    if not DEBUG_MODE:
+        return
+    safe_message = str(message or "").replace("\\n", " ").strip()
+    line = f"[DEBUG] {safe_message}"
+    print(line, flush=True)
+    callback = _DEBUG_CALLBACK
+    if callback is not None:
+        try:
+            callback(safe_message)
+        except Exception:
+            pass
+
+
+def _debug_response(stage: str, response) -> None:
+    if not DEBUG_MODE:
+        return
+    history = getattr(response, "history", []) or []
+    redirects = []
+    for item in history:
+        redirects.append(
+            f"{getattr(item, 'status_code', '?')}->{_safe_debug_url(getattr(item, 'url', ''))}"
+        )
+    final_url = _safe_debug_url(getattr(response, "url", ""))
+    cookie_names = sorted({cookie.name for cookie in SERVER_SESSION.cookies if cookie.name})
+    debug_event(
+        f"{stage}: HTTP {getattr(response, 'status_code', '?')}; "
+        f"final={final_url}; redirects={redirects or 'none'}; "
+        f"cookie_names={cookie_names or 'none'}"
+    )
 
 
 def _access_headers():
@@ -202,10 +256,16 @@ def server_request(method: str, path: str, **kwargs):
         if not SESSION_CSRF_TOKEN:
             raise RuntimeError("CardScanner session has no CSRF token; sign in again")
         headers["X-CSRFToken"] = SESSION_CSRF_TOKEN
-    response = SERVER_SESSION.request(
-        method.upper(), f"{SERVER_URL}{path}", headers=headers,
-        timeout=timeout, **kwargs
-    )
+    debug_event(f"API request start: {method.upper()} {SERVER_URL}{path}")
+    try:
+        response = SERVER_SESSION.request(
+            method.upper(), f"{SERVER_URL}{path}", headers=headers,
+            timeout=timeout, **kwargs
+        )
+        _debug_response(f"API {method.upper()} {path}", response)
+    except Exception as exc:
+        debug_event(f"API {method.upper()} {path} raised {type(exc).__name__}: {exc}")
+        raise
     if response.status_code == 401:
         clear_server_session()
     return response
@@ -241,18 +301,21 @@ def login_to_server(username: str, password: str) -> dict:
     SESSION_CSRF_TOKEN = ""
     SESSION_AUTHENTICATED = False
     headers = _access_headers()
+    debug_event(f"Login started for selected server {_safe_debug_url(SERVER_URL)}")
     csrf_pattern = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
     try:
         login_page = SERVER_SESSION.get(
             f"{SERVER_URL}/login", headers=headers, timeout=REQUEST_TIMEOUT
         )
         login_page.raise_for_status()
+        _debug_response("GET /login", login_page)
         if urlsplit(login_page.url).path.rstrip("/") != "/login":
             raise RuntimeError(
                 f"Expected the CardScanner login page at {SERVER_URL}, "
                 f"but the server redirected to {login_page.url}."
             )
         match = re.search(csrf_pattern, login_page.text, flags=re.IGNORECASE)
+        debug_event(f"Login page CSRF marker present={bool(match)}; token value redacted")
         if not match:
             raise RuntimeError(
                 "The server login page did not provide its CSRF token. "
@@ -274,6 +337,7 @@ def login_to_server(username: str, password: str) -> dict:
             allow_redirects=True,
         )
         login.raise_for_status()
+        _debug_response("POST /login", login)
         if urlsplit(login.url).path.rstrip("/") == "/login":
             detail = _login_page_error(login)
             if not detail:
@@ -284,6 +348,7 @@ def login_to_server(username: str, password: str) -> dict:
             f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT
         )
         scanner_page.raise_for_status()
+        _debug_response("GET /scanner/mobile/", scanner_page)
         if urlsplit(scanner_page.url).path.rstrip("/") == "/login":
             detail = _login_page_error(scanner_page)
             raise RuntimeError(
@@ -297,11 +362,13 @@ def login_to_server(username: str, password: str) -> dict:
 
         # Verify the authenticated scanner API before marking or persisting the
         # desktop session. A login-page CSRF token alone is not proof of login.
+        debug_event("Checking authenticated scanner options endpoint")
         response = SERVER_SESSION.get(
             f"{SERVER_URL}/api/scanner/mobile/options",
             headers=headers,
             timeout=REQUEST_TIMEOUT,
         )
+        _debug_response("GET /api/scanner/mobile/options", response)
         if response.status_code == 401:
             raise RuntimeError(
                 "CardScanner rejected the login session (HTTP 401). "
@@ -326,6 +393,7 @@ def login_to_server(username: str, password: str) -> dict:
         SESSION_CSRF_TOKEN = csrf.group(1)
         SESSION_AUTHENTICATED = True
         _persist_server_session()
+        debug_event("Login successful; per-server session saved with owner-only permissions")
         return {
             "success": True,
             "username": SESSION_USERNAME,
@@ -333,6 +401,7 @@ def login_to_server(username: str, password: str) -> dict:
             "locations": data.get("locations", data.get("storage_locations", [])) or [],
         }
     except Exception as exc:
+        debug_event(f"Login failed: {type(exc).__name__}: {exc}")
         clear_server_session()
         return {"success": False, "error": str(exc)}
 
@@ -340,13 +409,17 @@ def login_to_server(username: str, password: str) -> dict:
 def restore_server_session() -> dict:
     """Validate a previously saved session before allowing access to server data."""
     global SESSION_AUTHENTICATED, SESSION_CSRF_TOKEN, SESSION_USERNAME
+    debug_event(f"Checking saved session for {_safe_debug_url(SERVER_URL)}")
     if not _load_saved_server_session() or not SERVER_URL:
+        debug_event("No usable saved session cookie was found for this server")
         return {"success": False, "error": "No saved CardScanner account session."}
+    debug_event("Saved session cookie loaded; validating it against the server")
     headers = _access_headers()
     csrf_pattern = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
     try:
         page = SERVER_SESSION.get(f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT)
         page.raise_for_status()
+        _debug_response("GET /scanner/mobile/ (restore session)", page)
         csrf = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
         if not csrf:
             raise RuntimeError("Saved session has expired; please sign in again.")
@@ -354,6 +427,7 @@ def restore_server_session() -> dict:
         response = SERVER_SESSION.get(
             f"{SERVER_URL}/api/scanner/mobile/options", headers=headers, timeout=REQUEST_TIMEOUT
         )
+        _debug_response("GET /api/scanner/mobile/options (restore session)", response)
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict) or data.get("success") is not True:
@@ -363,6 +437,7 @@ def restore_server_session() -> dict:
         _persist_server_session()
         return {"success": True, "username": SESSION_USERNAME}
     except Exception as exc:
+        debug_event(f"Saved session validation failed: {type(exc).__name__}: {exc}")
         clear_server_session()
         return {"success": False, "error": str(exc)}
 
@@ -372,6 +447,7 @@ def configure_server_url(value: str, *, restore_session: bool = True) -> dict:
     global SERVER_URL, SESSION_FILE, SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
     normalized = _normalize_server_url(value)
     changed = normalized != SERVER_URL
+    debug_event(f"Server selection requested: {_safe_debug_url(normalized) if normalized else 'local-only'}")
     if changed:
         SERVER_URL = normalized
         SESSION_FILE = _session_file_for_server(SERVER_URL)
