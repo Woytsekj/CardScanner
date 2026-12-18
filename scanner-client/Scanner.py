@@ -224,6 +224,11 @@ class ScannerWindow(QMainWindow):
         self.capture = None
         self.selected_camera_source = None
         self.camera_settings = QSettings("Woytsekj", "CardScannerDesktop")
+        # Enable a remembered debug session before restoring auth or syncing so
+        # startup requests are captured before the Qt debug panel is constructed.
+        eng.set_debug_mode(
+            self.camera_settings.value("debug_mode", False, type=bool)
+        )
         saved_server_url = self.camera_settings.value("server_url", None)
         if saved_server_url is not None:
             try:
@@ -638,6 +643,8 @@ class ScannerWindow(QMainWindow):
             self.append_debug_log,
         )
         if self.debug_mode_checkbox.isChecked():
+            for entry in eng.get_debug_history():
+                self.append_debug_log(entry)
             self.append_debug_log(
                 f"Debug mode enabled; active server={eng.SERVER_URL or 'local-only'}; "
                 f"saved session present={bool(eng.SESSION_AUTHENTICATED)}"
