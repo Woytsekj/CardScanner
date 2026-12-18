@@ -93,6 +93,12 @@ The selected server publishes an authenticated manifest for `mtg_art_hashes.db` 
 
 The art catalog download is a consistent SQLite snapshot of the selected server's `mtg_art_hashes.db`, including committed WAL contents. The manifest reports its file modification time, printing row count, and non-empty image-hash count. The export is a snapshot of the existing catalog, not a generator: the server must still have a process that builds/refreshes image hashes. The current repository does not include a scheduled art-hash rebuild job. TCGCSV prices continue to be refreshed by the server's existing updater.
 
+### Desktop sign-in diagnostics
+
+The sign-in dialog includes a password visibility toggle. The desktop scanner also provides an opt-in **Debug mode** checkbox below the connection status. Enable it before selecting a server or signing in to see timestamped server-selection, saved-session validation, login redirect, authenticated scanner API, and catalog-sync events in the in-app log and launch terminal.
+
+Debug output intentionally omits passwords, cookie values, and CSRF token values. It may include the selected server URL, request paths, HTTP response codes, and the authenticated username after a successful login. Review the log before sharing it, and do not share credentials or session files.
+
 ### Desktop Card Review and manual entry
 
 The desktop **Card Review** sidebar is used for both scanned cards and manual entry. After a scan, it shows the title OCR result and any set-code / collector-number guesses read from the card footer. The printing list updates as the editable name, set, and collector fields change. While the scanner is idle, type a card name in the same sidebar to search manually; there is no separate Manual Add dialog.
