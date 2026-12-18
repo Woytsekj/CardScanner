@@ -15,7 +15,7 @@ from PySide6.QtGui import QImage, QPixmap, QFont, QKeyEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
-    QGridLayout, QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget
+    QPlainTextEdit, QSizePolicy, QSpinBox, QSplitter, QVBoxLayout, QWidget
 )
 
 import scanner_engine as eng
@@ -201,22 +201,64 @@ class ScannerWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("MTG Card Scanner")
-        self.resize(1280, 900)
-        self.setMinimumSize(1000, 940)
+        self.resize(1440, 940)
+        self.setMinimumSize(900, 700)
         self.setStyleSheet("""
-            QMainWindow, QWidget { background:#111; color:#f1f1f1; }
-            QLabel { color:#f1f1f1; }
-            QComboBox, QPushButton, QSpinBox, QDoubleSpinBox, QLineEdit {
-                min-height:44px; border-radius:7px; border:1px solid #454545;
-                background:#242424; color:#f1f1f1; padding:0 12px; font-size:16px;
+            QMainWindow, QWidget { background:#09111f; color:#e9f2ff; }
+            QLabel { color:#e9f2ff; }
+            QLabel#brandTitle { color:#e9f2ff; font-size:22px; font-weight:800; }
+            QLabel#brandSubtitle { color:#39bde8; font-size:10px; font-weight:800; letter-spacing:1px; }
+            QLabel#eyebrow { color:#9eb2cc; font-size:10px; font-weight:700; }
+            QLabel#sectionHeading { color:#e9f2ff; font-size:14px; font-weight:800; }
+            QLabel#muted { color:#9eb2cc; }
+            QFrame#panel, QFrame#reviewPanel {
+                background:#111d31; border:1px solid #304765; border-radius:10px;
             }
-            QCheckBox { color:#f1f1f1; font-size:17px; spacing:10px; padding:8px; }
-            QCheckBox::indicator { width:24px; height:24px; }
-            QComboBox:hover, QPushButton:hover { border-color:#6a6a6a; }
-            QPushButton#primary { background:#208a5b; border-color:#2ca86f; font-weight:700; }
-            QPushButton#danger { background:#5b2929; border-color:#8c4444; }
-            QPushButton:disabled { color:#777; background:#1b1b1b; }
-            QFrame#panel { background:#1a1a1a; border:1px solid #353535; border-radius:10px; }
+            QComboBox, QPushButton, QSpinBox, QDoubleSpinBox, QLineEdit {
+                min-height:40px; border-radius:6px; border:1px solid #39516f;
+                background:#17263d; color:#e9f2ff; padding:0 11px; font-size:14px;
+                selection-background-color:#148b76;
+            }
+            QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover, QLineEdit:hover,
+            QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QLineEdit:focus {
+                border-color:#39bde8;
+            }
+            QComboBox::drop-down { border:0; width:28px; }
+            QComboBox QAbstractItemView {
+                background:#111d31; color:#e9f2ff; border:1px solid #39516f;
+                selection-background-color:#1a4b57; outline:0;
+            }
+            QPushButton {
+                background:#1a2a43; color:#e9f2ff; border:1px solid #39516f;
+                border-radius:6px; padding:7px 12px; font-size:14px; font-weight:600;
+            }
+            QPushButton:hover { background:#243a59; border-color:#39bde8; }
+            QPushButton:pressed { background:#10263a; }
+            QPushButton#primary {
+                background:#148b76; border-color:#20a58e; color:#ffffff; font-weight:800;
+            }
+            QPushButton#primary:hover { background:#18a28a; border-color:#39bde8; }
+            QPushButton#danger { background:#63353e; border-color:#8f4d59; }
+            QPushButton#danger:hover { background:#7a3d49; border-color:#e06470; }
+            QPushButton:disabled { color:#74869e; background:#172338; border-color:#2a3e59; }
+            QCheckBox { color:#e9f2ff; font-size:14px; spacing:9px; padding:5px; }
+            QCheckBox::indicator { width:20px; height:20px; }
+            QCheckBox::indicator:unchecked { background:#17263d; border:1px solid #49617f; border-radius:4px; }
+            QCheckBox::indicator:checked { background:#148b76; border:1px solid #39bde8; border-radius:4px; }
+            QListWidget {
+                background:#0d1828; color:#e9f2ff; border:1px solid #304765;
+                border-radius:6px; padding:3px; font-size:12px;
+            }
+            QListWidget::item { padding:7px; border-radius:4px; min-height:34px; }
+            QListWidget::item:hover { background:#172c45; }
+            QListWidget::item:selected { background:#1a4b57; color:#ffffff; border-left:3px solid #39bde8; }
+            QPlainTextEdit {
+                background:#07101e; color:#b9d8ce; border:1px solid #304765;
+                border-radius:6px; font-family:monospace; font-size:11px;
+            }
+            QSplitter::handle { background:#243a59; }
+            QSplitter::handle:hover { background:#39bde8; }
+            QToolTip { background:#1a2a43; color:#e9f2ff; border:1px solid #39516f; padding:5px; }
         """)
 
         self.setFocusPolicy(Qt.StrongFocus)
@@ -285,43 +327,56 @@ class ScannerWindow(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(18, 18, 18, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(10)
+
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        brand_title = QLabel("CardScanner")
+        brand_title.setObjectName("brandTitle")
+        brand_subtitle = QLabel("DESKTOP SCANNER")
+        brand_subtitle.setObjectName("brandSubtitle")
+        header.addWidget(brand_title)
+        header.addWidget(brand_subtitle, alignment=Qt.AlignBottom)
+        header.addStretch(1)
+        header_note = QLabel("CAMERA  ·  PRINTING REVIEW")
+        header_note.setObjectName("eyebrow")
+        header.addWidget(header_note)
+        root.addLayout(header)
 
         scan_workspace = QHBoxLayout()
         scan_workspace.setSpacing(12)
 
         self.video_label = QLabel(alignment=Qt.AlignCenter)
-        self.video_label.setMinimumSize(480, 360)
-        self.video_label.setStyleSheet("background:#090909; border:1px solid #3a3a3a; border-radius:10px;")
+        self.video_label.setMinimumSize(360, 270)
+        self.video_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.video_label.setStyleSheet("background:#07101e; border:1px solid #304765; border-radius:10px;")
         scan_workspace.addWidget(self.video_label, 3)
 
         review_panel = QFrame()
         review_panel.setObjectName("reviewPanel")
-        review_panel.setMinimumWidth(330)
-        review_panel.setMaximumWidth(430)
-        review_panel.setStyleSheet(
-            "QFrame#reviewPanel { background:#191919; border:1px solid #454545; border-radius:10px; }"
-        )
+        review_panel.setMinimumWidth(290)
+        review_panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         review_layout = QVBoxLayout(review_panel)
         review_layout.setContentsMargins(14, 14, 14, 14)
         review_layout.setSpacing(8)
 
         review_heading = QLabel("CARD REVIEW")
-        review_heading.setFont(QFont("Sans Serif", 18, QFont.Weight.Bold))
+        review_heading.setObjectName("brandTitle")
+        review_heading.setFont(QFont("Sans Serif", 17, QFont.Weight.Bold))
         review_layout.addWidget(review_heading)
 
         self.review_image_label = QLabel("Scan a card to preview its printing")
         self.review_image_label.setAlignment(Qt.AlignCenter)
         self.review_image_label.setFixedSize(150, 208)
         self.review_image_label.setStyleSheet(
-            "background:#101010; border:1px solid #3a3a3a; border-radius:8px; color:#999;"
+            "background:#07101e; border:1px solid #304765; border-radius:8px; color:#9eb2cc;"
         )
         review_layout.addWidget(self.review_image_label, alignment=Qt.AlignHCenter)
 
         self.review_ocr_label = QLabel("OCR name guess will appear here.")
         self.review_ocr_label.setWordWrap(True)
-        self.review_ocr_label.setStyleSheet("color:#c8c8c8; font-size:13px;")
+        self.review_ocr_label.setStyleSheet("color:#c4d3e7; font-size:12px;")
         review_layout.addWidget(self.review_ocr_label)
 
         review_layout.addWidget(QLabel("Card name"))
@@ -361,26 +416,22 @@ class ScannerWindow(QMainWindow):
 
         self.review_detail_label = QLabel("No printing selected. Scan a card to begin.")
         self.review_detail_label.setWordWrap(True)
-        self.review_detail_label.setStyleSheet("color:#c8c8c8; font-size:13px;")
+        self.review_detail_label.setStyleSheet("color:#c4d3e7; font-size:12px;")
         review_layout.addWidget(self.review_detail_label)
 
         matches_heading = QLabel("PRINTING MATCHES")
-        matches_heading.setStyleSheet("color:#c8c8c8; font-size:13px; font-weight:700;")
+        matches_heading.setObjectName("sectionHeading")
         review_layout.addWidget(matches_heading)
         search_hint = QLabel(
             "Live search works for scans and manual entry. Results use set/collector OCR and artwork hash scores."
         )
         search_hint.setWordWrap(True)
-        search_hint.setStyleSheet("color:#a9a9a9; font-size:11px;")
+        search_hint.setStyleSheet("color:#9eb2cc; font-size:11px;")
         review_layout.addWidget(search_hint)
 
         self.review_results = QListWidget()
         self.review_results.setMinimumHeight(120)
-        self.review_results.setStyleSheet(
-            "QListWidget { background:#151515; border:1px solid #3a3a3a; font-size:12px; }"
-            "QListWidget::item { padding:6px; min-height:34px; }"
-            "QListWidget::item:selected { background:#285744; }"
-        )
+        self.review_results.setStyleSheet("")
         self.review_results.currentItemChanged.connect(self.on_review_search_selection_changed)
         self.review_results.itemDoubleClicked.connect(
             lambda _item: self.apply_selected_review_printing()
@@ -408,15 +459,16 @@ class ScannerWindow(QMainWindow):
 
         self.status_label = QLabel(self.status_text)
         self.status_label.setWordWrap(True)
-        self.status_label.setFont(QFont("Sans Serif", 21, QFont.Weight.Bold))
-        self.status_label.setMinimumHeight(58)
+        self.status_label.setObjectName("statusLabel")
+        self.status_label.setFont(QFont("Sans Serif", 16, QFont.Weight.Bold))
+        self.status_label.setMinimumHeight(44)
         panel_layout.addWidget(self.status_label)
 
         camera_row = QHBoxLayout()
         camera_title = QLabel("Camera source")
-        camera_title.setStyleSheet("color:#aaa; font-size:15px;")
+        camera_title.setStyleSheet("color:#9eb2cc; font-size:13px; font-weight:700;")
         self.camera_combo = QComboBox()
-        self.camera_combo.setMinimumWidth(320)
+        self.camera_combo.setMinimumWidth(210)
         self.camera_combo.currentIndexChanged.connect(self.on_camera_selected)
         self.refresh_cameras_button = QPushButton("Refresh cameras")
         self.refresh_cameras_button.clicked.connect(self.refresh_cameras)
@@ -430,7 +482,7 @@ class ScannerWindow(QMainWindow):
 
         zoom_block = QVBoxLayout()
         zoom_title = QLabel("Preview zoom")
-        zoom_title.setStyleSheet("color:#aaa; font-size:15px;")
+        zoom_title.setStyleSheet("color:#9eb2cc; font-size:13px; font-weight:700;")
         zoom_row = QHBoxLayout()
         self.zoom_label = QLabel("1.0×")
         self.zoom_label.setMinimumWidth(55)
@@ -465,18 +517,18 @@ class ScannerWindow(QMainWindow):
         self.vending_panel.setObjectName("vendingPanel")
         self.vending_panel.setStyleSheet("""
             QFrame#vendingPanel {
-                background:#352a16;
-                border:2px solid #bd8b32;
-                border-radius:9px;
+                background:#2c291f;
+                border:1px solid #927b45;
+                border-radius:8px;
             }
             QFrame#vendingPanel QLabel {
-                color:#ffd777;
+                color:#f2d58a;
                 font-size:13px;
                 font-weight:800;
                 border:0;
             }
             QFrame#vendingPanel QCheckBox {
-                color:#fff0c2;
+                color:#fff4d6;
                 font-size:18px;
                 font-weight:800;
                 spacing:12px;
@@ -486,13 +538,13 @@ class ScannerWindow(QMainWindow):
             QFrame#vendingPanel QCheckBox::indicator {
                 width:32px;
                 height:32px;
-                border:2px solid #d5aa56;
+                border:2px solid #c3a45c;
                 border-radius:5px;
-                background:#17130c;
+                background:#171a22;
             }
             QFrame#vendingPanel QCheckBox::indicator:checked {
-                background:#e0a52e;
-                border:2px solid #ffe1a0;
+                background:#c69a3d;
+                border:2px solid #f2d58a;
             }
         """)
         vending_layout = QVBoxLayout(self.vending_panel)
@@ -515,11 +567,11 @@ class ScannerWindow(QMainWindow):
 
         server_row = QHBoxLayout()
         server_label = QLabel("Server URL")
-        server_label.setStyleSheet("color:#aaa; font-size:15px;")
+        server_label.setStyleSheet("color:#9eb2cc; font-size:13px; font-weight:700;")
         self.server_combo = QComboBox()
         self.server_combo.setEditable(True)
         self.server_combo.setInsertPolicy(QComboBox.NoInsert)
-        self.server_combo.setMinimumWidth(320)
+        self.server_combo.setMinimumWidth(220)
         self.server_combo.setToolTip(
             "Choose a previously used CardScanner server or enter another server URL. "
             "Each server keeps a separate login session and offline queue."
@@ -595,7 +647,7 @@ class ScannerWindow(QMainWindow):
         panel_layout.addWidget(self.hotkey_label)
 
         self.connection_label = QLabel()
-        self.connection_label.setStyleSheet("color:#9ad8b8; font-size:14px;")
+        self.connection_label.setStyleSheet("color:#7ed8bb; font-size:13px;")
         panel_layout.addWidget(self.connection_label)
 
         debug_controls = QHBoxLayout()
@@ -625,26 +677,28 @@ class ScannerWindow(QMainWindow):
         self.debug_log_view.setPlaceholderText(
             "Enable Debug mode, then retry sign-in. Redacted request/response details will appear here."
         )
-        self.debug_log_view.setStyleSheet(
-            "QPlainTextEdit { background:#080808; color:#b8d8c2; "
-            "border:1px solid #3a3a3a; border-radius:6px; "
-            "font-family:monospace; font-size:12px; }"
-        )
-        self.debug_log_view.setMaximumHeight(170)
+        self.debug_log_view.setStyleSheet("")
+        self.debug_log_view.setMaximumHeight(150)
         self.debug_log_view.setVisible(self.debug_mode_checkbox.isChecked())
-        # Keep Card Review in a full-height right column. The video and the
-        # scanner controls occupy the left column, so the review panel no longer
-        # needs its own scroll area and can use the entire workspace height.
-        workspace_layout = QGridLayout()
-        workspace_layout.setSpacing(12)
-        workspace_layout.addLayout(scan_workspace, 0, 0)
-        workspace_layout.addWidget(panel, 1, 0)
-        workspace_layout.addWidget(review_panel, 0, 1, 2, 1)
-        workspace_layout.setColumnStretch(0, 4)
-        workspace_layout.setColumnStretch(1, 1)
-        workspace_layout.setRowStretch(0, 3)
-        workspace_layout.setRowStretch(1, 2)
-        root.addLayout(workspace_layout, 1)
+        # A draggable splitter gives the camera workspace and Card Review
+        # independent responsive widths while preserving the full-height sidebar.
+        left_column = QWidget()
+        left_layout = QVBoxLayout(left_column)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(10)
+        left_layout.addLayout(scan_workspace, 3)
+        left_layout.addWidget(panel, 2)
+
+        self.workspace_splitter = QSplitter(Qt.Horizontal)
+        self.workspace_splitter.setObjectName("workspaceSplitter")
+        self.workspace_splitter.setHandleWidth(7)
+        self.workspace_splitter.setChildrenCollapsible(False)
+        self.workspace_splitter.addWidget(left_column)
+        self.workspace_splitter.addWidget(review_panel)
+        self.workspace_splitter.setStretchFactor(0, 5)
+        self.workspace_splitter.setStretchFactor(1, 2)
+        self.workspace_splitter.setSizes([980, 400])
+        root.addWidget(self.workspace_splitter, 1)
         root.addWidget(self.debug_log_view)
 
         eng.set_debug_mode(
@@ -1141,22 +1195,22 @@ class ScannerWindow(QMainWindow):
                 self.connection_label.setText(
                     f"CardScanner account: {eng.SESSION_USERNAME} · collection: {self.current_person.get('name')} · offline queue enabled"
                 )
-                self.connection_label.setStyleSheet("color:#9ad8b8; font-size:14px;")
+                self.connection_label.setStyleSheet("color:#7ed8bb; font-size:13px;")
             else:
                 self.connection_label.setText(
                     f"CardScanner account: {eng.SESSION_USERNAME} · no personal collection mapping"
                 )
-                self.connection_label.setStyleSheet("color:#e5a36b; font-size:14px;")
+                self.connection_label.setStyleSheet("color:#f2c45a; font-size:13px;")
         elif eng.SERVER_URL:
             self.auth_button.setText("Sign in to CardScanner")
             self.auth_button.setEnabled(True)
             self.connection_label.setText(f"Not signed in: {eng.SERVER_URL}")
-            self.connection_label.setStyleSheet("color:#e5c98c; font-size:14px;")
+            self.connection_label.setStyleSheet("color:#f2c45a; font-size:13px;")
         else:
             self.auth_button.setText("Server not configured")
             self.auth_button.setEnabled(False)
             self.connection_label.setText("Local mode: scans stay on this computer")
-            self.connection_label.setStyleSheet("color:#c4c4c4; font-size:14px;")
+            self.connection_label.setStyleSheet("color:#9eb2cc; font-size:13px;")
 
     def set_status(self, text):
         self.status_text = str(text)
