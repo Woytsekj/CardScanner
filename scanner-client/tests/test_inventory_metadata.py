@@ -231,7 +231,7 @@ class ScannerMetadataTests(unittest.TestCase):
             "account_username": "alice",
             "payload": {"scan_id": "other-server-1"},
         }
-        Path(self.eng.QUEUE_FILE).write_text(json.dumps(record) + "\\n", encoding="utf-8")
+        Path(self.eng.QUEUE_FILE).write_text(json.dumps(record) + "\n", encoding="utf-8")
         with patch.object(self.eng, "post_remote_scan", side_effect=AssertionError("must not cross server boundaries")):
             self.assertEqual(self.eng.flush_pending_queue(), 0)
         remaining = [
