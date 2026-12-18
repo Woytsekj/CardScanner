@@ -1596,6 +1596,9 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
     candidate_printings = []
     scanned_name = ""
     global LAST_OCR_NAME_GUESS, LAST_OCR_NAME_SCORE
+    global LAST_OCR_SET_GUESS, LAST_OCR_COLLECTOR_GUESS
+    LAST_OCR_SET_GUESS = ""
+    LAST_OCR_COLLECTOR_GUESS = ""
     best_name, title_score, best_ocr = _read_best_title(bgr_card_crop)
     scanned_name = best_ocr or _normalize_ocr_text(best_name)
     best_printings = cards_by_name.get(str(best_name or "").strip().lower(), [])
@@ -1623,10 +1626,10 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
         else:
             print(f"[OCR] '{scanned_name}' best candidate '{best_name}' only ({title_score:.1f}%), using broader matching.")
 
-    # Read the lower edge for set / rarity / collector information only when
-    # the title could refer to multiple printings. This removes a full EasyOCR
-    # pass for uniquely named cards while preserving the metadata needed for
-    # common names such as Forest, Island, Plains, etc.
+    # Read the lower edge on every scan so the review UI can show the OCR's
+    # best set and collector guesses even when the card name is unique. The
+    # footer is a small targeted crop; these guesses are evidence for review,
+    # not proof of a printing.
     raw_bottom_text = ""
     clean_bottom_text = ""
     words = []
@@ -1635,7 +1638,7 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
     detected_artist = None
     unique_sets = {str(c["set"]).lower() for c in all_hashes_flat}
 
-    if len(candidate_printings) > 1 or title_score < 93.0:
+    if h > 0 and w > 0:
         bottom_y1, bottom_y2 = int(h * 0.87), int(h * 0.998)
         bottom_x1, bottom_x2 = int(w * 0.01), int(w * 0.99)
         bottom_crop = bgr_card_crop[bottom_y1:bottom_y2, bottom_x1:bottom_x2]
@@ -1657,6 +1660,8 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
                 detected_sets.append(word)
         detected_collector_num = parse_collector_number(words, raw_bottom_text)
         detected_artist = _guess_artist_from_metadata(clean_bottom_text, words)
+        LAST_OCR_SET_GUESS = str(detected_sets[0]).upper() if detected_sets else ""
+        LAST_OCR_COLLECTOR_GUESS = str(detected_collector_num or "").strip()
 
         # Basic lands and a few promo/secret-lair layouts can defeat the first
         # tiny-text pass. Only pay for the enhanced OCR fallback when we still
