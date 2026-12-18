@@ -430,8 +430,8 @@ class ExpandedCardImageDialog(QDialog):
         super().__init__(parent)
         self.source_pixmap = pixmap
         self.setWindowTitle("Card Review · Expanded Image")
-        self.setMinimumSize(520, 650)
-        self.resize(720, 900)
+        self.setMinimumSize(480, 600)
+        self.resize(640, 820)
         self.setStyleSheet(
             "QDialog { background:#09111f; color:#e9f2ff; } "
             "QLabel { color:#e9f2ff; }"
@@ -1814,7 +1814,7 @@ class ScannerWindow(QMainWindow):
                 print(f"[REVIEW IMAGE] Could not retrieve printing {sid}: {exc}")
 
         if not image_url:
-            self.review_image_label.setPixmap(QPixmap())
+            self.review_image_label.set_source_pixmap(QPixmap())
             self.review_image_label.setText("Printing image unavailable")
             return
         try:
@@ -1832,7 +1832,7 @@ class ScannerWindow(QMainWindow):
             self.review_image_label.set_source_pixmap(pix)
         except Exception as exc:
             print(f"[REVIEW IMAGE] Could not load printing image {sid}: {exc}")
-            self.review_image_label.setPixmap(QPixmap())
+            self.review_image_label.set_source_pixmap(QPixmap())
             self.review_image_label.setText("Printing image unavailable")
 
     def populate_review_panel(
