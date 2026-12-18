@@ -270,7 +270,7 @@ class ScannerWindow(QMainWindow):
         self.scan_block_until = 0.0
         self.space_latched = False
         self.preview_zoom = 1.0
-        self.status_text = "Align a card in the frame, then press Scan Card."
+        self.status_text = "Scan a card, or type a name in Card Review for manual entry."
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -1783,11 +1783,6 @@ class ScannerWindow(QMainWindow):
             if not self.review_active:
                 self.scan_button.setEnabled(True)
                 self.scan_button.blockSignals(False)
-
-    def change_printing(self):
-        """Refresh the inline printing comparison; no modal search dialog is opened."""
-        self.schedule_review_search()
-        self.update_review_search_results()
 
     def save_pending(self):
         if not self.pending_card or not self.review_active:
