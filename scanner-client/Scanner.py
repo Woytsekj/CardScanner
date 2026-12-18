@@ -1818,8 +1818,13 @@ class ScannerWindow(QMainWindow):
         """Load the selected Scryfall printing artwork into the review panel."""
         sid = str((card or {}).get("id") or "").strip()
         if not sid:
-            self.review_image_label.set_source_pixmap(QPixmap())
-            self.review_image_label.setText("No matched printing yet")
+            captured = getattr(self, "captured_card_pixmap", QPixmap())
+            if not captured.isNull():
+                self.review_image_label.setText("")
+                self.review_image_label.set_source_pixmap(captured)
+            else:
+                self.review_image_label.set_source_pixmap(QPixmap())
+                self.review_image_label.setText("No matched printing yet")
             return
         if sid in self.review_image_cache:
             pix = self.review_image_cache[sid]
