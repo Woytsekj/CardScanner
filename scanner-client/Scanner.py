@@ -2771,53 +2771,97 @@ class ScannerWindow(QMainWindow):
         self.scan_button.blockSignals(False)
         self.scan_button.setEnabled(True)
 
-    def _event_hotkey_text(self, event):
-        sequence = QKeySequence(int(event.key()) | int(event.modifiers()))
-        return sequence.toString(QKeySequence.PortableText).casefold()
+    def _configured_hotkey_combination(self, binding):
+        """Return Qt's integer key-combination value for a saved portable shortcut."""
+        try:
+            sequence = QKeySequence.fromString(
+                str(binding or "").strip(),
+                QKeySequence.PortableText,
+            )
+            if sequence.isEmpty():
+                return None
+            return int(sequence[0].toCombined())
+        except Exception:
+            return None
+
+    def _event_hotkey_combination(self, event):
+        """Normalize a live key event to the same representation as QKeySequence."""
+        modifiers = event.modifiers() & (
+            Qt.ShiftModifier
+            | Qt.ControlModifier
+            | Qt.AltModifier
+            | Qt.MetaModifier
+        )
+        return int(event.key()) | int(modifiers)
+
+    def _event_matches_hotkey(self, event, action):
+        configured = self._configured_hotkey_combination(
+            self.hotkeys.get(action, "")
+        )
+        return (
+            configured is not None
+            and self._event_hotkey_combination(event) == configured
+        )
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.KeyRelease:
-            if self._event_hotkey_text(event) == self.hotkeys["scan"].casefold():
+            if self._event_matches_hotkey(event, "scan"):
                 self.space_latched = False
             return super().eventFilter(obj, event)
+
         if event.type() == QEvent.KeyPress:
-            if event.isAutoRepeat():
-                return True
-            # Never let the scanner's global hotkeys interfere with a modal
-            # dialog. This is important for Manual Add: spaces, y/n/f, etc.
-            # must behave as normal text while typing in the search field.
+            # Modal dialogs and text-entry fields keep normal keyboard behavior.
             active_modal = QApplication.activeModalWidget()
             if active_modal is not None:
                 return super().eventFilter(obj, event)
-
-            # Also protect text-entry widgets in the main window.
             if isinstance(obj, QLineEdit):
                 return super().eventFilter(obj, event)
 
-            key = event.key()
-            shortcut = self._event_hotkey_text(event)
-            if shortcut == self.hotkeys["scan"].casefold():
-                # Latch the configured scan key for the complete operation;
-                # one physical press must never queue multiple scans.
-                if self.space_latched or self.scan_busy or time.monotonic() < self.scan_block_until:
+            # Do not swallow unrelated auto-repeat events (for example held
+            # arrows or repeated characters). Only consume repeats of our own
+            # configured shortcuts.
+            is_scan = self._event_matches_hotkey(event, "scan")
+            is_save = self._event_matches_hotkey(event, "save")
+            is_cancel = self._event_matches_hotkey(event, "cancel")
+            is_finish = self._event_matches_hotkey(event, "finish")
+
+            if is_scan:
+                if event.isAutoRepeat():
+                    return True
+                if (
+                    self.space_latched
+                    or self.scan_busy
+                    or time.monotonic() < self.scan_block_until
+                ):
                     self.space_latched = True
                     return True
                 self.space_latched = True
+                self.debug_event("Scan hotkey activated.")
                 self.scan_card()
                 return True
-            if shortcut == self.hotkeys["save"].casefold():
+
+            if is_save:
+                if event.isAutoRepeat():
+                    return True
                 if self.pending_card is not None:
                     self.save_pending()
                     return True
-            if shortcut == self.hotkeys["cancel"].casefold():
+
+            if is_cancel:
+                if event.isAutoRepeat():
+                    return True
                 if self.pending_card is not None or self.review_active:
                     self.cancel_pending()
                     return True
-            if shortcut == self.hotkeys["finish"].casefold():
+
+            if is_finish:
+                if event.isAutoRepeat():
+                    return True
                 if self.pending_card is None and not self.scan_busy:
                     next_index = 1 if not self.is_foil_mode else 0
                     self.finish_combo.setCurrentIndex(next_index)
                     return True
+
         return super().eventFilter(obj, event)
 
     def closeEvent(self, event):
