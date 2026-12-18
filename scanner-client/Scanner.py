@@ -1560,18 +1560,61 @@ class ScannerWindow(QMainWindow):
 
         set_guess, collector_guess = self.review_metadata_guesses()
 
-        # Treat OCR set + collector metadata as search constraints, not merely
-        # ranking hints. Otherwise a name-only local catalog hit (for example,
-        # other Forest printings) prevents the Scryfall fallback from ever
-        # looking up the exact printing that OCR identified.
-        search_terms = [query]
-        if set_guess:
-            search_terms.append(set_guess)
-        if collector_guess:
-            search_terms.append(collector_guess)
-        search_query = " ".join(search_terms)
+        # OCR hints can be incomplete or truncated (for example, 438 read as
+        # 43). Search the strict OCR combination first, but progressively relax
+        # the filters and include the current recognition candidate so a bad
+        # footer read never hides a plausible printing.
+        pending_candidate = getattr(self, "pending_card", None)
+        candidate_matches_name = (
+            isinstance(pending_candidate, dict)
+            and re.sub(r"[^a-z0-9]", "", str(pending_candidate.get("name") or "").casefold())
+            == re.sub(r"[^a-z0-9]", "", query.casefold())
+        )
+        if not candidate_matches_name:
+            pending_candidate = None
 
-        cards = search_manual_printings(search_query, 40)
+        candidate_set = (
+            str(pending_candidate.get("set") or "").strip().upper()
+            if pending_candidate else self.review_set_edit.text().strip().upper()
+        )
+        candidate_collector = (
+            str(pending_candidate.get("collector_number") or "").strip()
+            if pending_candidate else ""
+        )
+        search_queries = eng.build_printing_search_queries(
+            query,
+            ocr_set_code=set_guess,
+            ocr_collector_number=collector_guess,
+            candidate_set_code=candidate_set,
+            candidate_collector_number=candidate_collector,
+        )
+
+        cards_by_key = {}
+        for search_query in search_queries:
+            try:
+                found_cards = search_manual_printings(search_query, 40)
+            except Exception as exc:
+                print(f"[PRINTING SEARCH] Query failed for {search_query!r}: {exc}")
+                continue
+            for card in found_cards:
+                key = str(card.get("id") or "").strip() or (
+                    str(card.get("name") or "").casefold(),
+                    str(card.get("set") or "").casefold(),
+                    str(card.get("collector_number") or "").casefold(),
+                )
+                cards_by_key[key] = card
+
+        # Keep the auto-recognized same-name printing available even if the
+        # catalog search was narrowed by a bad OCR value or a missing export.
+        if pending_candidate:
+            candidate_key = str(pending_candidate.get("id") or "").strip() or (
+                str(pending_candidate.get("name") or "").casefold(),
+                str(pending_candidate.get("set") or "").casefold(),
+                str(pending_candidate.get("collector_number") or "").casefold(),
+            )
+            cards_by_key.setdefault(candidate_key, pending_candidate)
+
+        cards = list(cards_by_key.values())
         image_distances = eng.score_printing_candidates(
             getattr(self, "pending_scan_hashes", None), cards
         )
@@ -1608,6 +1651,17 @@ class ScannerWindow(QMainWindow):
             )
 
         cards.sort(key=sort_key)
+        if len(cards) > 40:
+            visible_cards = cards[:40]
+            if pending_candidate:
+                candidate_id = str(pending_candidate.get("id") or "").strip()
+                if candidate_id and not any(
+                    str(card.get("id") or "").strip() == candidate_id
+                    for card in visible_cards
+                ):
+                    visible_cards[-1] = pending_candidate
+                    visible_cards.sort(key=sort_key)
+            cards = visible_cards
         if not cards:
             item = QListWidgetItem(
                 "No printing matches. Try correcting the name or searching again."
