@@ -226,6 +226,8 @@ class CameraPreviewLabel(QLabel):
 
     def set_frame_pixmap(self, pixmap):
         self._frame_pixmap = pixmap if isinstance(pixmap, QPixmap) else QPixmap()
+        if not self._frame_pixmap.isNull():
+            self.setText("")
         self.update()
 
     def reset_view(self):
@@ -348,10 +350,13 @@ class CameraPreviewLabel(QLabel):
         if self._frame_pixmap.isNull():
             super().paintEvent(event)
             return
+        # Let QLabel/QSS paint the panel background and border first, then
+        # draw the zoomable frame inside the content area.
+        super().paintEvent(event)
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#07101e"))
+        painter.setClipRect(self.contentsRect())
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        scale, scaled_width, scaled_height = self._scaled_dimensions()
+        _scale, scaled_width, scaled_height = self._scaled_dimensions()
         left, top = self._image_origin()
         painter.drawPixmap(
             int(round(left)),
