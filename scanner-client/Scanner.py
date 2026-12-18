@@ -722,6 +722,10 @@ class ScannerWindow(QMainWindow):
         header.addWidget(brand_subtitle, alignment=Qt.AlignBottom)
         header.addStretch(1)
 
+        camera_top_label = QLabel("CAMERA")
+        camera_top_label.setObjectName("eyebrow")
+        header.addWidget(camera_top_label)
+
         self.camera_combo = QComboBox()
         self.camera_combo.setMinimumWidth(210)
         self.camera_combo.setMaximumWidth(300)
