@@ -144,10 +144,20 @@ def _debug_response(stage: str, response) -> None:
         )
     final_url = _safe_debug_url(getattr(response, "url", ""))
     cookie_names = sorted({cookie.name for cookie in SERVER_SESSION.cookies if cookie.name})
+    response_detail = ""
+    if int(getattr(response, "status_code", 0) or 0) >= 400:
+        try:
+            payload = response.json()
+            if isinstance(payload, dict):
+                detail = payload.get("error") or payload.get("message")
+                if detail:
+                    response_detail = f"; server_error={str(detail)[:240]}"
+        except Exception:
+            pass
     debug_event(
         f"{stage}: HTTP {getattr(response, 'status_code', '?')}; "
         f"final={final_url}; redirects={redirects or 'none'}; "
-        f"cookie_names={cookie_names or 'none'}"
+        f"cookie_names={cookie_names or 'none'}{response_detail}"
     )
 
 
@@ -265,7 +275,7 @@ def server_request(method: str, path: str, **kwargs):
         if not SESSION_CSRF_TOKEN:
             raise RuntimeError("CardScanner session has no CSRF token; sign in again")
         headers["X-CSRFToken"] = SESSION_CSRF_TOKEN
-    debug_event(f"API request start: {method.upper()} {SERVER_URL}{path}")
+    debug_event(f"API request start: {method.upper()} {_safe_debug_url(SERVER_URL + path)}")
     try:
         response = SERVER_SESSION.request(
             method.upper(), f"{SERVER_URL}{path}", headers=headers,
