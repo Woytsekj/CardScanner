@@ -257,7 +257,12 @@ class ScannerWindow(QMainWindow):
                 if self.initial_sync_result.get("error"):
                     print(f"       {self.initial_sync_result['error']}")
 
-        eng.load_local_data()
+        local_catalog_loaded = eng.load_local_data()
+        eng.debug_event(
+            f"Local art catalog loaded={bool(local_catalog_loaded)}; "
+            f"database_exists={os.path.isfile(eng.DB_NAME)}; "
+            f"database_path={eng.DB_NAME}"
+        )
         if eng.SERVER_URL and eng.server_authenticated():
             eng.flush_pending_queue()
         self.latest_frame = None
@@ -994,6 +999,10 @@ class ScannerWindow(QMainWindow):
             errors = result.get("errors", [])
             if changed:
                 loaded = eng.load_local_data()
+                self.debug_event(
+                    f"Downloaded catalog reload success={bool(loaded)}; "
+                    f"database_exists={os.path.isfile(eng.DB_NAME)}"
+                )
                 if not loaded:
                     self.set_status(
                         "Data downloaded, but the local card catalog could not be loaded. "
