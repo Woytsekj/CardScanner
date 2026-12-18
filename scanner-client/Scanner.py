@@ -15,7 +15,7 @@ from PySide6.QtGui import QImage, QPixmap, QFont, QKeyEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
-    QPlainTextEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget
+    QGridLayout, QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget
 )
 
 import scanner_engine as eng
@@ -376,7 +376,6 @@ class ScannerWindow(QMainWindow):
 
         self.review_results = QListWidget()
         self.review_results.setMinimumHeight(120)
-        self.review_results.setMaximumHeight(180)
         self.review_results.setStyleSheet(
             "QListWidget { background:#151515; border:1px solid #3a3a3a; font-size:12px; }"
             "QListWidget::item { padding:6px; min-height:34px; }"
@@ -400,16 +399,6 @@ class ScannerWindow(QMainWindow):
         self.review_search_timer.setSingleShot(True)
         self.review_search_timer.setInterval(300)
         self.review_search_timer.timeout.connect(self.update_review_search_results)
-
-        review_scroll = QScrollArea()
-        review_scroll.setWidgetResizable(True)
-        review_scroll.setFrameShape(QFrame.NoFrame)
-        review_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        review_scroll.setMinimumWidth(340)
-        review_scroll.setMaximumWidth(450)
-        review_scroll.setWidget(review_panel)
-        scan_workspace.addWidget(review_scroll, 2)
-        root.addLayout(scan_workspace, 1)
 
         panel = QFrame()
         panel.setObjectName("panel")
@@ -643,7 +632,19 @@ class ScannerWindow(QMainWindow):
         )
         self.debug_log_view.setMaximumHeight(170)
         self.debug_log_view.setVisible(self.debug_mode_checkbox.isChecked())
-        root.addWidget(panel)
+        # Keep Card Review in a full-height right column. The video and the
+        # scanner controls occupy the left column, so the review panel no longer
+        # needs its own scroll area and can use the entire workspace height.
+        workspace_layout = QGridLayout()
+        workspace_layout.setSpacing(12)
+        workspace_layout.addLayout(scan_workspace, 0, 0)
+        workspace_layout.addWidget(panel, 1, 0)
+        workspace_layout.addWidget(review_panel, 0, 1, 2, 1)
+        workspace_layout.setColumnStretch(0, 4)
+        workspace_layout.setColumnStretch(1, 1)
+        workspace_layout.setRowStretch(0, 3)
+        workspace_layout.setRowStretch(1, 2)
+        root.addLayout(workspace_layout, 1)
         root.addWidget(self.debug_log_view)
 
         eng.set_debug_mode(
