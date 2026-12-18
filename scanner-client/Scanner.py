@@ -477,6 +477,10 @@ class ScanRecognitionWorker(QThread):
 
 
 class ScannerWindow(QMainWindow):
+    # Engine diagnostics can originate in OCR/network worker threads. Always
+    # marshal them to the GUI thread before touching QPlainTextEdit.
+    debug_log_signal = Signal(str)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("MTG Card Scanner")
@@ -928,6 +932,10 @@ class ScannerWindow(QMainWindow):
         panel_layout.addLayout(debug_controls)
 
         self.debug_log_view = QPlainTextEdit()
+        self.debug_log_signal.connect(
+            self._append_debug_log_gui,
+            Qt.QueuedConnection,
+        )
         self.debug_log_view.setReadOnly(True)
         self.debug_log_view.setMaximumBlockCount(500)
         self.debug_log_view.setPlaceholderText(
@@ -1073,7 +1081,11 @@ class ScannerWindow(QMainWindow):
         return True
 
     def append_debug_log(self, message):
-        """Append a timestamped redacted diagnostic event to the visible debug panel."""
+        """Thread-safe diagnostic callback; never touches a widget directly."""
+        self.debug_log_signal.emit(str(message or ""))
+
+    def _append_debug_log_gui(self, message):
+        """Append diagnostics only on the Qt GUI thread."""
         timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
         self.debug_log_view.appendPlainText(f"{timestamp}  {message}")
 
