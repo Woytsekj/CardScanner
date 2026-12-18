@@ -646,7 +646,7 @@ class ScannerWindow(QMainWindow):
             for entry in eng.get_debug_history():
                 self.append_debug_log(entry)
             self.append_debug_log(
-                f"Debug mode enabled; active server={eng.SERVER_URL or 'local-only'}; "
+                f"Debug mode enabled; active server={eng._safe_debug_url(eng.SERVER_URL) if eng.SERVER_URL else 'local-only'}; "
                 f"saved session present={bool(eng.SESSION_AUTHENTICATED)}"
             )
 
@@ -776,14 +776,16 @@ class ScannerWindow(QMainWindow):
             return
 
         requested = self.server_combo.currentText().strip()
-        self.debug_event(f"Use Server clicked; requested URL={requested or 'local-only'}")
+        self.debug_event(
+            f"Use Server clicked; requested URL={eng._safe_debug_url(requested) if requested else 'local-only'}"
+        )
         self.use_server_button.setEnabled(False)
         self.set_status("Switching CardScanner server…")
         QApplication.processEvents()
         try:
             result = eng.configure_server_url(requested, restore_session=True)
             self.debug_event(
-                f"Server selection result: active={eng.SERVER_URL or 'local-only'}; "
+                f"Server selection result: active={eng._safe_debug_url(eng.SERVER_URL) if eng.SERVER_URL else 'local-only'}; "
                 f"session restored={result.get('authenticated')}; "
                 f"session restore result={result.get('session_restore', {}).get('error', 'valid')}"
             )
@@ -933,11 +935,15 @@ class ScannerWindow(QMainWindow):
             self.set_status("Enter both your CardScanner username and password.")
             return
 
-        self.debug_event(f"Sign-in dialog submitted; selected server={eng.SERVER_URL}")
+        self.debug_event(
+            f"Sign-in dialog submitted; selected server={eng._safe_debug_url(eng.SERVER_URL)}"
+        )
         self.auth_button.setEnabled(False)
         self.set_status("Signing in to CardScanner…")
         QApplication.processEvents()
-        self.debug_event(f"Sign-in submitted to {eng.SERVER_URL} for username field (value redacted)")
+        self.debug_event(
+            f"Sign-in submitted to {eng._safe_debug_url(eng.SERVER_URL)}; username value redacted"
+        )
         result = eng.login_to_server(username, password)
         password = ""
         password_edit.clear()
