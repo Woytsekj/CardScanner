@@ -5,6 +5,7 @@ import imagehash
 from PIL import Image
 import sqlite3
 import json
+import html
 import os
 import easyocr
 import re
@@ -210,52 +211,127 @@ def server_request(method: str, path: str, **kwargs):
     return response
 
 
+def _login_page_error(response) -> str:
+    """Extract a human-readable Flask login message without exposing form values."""
+    messages = re.findall(
+        r'<div class=["\']status error-text["\']>(.*?)</div>',
+        str(getattr(response, "text", "") or ""),
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    cleaned = []
+    for message in messages:
+        message = re.sub(r"<[^>]+>", " ", message)
+        message = re.sub(r"\s+", " ", html.unescape(message)).strip()
+        if message:
+            cleaned.append(message)
+    return "; ".join(cleaned)
+
+
 def login_to_server(username: str, password: str) -> dict:
     """Authenticate with the normal CardScanner login; never persist the password."""
     global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
     if not SERVER_URL:
-        return {"success": False, "error": "Configure MTG_SERVER_URL before signing in."}
+        return {"success": False, "error": "Choose a CardScanner server before signing in."}
     username = str(username or "").strip()
     if not username or not password:
         return {"success": False, "error": "Enter both your CardScanner username and password."}
+
     SERVER_SESSION.cookies.clear()
+    SESSION_USERNAME = ""
+    SESSION_CSRF_TOKEN = ""
+    SESSION_AUTHENTICATED = False
     headers = _access_headers()
     csrf_pattern = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
     try:
-        page = SERVER_SESSION.get(f"{SERVER_URL}/login", headers=headers, timeout=REQUEST_TIMEOUT)
-        page.raise_for_status()
-        match = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
+        login_page = SERVER_SESSION.get(
+            f"{SERVER_URL}/login", headers=headers, timeout=REQUEST_TIMEOUT
+        )
+        login_page.raise_for_status()
+        if urlsplit(login_page.url).path.rstrip("/") != "/login":
+            raise RuntimeError(
+                f"Expected the CardScanner login page at {SERVER_URL}, "
+                f"but the server redirected to {login_page.url}."
+            )
+        match = re.search(csrf_pattern, login_page.text, flags=re.IGNORECASE)
         if not match:
-            raise RuntimeError("The server login page did not provide a CSRF token.")
+            raise RuntimeError(
+                "The server login page did not provide its CSRF token. "
+                "Check that this URL points directly to CardScanner, not a proxy landing page."
+            )
+
+        # Send the user to the scanner page after login. Flask accepts this next
+        # destination for normal member accounts as well as administrators.
         login = SERVER_SESSION.post(
             f"{SERVER_URL}/login",
-            data={"username": username, "password": password, "csrf_token": match.group(1), "next": "/"},
-            headers=headers, timeout=REQUEST_TIMEOUT, allow_redirects=True,
+            data={
+                "username": username,
+                "password": password,
+                "csrf_token": match.group(1),
+                "next": "/scanner/mobile/",
+            },
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+            allow_redirects=True,
         )
         login.raise_for_status()
-        page = SERVER_SESSION.get(f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT)
-        page.raise_for_status()
-        csrf = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
-        if not csrf:
-            raise RuntimeError("Signed in, but the scanner page did not provide a CSRF token.")
-        SESSION_USERNAME = username
-        SESSION_CSRF_TOKEN = csrf.group(1)
-        SESSION_AUTHENTICATED = True
-        response = SERVER_SESSION.get(
-            f"{SERVER_URL}/api/scanner/mobile/options", headers=headers, timeout=REQUEST_TIMEOUT
+        if urlsplit(login.url).path.rstrip("/") == "/login":
+            detail = _login_page_error(login)
+            if not detail:
+                detail = "The server returned to its login page; the credentials were not accepted."
+            raise RuntimeError(detail)
+
+        scanner_page = SERVER_SESSION.get(
+            f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT
         )
+        scanner_page.raise_for_status()
+        if urlsplit(scanner_page.url).path.rstrip("/") == "/login":
+            detail = _login_page_error(scanner_page)
+            raise RuntimeError(
+                detail or "The server did not keep the login session when opening the scanner page."
+            )
+        csrf = re.search(csrf_pattern, scanner_page.text, flags=re.IGNORECASE)
+        if not csrf:
+            raise RuntimeError(
+                "The server opened the scanner page but did not provide its session CSRF token."
+            )
+
+        # Verify the authenticated scanner API before marking or persisting the
+        # desktop session. A login-page CSRF token alone is not proof of login.
+        response = SERVER_SESSION.get(
+            f"{SERVER_URL}/api/scanner/mobile/options",
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+        )
+        if response.status_code == 401:
+            raise RuntimeError(
+                "CardScanner rejected the login session (HTTP 401). "
+                "The username/password may be incorrect, the account may be inactive, "
+                "or a proxy may be dropping the session cookie."
+            )
+        if response.status_code == 403:
+            try:
+                detail = response.json().get("error") or "This account is not permitted to use the scanner."
+            except Exception:
+                detail = "This account is not permitted to use the scanner."
+            raise RuntimeError(detail)
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict) or data.get("success") is not True:
-            raise RuntimeError((data.get("error") if isinstance(data, dict) else None)
-                               or "The account is not authorized to use the card scanner.")
-        # Keep the exact CardScanner login username as the queue ownership key.
-        # Account/person IDs are authorization metadata, not a queue identity.
+            raise RuntimeError(
+                (data.get("error") if isinstance(data, dict) else None)
+                or "The account is not authorized to use the card scanner."
+            )
+
         SESSION_USERNAME = username
+        SESSION_CSRF_TOKEN = csrf.group(1)
+        SESSION_AUTHENTICATED = True
         _persist_server_session()
-        return {"success": True, "username": SESSION_USERNAME,
-                "people": data.get("people") or [],
-                "locations": data.get("locations", data.get("storage_locations", [])) or []}
+        return {
+            "success": True,
+            "username": SESSION_USERNAME,
+            "people": data.get("people") or [],
+            "locations": data.get("locations", data.get("storage_locations", [])) or [],
+        }
     except Exception as exc:
         clear_server_session()
         return {"success": False, "error": str(exc)}
