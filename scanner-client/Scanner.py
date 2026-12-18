@@ -2772,20 +2772,32 @@ class ScannerWindow(QMainWindow):
         self.scan_button.setEnabled(True)
 
     def _configured_hotkey_combination(self, binding):
-        """Return Qt's integer key-combination value for a saved portable shortcut."""
+        """Return an integer Qt key combination for a saved shortcut name."""
+        text = str(binding or "").strip()
+        normalized = text.casefold()
+        # QKeySequence text formats can vary between Qt/platform versions.
+        # Treat Space explicitly instead of depending on its display spelling.
+        if normalized in {"space", "spacebar"}:
+            return int(Qt.Key_Space)
+        if normalized in {"enter", "return"}:
+            return int(Qt.Key_Return)
+        if normalized in {"esc", "escape"}:
+            return int(Qt.Key_Escape)
+        if not text:
+            return None
         try:
-            sequence = QKeySequence.fromString(
-                str(binding or "").strip(),
-                QKeySequence.PortableText,
-            )
+            sequence = QKeySequence.fromString(text, QKeySequence.PortableText)
             if sequence.isEmpty():
                 return None
-            return int(sequence[0].toCombined())
+            combination = sequence[0]
+            if hasattr(combination, "toCombined"):
+                return int(combination.toCombined())
+            return int(combination)
         except Exception:
             return None
 
     def _event_hotkey_combination(self, event):
-        """Normalize a live key event to the same representation as QKeySequence."""
+        """Normalize the physical key event to Qt's combined key representation."""
         modifiers = event.modifiers() & (
             Qt.ShiftModifier
             | Qt.ControlModifier
@@ -2798,69 +2810,55 @@ class ScannerWindow(QMainWindow):
         configured = self._configured_hotkey_combination(
             self.hotkeys.get(action, "")
         )
-        return (
-            configured is not None
-            and self._event_hotkey_combination(event) == configured
-        )
+        if configured is None:
+            return False
+        # For unmodified keys this direct comparison also avoids QKeySequence
+        # serialization differences (notably Space) across desktop platforms.
+        return self._event_hotkey_combination(event) == configured
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.KeyRelease:
-            if self._event_matches_hotkey(event, "scan"):
-                self.space_latched = False
+        if event.type() != QEvent.KeyPress:
             return super().eventFilter(obj, event)
 
-        if event.type() == QEvent.KeyPress:
-            # Modal dialogs and text-entry fields keep normal keyboard behavior.
-            active_modal = QApplication.activeModalWidget()
-            if active_modal is not None:
-                return super().eventFilter(obj, event)
-            if isinstance(obj, QLineEdit):
-                return super().eventFilter(obj, event)
+        # Modal settings/login dialogs and text-entry widgets retain normal
+        # keyboard behavior, including typing spaces into fields.
+        if QApplication.activeModalWidget() is not None:
+            return super().eventFilter(obj, event)
+        if isinstance(obj, (QLineEdit, QPlainTextEdit)):
+            return super().eventFilter(obj, event)
 
-            # Do not swallow unrelated auto-repeat events (for example held
-            # arrows or repeated characters). Only consume repeats of our own
-            # configured shortcuts.
-            is_scan = self._event_matches_hotkey(event, "scan")
-            is_save = self._event_matches_hotkey(event, "save")
-            is_cancel = self._event_matches_hotkey(event, "cancel")
-            is_finish = self._event_matches_hotkey(event, "finish")
+        is_scan = self._event_matches_hotkey(event, "scan")
+        is_save = self._event_matches_hotkey(event, "save")
+        is_cancel = self._event_matches_hotkey(event, "cancel")
+        is_finish = self._event_matches_hotkey(event, "finish")
 
-            if is_scan:
-                if event.isAutoRepeat():
-                    return True
-                if (
-                    self.space_latched
-                    or self.scan_busy
-                    or time.monotonic() < self.scan_block_until
-                ):
-                    self.space_latched = True
-                    return True
-                self.space_latched = True
-                self.debug_event("Scan hotkey activated.")
-                self.scan_card()
+        # Consume only auto-repeat events for configured scanner shortcuts.
+        # Other keys must retain normal desktop repeat behavior.
+        if event.isAutoRepeat():
+            return True if (is_scan or is_save or is_cancel or is_finish) else super().eventFilter(obj, event)
+
+        if is_scan:
+            if self.scan_busy or time.monotonic() < self.scan_block_until:
                 return True
+            # Do not latch here: scan_card() has early-return paths (no camera,
+            # no card detected, review active). A stale latch used to disable
+            # Space until the application was restarted.
+            self.debug_event("Scan hotkey activated.")
+            self.scan_card()
+            return True
 
-            if is_save:
-                if event.isAutoRepeat():
-                    return True
-                if self.pending_card is not None:
-                    self.save_pending()
-                    return True
+        if is_save and self.pending_card is not None:
+            self.save_pending()
+            return True
 
-            if is_cancel:
-                if event.isAutoRepeat():
-                    return True
-                if self.pending_card is not None or self.review_active:
-                    self.cancel_pending()
-                    return True
+        if is_cancel and (self.pending_card is not None or self.review_active):
+            self.cancel_pending()
+            return True
 
-            if is_finish:
-                if event.isAutoRepeat():
-                    return True
-                if self.pending_card is None and not self.scan_busy:
-                    next_index = 1 if not self.is_foil_mode else 0
-                    self.finish_combo.setCurrentIndex(next_index)
-                    return True
+        if is_finish and self.pending_card is None and not self.scan_busy:
+            next_index = 1 if not self.is_foil_mode else 0
+            self.finish_combo.setCurrentIndex(next_index)
+            return True
 
         return super().eventFilter(obj, event)
 
