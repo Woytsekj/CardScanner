@@ -42,6 +42,7 @@ class ScannerMetadataTests(unittest.TestCase):
         self.eng.INV_DB_NAME = str(root / "inventory.sqlite3")
         self.eng.QUEUE_FILE = str(root / "scan_queue.jsonl")
         self.eng.REJECTED_QUEUE_FILE = str(root / "scan_queue_rejected.jsonl")
+        self.eng.SESSION_FILE = str(root / "scanner_session.json")
         self.eng.SERVER_URL = "https://scanner-test.invalid"
         self.eng.SESSION_USERNAME = "alice"
         self.eng.SESSION_CSRF_TOKEN = "test-session-csrf"
@@ -53,6 +54,63 @@ class ScannerMetadataTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def test_login_rejects_a_redirect_back_to_login_and_reports_server_message(self):
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = (
+            b'<meta name="csrf-token" content="initial-csrf">'
+            b'<form><input name="username"></form>'
+        )
+
+        rejected_login = self.eng.requests.Response()
+        rejected_login.status_code = 200
+        rejected_login.url = f"{self.eng.SERVER_URL}/login?next=%2Fscanner%2Fmobile%2F"
+        rejected_login._content = (
+            b'<div class="status error-text">Invalid username or password.</div>'
+            b'<meta name="csrf-token" content="login-page-csrf">'
+        )
+
+        with patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=rejected_login):
+            result = self.eng.login_to_server("alice", "not-the-password")
+
+        self.assertFalse(result["success"])
+        self.assertIn("Invalid username or password.", result["error"])
+        self.assertFalse(self.eng.SESSION_AUTHENTICATED)
+        self.assertEqual(self.eng.SESSION_USERNAME, "")
+
+    def test_login_marks_session_authenticated_only_after_scanner_api_accepts_it(self):
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = b'<meta name="csrf-token" content="initial-csrf">'
+
+        login_redirect = self.eng.requests.Response()
+        login_redirect.status_code = 200
+        login_redirect.url = f"{self.eng.SERVER_URL}/scanner/mobile/"
+        login_redirect._content = b'<meta name="csrf-token" content="authenticated-csrf">'
+
+        scanner_page = self.eng.requests.Response()
+        scanner_page.status_code = 200
+        scanner_page.url = f"{self.eng.SERVER_URL}/scanner/mobile/"
+        scanner_page._content = b'<meta name="csrf-token" content="authenticated-csrf">'
+
+        options = self.eng.requests.Response()
+        options.status_code = 200
+        options.url = f"{self.eng.SERVER_URL}/api/scanner/mobile/options"
+        options._content = b'{"success":true,"people":[{"id":5,"name":"Alice","account_id":"alice"}],"locations":[]}'
+
+        with patch.object(self.eng.SERVER_SESSION, "get", side_effect=[login_page, scanner_page, options]), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=login_redirect):
+            result = self.eng.login_to_server("alice", "valid-password")
+
+        self.assertTrue(result["success"])
+        self.assertTrue(self.eng.SESSION_AUTHENTICATED)
+        self.assertEqual(self.eng.SESSION_USERNAME, "alice")
+        self.assertEqual(self.eng.SESSION_CSRF_TOKEN, "authenticated-csrf")
+        self.assertEqual(result["people"][0]["name"], "Alice")
 
     def test_person_account_and_location_normalization(self):
         people = self.eng._normalize_person_options([
