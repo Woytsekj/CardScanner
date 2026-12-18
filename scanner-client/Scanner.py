@@ -1783,7 +1783,7 @@ class ScannerWindow(QMainWindow):
         if widget is None:
             return True
         try:
-            if widget.window() is not self:
+            if widget is not self and not self.isAncestorOf(widget):
                 return False
         except RuntimeError:
             return False
@@ -1806,6 +1806,7 @@ class ScannerWindow(QMainWindow):
         if not self._keyboard_shortcuts_allowed_for_focus(QApplication.focusWidget()):
             return
 
+        print(f"[HOTKEY] {action} shortcut activated", flush=True)
         if action == "scan":
             if not self.scan_busy and time.monotonic() >= self.scan_block_until:
                 self.debug_event("Scan QShortcut activated.")
