@@ -182,7 +182,17 @@ def search_manual_printings(query, limit=40):
     if local_cards:
         return local_cards[:limit]
 
-    # Fall back to Scryfall if the local image-hash catalog lacks this printing.
+    # Prefer a direct Scryfall set/collector lookup when OCR supplied both.
+    # This is exact and avoids the first-page limit of broad name searches.
+    if set_code and collector_number:
+        exact_remote = eng._scryfall_exact_set_collector_print(
+            set_code, collector_number, expected_name=name
+        )
+        if exact_remote and matches(exact_remote):
+            exact_remote.setdefault("rarity", "?")
+            return [exact_remote]
+
+    # Fall back to Scryfall name search if the local catalog lacks this printing.
     try:
         remote_cards = eng._scryfall_exact_name_prints(name)
         results = []
