@@ -283,6 +283,8 @@ cards_by_name = {}
 all_card_names = []
 all_hashes_flat = []
 tcg_prices = {}
+LAST_OCR_NAME_GUESS = ""
+LAST_OCR_NAME_SCORE = 0.0
 
 print(f"Initializing EasyOCR reader (GPU={OCR_GPU})...")
 try:
@@ -1593,8 +1595,16 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
     title_score = 0.0
     candidate_printings = []
     scanned_name = ""
+    global LAST_OCR_NAME_GUESS, LAST_OCR_NAME_SCORE
     best_name, title_score, best_ocr = _read_best_title(bgr_card_crop)
     scanned_name = best_ocr or _normalize_ocr_text(best_name)
+    best_printings = cards_by_name.get(str(best_name or "").strip().lower(), [])
+    canonical_guess = (
+        str(best_printings[0].get("name") or "").strip()
+        if best_printings else ""
+    )
+    LAST_OCR_NAME_GUESS = canonical_guess or str(best_ocr or best_name or "").strip().title()
+    LAST_OCR_NAME_SCORE = float(title_score or 0.0)
     if scanned_name:
         if best_ocr and best_ocr != scanned_name and title_score >= 90:
             scanned_name = best_ocr
