@@ -10,10 +10,10 @@ import re
 import time
 from datetime import datetime, timezone
 
-from PySide6.QtCore import Qt, QTimer, QEvent, QSettings
-from PySide6.QtGui import QImage, QPixmap, QFont, QKeyEvent, QIcon
+from PySide6.QtCore import Qt, QTimer, QEvent, QSettings, QPointF
+from PySide6.QtGui import QImage, QPixmap, QFont, QKeyEvent, QIcon, QPainter, QColor
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame, QHBoxLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
     QPlainTextEdit, QSizePolicy, QSpinBox, QSplitter, QVBoxLayout, QWidget
 )
@@ -207,6 +207,162 @@ def search_manual_printings(query, limit=40):
         return []
 
 
+class CameraPreviewLabel(QLabel):
+    """Live camera display with mouse-only zoom/pan; never changes scan pixels."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._frame_pixmap = QPixmap()
+        self.zoom = 1.0
+        self.offset = QPointF(0.0, 0.0)
+        self._drag_position = None
+        self.setAlignment(Qt.AlignCenter)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.OpenHandCursor)
+        self.setToolTip(
+            "Mouse wheel: zoom in/out · Left-click and drag: move the view · "
+            "Double-click: reset view"
+        )
+
+    def set_frame_pixmap(self, pixmap):
+        self._frame_pixmap = pixmap if isinstance(pixmap, QPixmap) else QPixmap()
+        self.update()
+
+    def reset_view(self):
+        self.zoom = 1.0
+        self.offset = QPointF(0.0, 0.0)
+        self._clamp_offset()
+        self.update()
+
+    def _base_scale(self):
+        if self._frame_pixmap.isNull() or self.width() <= 0 or self.height() <= 0:
+            return 1.0
+        return min(
+            self.width() / self._frame_pixmap.width(),
+            self.height() / self._frame_pixmap.height(),
+        )
+
+    def _scaled_dimensions(self):
+        scale = self._base_scale() * self.zoom
+        return (
+            scale,
+            max(1.0, self._frame_pixmap.width() * scale),
+            max(1.0, self._frame_pixmap.height() * scale),
+        )
+
+    def _image_origin(self):
+        _scale, scaled_width, scaled_height = self._scaled_dimensions()
+        return (
+            (self.width() - scaled_width) / 2.0 + self.offset.x(),
+            (self.height() - scaled_height) / 2.0 + self.offset.y(),
+        )
+
+    def _clamp_offset(self):
+        if self._frame_pixmap.isNull():
+            self.offset = QPointF(0.0, 0.0)
+            return
+        _scale, scaled_width, scaled_height = self._scaled_dimensions()
+        limit_x = max(0.0, (scaled_width - self.width()) / 2.0)
+        limit_y = max(0.0, (scaled_height - self.height()) / 2.0)
+        self.offset = QPointF(
+            max(-limit_x, min(limit_x, self.offset.x())),
+            max(-limit_y, min(limit_y, self.offset.y())),
+        )
+
+    def wheelEvent(self, event):
+        if self._frame_pixmap.isNull():
+            super().wheelEvent(event)
+            return
+        delta = event.angleDelta().y()
+        if not delta:
+            event.accept()
+            return
+
+        anchor = event.position()
+        old_scale, _old_width, _old_height = self._scaled_dimensions()
+        old_left, old_top = self._image_origin()
+        source_x = max(0.0, min(
+            float(self._frame_pixmap.width()),
+            (anchor.x() - old_left) / old_scale,
+        ))
+        source_y = max(0.0, min(
+            float(self._frame_pixmap.height()),
+            (anchor.y() - old_top) / old_scale,
+        ))
+
+        self.zoom = max(1.0, min(8.0, self.zoom * (1.18 ** (delta / 120.0))))
+        new_scale, new_width, new_height = self._scaled_dimensions()
+        base_left = (self.width() - new_width) / 2.0
+        base_top = (self.height() - new_height) / 2.0
+        self.offset = QPointF(
+            anchor.x() - source_x * new_scale - base_left,
+            anchor.y() - source_y * new_scale - base_top,
+        )
+        self._clamp_offset()
+        self.update()
+        event.accept()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.zoom > 1.01:
+            self._drag_position = event.position()
+            self.setCursor(Qt.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_position is not None:
+            current = event.position()
+            delta = current - self._drag_position
+            self._drag_position = current
+            self.offset = QPointF(
+                self.offset.x() + delta.x(),
+                self.offset.y() + delta.y(),
+            )
+            self._clamp_offset()
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._drag_position is not None:
+            self._drag_position = None
+            self.setCursor(Qt.OpenHandCursor)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.reset_view()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._clamp_offset()
+
+    def paintEvent(self, event):
+        if self._frame_pixmap.isNull():
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#07101e"))
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        scale, scaled_width, scaled_height = self._scaled_dimensions()
+        left, top = self._image_origin()
+        painter.drawPixmap(
+            int(round(left)),
+            int(round(top)),
+            int(round(scaled_width)),
+            int(round(scaled_height)),
+            self._frame_pixmap,
+        )
+        painter.end()
+
+
 class ScannerWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -224,13 +380,13 @@ class ScannerWindow(QMainWindow):
             QFrame#panel, QFrame#reviewPanel {
                 background:#111d31; border:1px solid #304765; border-radius:10px;
             }
-            QComboBox, QPushButton, QSpinBox, QDoubleSpinBox, QLineEdit {
+            QComboBox, QPushButton, QSpinBox, QLineEdit {
                 min-height:40px; border-radius:6px; border:1px solid #39516f;
                 background:#17263d; color:#e9f2ff; padding:0 11px; font-size:14px;
                 selection-background-color:#148b76;
             }
-            QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover, QLineEdit:hover,
-            QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QLineEdit:focus {
+            QComboBox:hover, QSpinBox:hover, QLineEdit:hover,
+            QComboBox:focus, QSpinBox:focus, QLineEdit:focus {
                 border-color:#39bde8;
             }
             QComboBox::drop-down { border:0; width:28px; }
@@ -331,7 +487,6 @@ class ScannerWindow(QMainWindow):
         self.scan_busy = False
         self.scan_block_until = 0.0
         self.space_latched = False
-        self.preview_zoom = 1.0
         self.status_text = "Scan a card, or type a name in Card Review for manual entry."
 
         central = QWidget()
@@ -357,7 +512,7 @@ class ScannerWindow(QMainWindow):
         scan_workspace = QHBoxLayout()
         scan_workspace.setSpacing(12)
 
-        self.video_label = QLabel(alignment=Qt.AlignCenter)
+        self.video_label = CameraPreviewLabel()
         self.video_label.setMinimumSize(360, 270)
         self.video_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.video_label.setStyleSheet("background:#07101e; border:1px solid #304765; border-radius:10px;")
@@ -487,28 +642,6 @@ class ScannerWindow(QMainWindow):
         camera_row.addWidget(self.refresh_cameras_button)
         panel_layout.addLayout(camera_row)
 
-        controls = QHBoxLayout()
-        controls.setSpacing(10)
-
-        zoom_block = QVBoxLayout()
-        zoom_title = QLabel("Preview zoom")
-        zoom_title.setStyleSheet("color:#9eb2cc; font-size:13px; font-weight:700;")
-        zoom_row = QHBoxLayout()
-        self.zoom_label = QLabel("1.0×")
-        self.zoom_label.setMinimumWidth(55)
-        self.zoom_spin = QDoubleSpinBox()
-        self.zoom_spin.setRange(1.0, 3.0)
-        self.zoom_spin.setSingleStep(0.1)
-        self.zoom_spin.setValue(1.0)
-        self.zoom_spin.valueChanged.connect(self.on_zoom_changed)
-        zoom_row.addWidget(self.zoom_label)
-        zoom_row.addWidget(self.zoom_spin, 1)
-        zoom_block.addWidget(zoom_title)
-        zoom_block.addLayout(zoom_row)
-        controls.addLayout(zoom_block, 1)
-
-        panel_layout.addLayout(controls)
-
         # Location and vending are independent of deck assignment and owner.
         # The server remains authoritative for any deck/vending conflicts.
         inventory_controls = QHBoxLayout()
@@ -624,14 +757,6 @@ class ScannerWindow(QMainWindow):
         action_buttons = QHBoxLayout()
         action_buttons.setSpacing(10)
 
-        self.zoom_out_button = QPushButton("− Zoom")
-        self.zoom_out_button.clicked.connect(lambda: self.change_zoom(-0.1))
-        action_buttons.addWidget(self.zoom_out_button, 1)
-
-        self.zoom_in_button = QPushButton("+ Zoom")
-        self.zoom_in_button.clicked.connect(lambda: self.change_zoom(0.1))
-        action_buttons.addWidget(self.zoom_in_button, 1)
-
         self.scan_button = QPushButton("Scan Card")
         self.scan_button.setObjectName("primary")
         self.scan_button.clicked.connect(self.scan_card)
@@ -652,7 +777,7 @@ class ScannerWindow(QMainWindow):
         buttons.addLayout(action_buttons)
         panel_layout.addLayout(buttons)
 
-        self.hotkey_label = QLabel("Hotkeys: Space = Scan · Y = Save · N = Cancel · F = Normal/Foil · +/− = Zoom")
+        self.hotkey_label = QLabel("Hotkeys: Space = Scan · Y = Save · N = Cancel · F = Normal/Foil · Mouse wheel = Zoom · Drag = Pan · Double-click = Reset view")
         self.hotkey_label.setStyleSheet("color:#bdbdbd; font-size:14px;")
         panel_layout.addWidget(self.hotkey_label)
 
@@ -736,6 +861,8 @@ class ScannerWindow(QMainWindow):
         self.capture = None
         self.latest_frame = None
         self.latest_warped = None
+        if hasattr(self, "video_label"):
+            self.video_label.set_frame_pixmap(QPixmap())
 
     def refresh_cameras(self):
         """Refresh available V4L2 nodes and restore the last usable selection."""
@@ -781,6 +908,7 @@ class ScannerWindow(QMainWindow):
             return False
         self.debug_event(f"Opening camera source {source}")
         self.release_camera()
+        self.video_label.reset_view()
 
         capture = eng.open_camera(source)
         if not capture.isOpened():
@@ -1636,14 +1764,6 @@ class ScannerWindow(QMainWindow):
         elif self.review_active:
             self.update_review_save_state()
 
-    def on_zoom_changed(self, value):
-        self.preview_zoom = float(value)
-        self.zoom_label.setText(f"{self.preview_zoom:.1f}×")
-
-    def change_zoom(self, delta):
-        value = max(1.0, min(3.0, self.preview_zoom + float(delta)))
-        self.zoom_spin.setValue(round(value, 1))
-
     def update_frame(self):
         if self.capture is None or not self.capture.isOpened():
             return
@@ -1663,20 +1783,7 @@ class ScannerWindow(QMainWindow):
             cv2.polylines(display, [np.int32(corners)], True, (80, 210, 150), 4)
         if self.pending_card is not None:
             cv2.rectangle(display, (10, 10), (display.shape[1]-10, display.shape[0]-10), (70, 180, 230), 5)
-        display = self.apply_preview_zoom(display)
         self.show_cv_frame(display)
-
-    def apply_preview_zoom(self, frame):
-        z = float(self.preview_zoom)
-        if z <= 1.01:
-            return frame
-        h, w = frame.shape[:2]
-        crop_w = max(2, int(w / z))
-        crop_h = max(2, int(h / z))
-        x1 = max(0, (w - crop_w) // 2)
-        y1 = max(0, (h - crop_h) // 2)
-        cropped = frame[y1:y1+crop_h, x1:x1+crop_w]
-        return cv2.resize(cropped, (w, h), interpolation=cv2.INTER_LINEAR)
 
     def detect_card(self, frame):
         """Detect the actual card rectangle instead of the surrounding tray/foam.
@@ -1879,9 +1986,9 @@ class ScannerWindow(QMainWindow):
     def show_cv_frame(self, frame):
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         h, w = rgb.shape[:2]
-        qimg = QImage(rgb.data, w, h, 3*w, QImage.Format_RGB888)
+        qimg = QImage(rgb.data, w, h, 3*w, QImage.Format_RGB888).copy()
         pixmap = QPixmap.fromImage(qimg)
-        self.video_label.setPixmap(pixmap.scaled(self.video_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.video_label.set_frame_pixmap(pixmap)
 
     def scan_card(self):
         if self.scan_busy or self.review_active:
@@ -2170,14 +2277,6 @@ class ScannerWindow(QMainWindow):
                     if self.pending_card is None and not self.scan_busy:
                         next_index = 1 if not self.is_foil_mode else 0
                         self.finish_combo.setCurrentIndex(next_index)
-                        return True
-                if key in (Qt.Key_Plus, Qt.Key_Equal):
-                    if not self.scan_busy:
-                        self.change_zoom(0.1)
-                        return True
-                if key in (Qt.Key_Minus, Qt.Key_Underscore):
-                    if not self.scan_busy:
-                        self.change_zoom(-0.1)
                         return True
         return super().eventFilter(obj, event)
 
