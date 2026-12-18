@@ -510,7 +510,7 @@ class ScannerWindow(QMainWindow):
                 changed = self.initial_sync_result.get("downloaded", [])
                 print(f"[SYNC] Complete. Updated: {', '.join(changed) if changed else 'already current'}.")
             else:
-                print("[SYNC] Could not fully synchronize production data:")
+                print("[SYNC] Could not fully synchronize selected server data:")
                 for error in self.initial_sync_result.get("errors", []):
                     print(f"       {error}")
                 if self.initial_sync_result.get("error"):
@@ -580,7 +580,7 @@ class ScannerWindow(QMainWindow):
 
         review_layout.addWidget(QLabel("Card name"))
         self.review_name_edit = QLineEdit()
-        self.review_name_edit.setPlaceholderText("OCR best guess")
+        self.review_name_edit.setPlaceholderText("Scan a card or type a name to search")
         self.review_name_edit.textChanged.connect(self.on_review_fields_changed)
         review_layout.addWidget(self.review_name_edit)
 
@@ -622,7 +622,7 @@ class ScannerWindow(QMainWindow):
         matches_heading.setStyleSheet("color:#c8c8c8; font-size:13px; font-weight:700;")
         review_layout.addWidget(matches_heading)
         search_hint = QLabel(
-            "Live search uses the card name above. Results are ranked by set and collector agreement."
+            "Live search works for scans and manual entry. Results use set/collector OCR and artwork hash scores."
         )
         search_hint.setWordWrap(True)
         search_hint.setStyleSheet("color:#a9a9a9; font-size:11px;")
@@ -1422,6 +1422,10 @@ class ScannerWindow(QMainWindow):
         self.review_name_edit.setText(str(field_name or ""))
         self.review_set_edit.setText(str(field_set or "").upper())
         self.review_collector_edit.setText(str(field_collector or ""))
+        self._review_initial_set_value = str(field_set or "").upper()
+        self._review_initial_collector_value = str(field_collector or "")
+        self._review_ocr_set_guess = ocr_set_guess
+        self._review_ocr_collector_guess = ocr_collector_guess
         self.review_name_edit.blockSignals(False)
         self.review_set_edit.blockSignals(False)
         self.review_collector_edit.blockSignals(False)
@@ -1450,6 +1454,26 @@ class ScannerWindow(QMainWindow):
         self.review_search_timer.stop()
         self.review_search_timer.start()
 
+    def review_metadata_guesses(self):
+        """Use OCR values until the operator explicitly edits the set/collector fields."""
+        current_set = self.review_set_edit.text().strip().upper()
+        current_collector = self.review_collector_edit.text().strip()
+        if not self.review_active:
+            return current_set, _compact_collector(current_collector)
+
+        initial_set = str(getattr(self, "_review_initial_set_value", "") or "").strip().upper()
+        initial_collector = str(getattr(self, "_review_initial_collector_value", "") or "").strip()
+        ocr_set = str(getattr(self, "_review_ocr_set_guess", "") or "").strip().upper()
+        ocr_collector = str(getattr(self, "_review_ocr_collector_guess", "") or "").strip()
+
+        effective_set = current_set if current_set != initial_set else ocr_set
+        effective_collector = (
+            current_collector
+            if current_collector.casefold() != initial_collector.casefold()
+            else ocr_collector
+        )
+        return effective_set, _compact_collector(effective_collector)
+
     def update_review_search_results(self):
         query = self.review_name_edit.text().strip()
         self.review_results.clear()
@@ -1460,8 +1484,7 @@ class ScannerWindow(QMainWindow):
             self.review_results.addItem(item)
             return
 
-        set_guess = self.review_set_edit.text().strip().upper()
-        collector_guess = _compact_collector(self.review_collector_edit.text())
+        set_guess, collector_guess = self.review_metadata_guesses()
         cards = search_manual_printings(query, 40)
         image_distances = eng.score_printing_candidates(
             getattr(self, "pending_scan_hashes", None), cards
@@ -1565,9 +1588,10 @@ class ScannerWindow(QMainWindow):
             if distance is not None else "no local artwork hash available"
         )
         metadata_text = []
-        if self.review_set_edit.text().strip():
+        set_guess, collector_guess = self.review_metadata_guesses()
+        if set_guess:
             metadata_text.append("set agrees" if evidence.get("set_match") else "set differs")
-        if self.review_collector_edit.text().strip():
+        if collector_guess:
             metadata_text.append("collector agrees" if evidence.get("number_match") else "collector differs")
         if not metadata_text:
             metadata_text.append("no OCR set/collector guess")
@@ -2013,6 +2037,8 @@ class ScannerWindow(QMainWindow):
             traceback.print_exc()
             self.set_status(f"Scanner error: {exc}. Press Space to try again.")
         finally:
+            if not self.review_active:
+                self.pending_scan_hashes = None
             self.scan_busy = False
             # Keep Space latched until the physical key-release event arrives.
             # This prevents queued keypresses generated during OCR from starting
