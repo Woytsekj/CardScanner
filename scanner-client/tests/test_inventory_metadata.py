@@ -259,7 +259,7 @@ class ScannerMetadataTests(unittest.TestCase):
         
     def test_queued_validation_rejection_is_preserved_and_does_not_block_queue(self):
         payload = {"name": "Sol Ring", "is_vending": True}
-        queued = {"account_username": "alice", "payload": payload}
+        queued = {"server_url": self.eng.SERVER_URL, "account_username": "alice", "payload": payload}
         Path(self.eng.QUEUE_FILE).write_text(json.dumps(queued) + "\n", encoding="utf-8")
         with patch.object(self.eng, "post_remote_scan", side_effect=self.eng.ScannerAPIRejected("Deck conflict")):
             self.eng.flush_pending_queue()
