@@ -227,6 +227,7 @@ class CameraPreviewLabel(QLabel):
         self.offset = QPointF(0.0, 0.0)
         self._drag_position = None
         self.capture_message = ""
+        self.setFocusPolicy(Qt.StrongFocus)
         self.setAlignment(Qt.AlignCenter)
         self.setMouseTracking(True)
         self.setCursor(Qt.OpenHandCursor)
@@ -320,6 +321,8 @@ class CameraPreviewLabel(QLabel):
         event.accept()
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.setFocus(Qt.MouseFocusReason)
         if event.button() == Qt.LeftButton and self.zoom > 1.01:
             self._drag_position = event.position()
             self.setCursor(Qt.ClosedHandCursor)
@@ -1735,9 +1738,10 @@ class ScannerWindow(QMainWindow):
         )
         self._refresh_keyboard_shortcuts()
         app = QApplication.instance()
-        if app is not None:
+        if app is not None and not getattr(self, "_shortcut_focus_signal_connected", False):
             try:
                 app.focusChanged.connect(self._on_keyboard_focus_changed)
+                self._shortcut_focus_signal_connected = True
             except (AttributeError, RuntimeError):
                 pass
         self._on_keyboard_focus_changed(None, QApplication.focusWidget())
@@ -1882,7 +1886,6 @@ class ScannerWindow(QMainWindow):
             for action, value in values.items():
                 self.camera_settings.setValue(f"hotkey_{action}", value)
             self.update_hotkey_label()
-            self._refresh_keyboard_shortcuts()
             dialog.accept()
 
         buttons.accepted.connect(apply_shortcuts)
