@@ -6,8 +6,15 @@ import cv2
 import numpy as np
 import requests
 import traceback
+import faulthandler
 import re
 import time
+
+try:
+    # Include all Python thread stacks if ROCm/OpenCV/Qt aborts natively.
+    faulthandler.enable(all_threads=True)
+except Exception:
+    pass
 from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt, QTimer, QEvent, QSettings, QPointF, QThread, Signal
