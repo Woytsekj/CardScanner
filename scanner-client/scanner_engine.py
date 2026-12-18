@@ -855,6 +855,56 @@ def parse_collector_number(words, raw_text=""):
     )
     return _normalize_collector_number(candidates[0])
 
+def build_printing_search_queries(
+    name: str,
+    *,
+    ocr_set_code: str = "",
+    ocr_collector_number: str = "",
+    candidate_set_code: str = "",
+    candidate_collector_number: str = "",
+) -> list[str]:
+    """Build progressively broader printing searches.
+
+    OCR metadata is useful evidence, but it is not authoritative. Search the
+    exact OCR combination first, then the current recognition candidate, then
+    progressively relax the set/number constraints so a truncated OCR value
+    cannot hide an otherwise valid printing.
+    """
+    name = " ".join(str(name or "").split())
+    if len(name) < 2:
+        return []
+
+    ocr_set = str(ocr_set_code or "").strip().upper()
+    ocr_number = str(ocr_collector_number or "").strip()
+    candidate_set = str(candidate_set_code or "").strip().upper()
+    candidate_number = str(candidate_collector_number or "").strip()
+
+    queries = []
+    seen = set()
+
+    def add(*parts):
+        query = " ".join(str(part or "").strip() for part in parts if str(part or "").strip())
+        key = query.casefold()
+        if query and key not in seen:
+            seen.add(key)
+            queries.append(query)
+
+    # Most specific evidence first.
+    add(name, ocr_set, ocr_number)
+    add(name, candidate_set, candidate_number)
+
+    # Fall back to either set hint independently of the collector OCR.
+    add(name, ocr_set)
+    add(name, candidate_set)
+
+    # A collector number can still be useful when the set symbol was unreadable.
+    add(name, ocr_number)
+
+    # Final fallback: search all printings by name and rank with available evidence.
+    add(name)
+    return queries
+
+
 def _collector_match_rank(stored: str, target: str) -> int:
     """Return a preference score for matching a printed collector number.
 
