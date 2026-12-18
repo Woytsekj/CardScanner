@@ -2554,7 +2554,6 @@ class ScannerWindow(QMainWindow):
         )
 
         self.scan_busy = True
-        self.space_latched = True
         self.scan_button.blockSignals(True)
         self.scan_button.setEnabled(False)
         self.set_status("Card captured. Recognizing in the background; live preview remains active…")
