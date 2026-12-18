@@ -88,6 +88,7 @@ SESSION_CSRF_TOKEN = ""
 SESSION_AUTHENTICATED = False
 DEBUG_MODE = os.environ.get("MTG_SCANNER_DEBUG", "0").strip().lower() in {"1", "true", "yes", "on"}
 _DEBUG_CALLBACK = None
+_DEBUG_HISTORY = []
 
 
 def set_debug_mode(enabled: bool, callback=None) -> None:
@@ -95,6 +96,11 @@ def set_debug_mode(enabled: bool, callback=None) -> None:
     global DEBUG_MODE, _DEBUG_CALLBACK
     DEBUG_MODE = bool(enabled)
     _DEBUG_CALLBACK = callback
+
+
+def get_debug_history() -> list[str]:
+    """Return a copy of recent redacted diagnostics for UI initialization."""
+    return list(_DEBUG_HISTORY)
 
 
 def _safe_debug_url(value: str) -> str:
@@ -115,6 +121,9 @@ def debug_event(message: str) -> None:
         return
     safe_message = str(message or "").replace("\\n", " ").strip()
     line = f"[DEBUG] {safe_message}"
+    _DEBUG_HISTORY.append(safe_message)
+    if len(_DEBUG_HISTORY) > 500:
+        del _DEBUG_HISTORY[:-500]
     print(line, flush=True)
     callback = _DEBUG_CALLBACK
     if callback is not None:
