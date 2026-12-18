@@ -172,9 +172,9 @@ class ScannerMetadataTests(unittest.TestCase):
         self.eng.SESSION_CSRF_TOKEN = "csrf"
         self.eng.SESSION_AUTHENTICATED = True
         records = [
-            {"account_username": "alice", "payload": {"scan_id": "alice-1"}},
-            {"account_username": "bob", "payload": {"scan_id": "bob-1"}},
-            {"account_username": None, "payload": {"scan_id": "unscoped-1"}},
+            {"server_url": self.eng.SERVER_URL, "account_username": "alice", "payload": {"scan_id": "alice-1"}},
+            {"server_url": self.eng.SERVER_URL, "account_username": "bob", "payload": {"scan_id": "bob-1"}},
+            {"server_url": self.eng.SERVER_URL, "account_username": None, "payload": {"scan_id": "unscoped-1"}},
         ]
         Path(self.eng.QUEUE_FILE).write_text(
             "".join(json.dumps(item) + "\n" for item in records), encoding="utf-8"
@@ -196,7 +196,7 @@ class ScannerMetadataTests(unittest.TestCase):
         self.eng.SESSION_USERNAME = "alice"
         self.eng.SESSION_CSRF_TOKEN = "csrf"
         self.eng.SESSION_AUTHENTICATED = True
-        record = {"account_username": "alice", "payload": {"scan_id": "pending-1"}}
+        record = {"server_url": self.eng.SERVER_URL, "account_username": "alice", "payload": {"scan_id": "pending-1"}}
         Path(self.eng.QUEUE_FILE).write_text(json.dumps(record) + "\n", encoding="utf-8")
         response = self.eng.requests.Response()
         response.status_code = 401
@@ -207,6 +207,56 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertEqual(remaining, [record])
         self.assertFalse(Path(self.eng.REJECTED_QUEUE_FILE).exists())
 
+    def test_server_url_normalization_and_session_paths_are_isolated(self):
+        self.assertEqual(
+            self.eng._normalize_server_url(" HTTPS://Scanner-Test.Invalid/ "),
+            "https://scanner-test.invalid",
+        )
+        dev_file = self.eng._session_file_for_server("http://192.168.4.27:5052")
+        prod_file = self.eng._session_file_for_server("https://cards.stinkywar.com")
+        self.assertNotEqual(dev_file, prod_file)
+        self.assertTrue(dev_file.endswith(".json"))
+        with self.assertRaises(ValueError):
+            self.eng._normalize_server_url("ftp://scanner-test.invalid")
+
+    def test_queue_records_the_originating_server(self):
+        self.eng.queue_scan({"scan_id": "server-scoped-1"}, account_username="alice")
+        record = json.loads(Path(self.eng.QUEUE_FILE).read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(record["server_url"], self.eng.SERVER_URL)
+        self.assertEqual(record["account_username"], "alice")
+
+    def test_pending_queue_from_another_server_is_never_replayed(self):
+        record = {
+            "server_url": "https://other-server.invalid",
+            "account_username": "alice",
+            "payload": {"scan_id": "other-server-1"},
+        }
+        Path(self.eng.QUEUE_FILE).write_text(json.dumps(record) + "\\n", encoding="utf-8")
+        with patch.object(self.eng, "post_remote_scan", side_effect=AssertionError("must not cross server boundaries")):
+            self.assertEqual(self.eng.flush_pending_queue(), 0)
+        remaining = [
+            json.loads(line)
+            for line in Path(self.eng.QUEUE_FILE).read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(remaining, [record])
+
+    def test_printing_image_hash_scoring_uses_best_inset_distance(self):
+        class FakeHash:
+            def __init__(self, value):
+                self.value = value
+
+            def __sub__(self, other):
+                return abs(self.value - other.value)
+
+        hashes = [FakeHash(10), FakeHash(19), FakeHash(28)]
+        cards = [
+            {"id": "best", "hash": FakeHash(12)},
+            {"id": "weaker", "hash": FakeHash(35)},
+            {"id": "remote-only", "hash": None},
+        ]
+        scores = self.eng.score_printing_candidates(hashes, cards)
+        self.assertEqual(scores, {"best": 2, "weaker": 7})
+        
     def test_queued_validation_rejection_is_preserved_and_does_not_block_queue(self):
         payload = {"name": "Sol Ring", "is_vending": True}
         queued = {"account_username": "alice", "payload": payload}
