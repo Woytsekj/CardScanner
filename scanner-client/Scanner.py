@@ -605,6 +605,12 @@ class ScannerWindow(QMainWindow):
         matches_heading = QLabel("PRINTING MATCHES")
         matches_heading.setStyleSheet("color:#c8c8c8; font-size:13px; font-weight:700;")
         review_layout.addWidget(matches_heading)
+        search_hint = QLabel(
+            "Live search uses the card name above. Results are ranked by set and collector agreement."
+        )
+        search_hint.setWordWrap(True)
+        search_hint.setStyleSheet("color:#a9a9a9; font-size:11px;")
+        review_layout.addWidget(search_hint)
 
         self.review_results = QListWidget()
         self.review_results.setMinimumHeight(120)
@@ -1788,8 +1794,7 @@ class ScannerWindow(QMainWindow):
                 self.save_button.setEnabled(False)
                 self.cancel_button.setEnabled(True)
                 self.set_status(
-                    f"OCR best guess: {ocr_guess}. No printing was confirmed; use Find / Change Printing "
-                    "to select the correct card before saving."
+                    f"OCR best guess: {ocr_guess}. Review the inline printing matches and confirm the correct printing before saving."
                 )
                 return
 
