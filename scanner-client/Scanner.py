@@ -1828,7 +1828,7 @@ class ScannerWindow(QMainWindow):
                     f"collector guess available={bool(getattr(eng, 'LAST_OCR_COLLECTOR_GUESS', ''))}"
                 )
                 if not ocr_guess:
-                    self.set_status("No readable card name or printing match. Adjust the card or use Manual Add.")
+                    self.set_status("No readable card name or printing match. Adjust the card or type a card name in Card Review.")
                     return
                 self.pending_card = None
                 self.pending_price = "N/A"
