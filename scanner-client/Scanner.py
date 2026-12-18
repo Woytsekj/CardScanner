@@ -18,11 +18,14 @@ except Exception:
 from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt, QTimer, QEvent, QSettings, QPointF, QThread, Signal
-from PySide6.QtGui import QImage, QPixmap, QFont, QKeyEvent, QIcon, QPainter, QColor
+from PySide6.QtGui import (
+    QImage, QPixmap, QFont, QKeyEvent, QIcon, QPainter, QColor, QKeySequence
+)
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
-    QPlainTextEdit, QSizePolicy, QSpinBox, QSplitter, QVBoxLayout, QWidget
+    QPlainTextEdit, QSizePolicy, QSpinBox, QSplitter, QVBoxLayout, QWidget,
+    QToolButton, QMenu, QKeySequenceEdit
 )
 
 import scanner_engine as eng
@@ -386,6 +389,79 @@ class CameraPreviewLabel(QLabel):
         painter.end()
 
 
+class ClickableImageLabel(QLabel):
+    clicked = Signal()
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.source_pixmap = QPixmap()
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Click to open an expanded card image for comparison.")
+
+    def set_source_pixmap(self, pixmap):
+        self.source_pixmap = pixmap if isinstance(pixmap, QPixmap) else QPixmap()
+        self._refresh_pixmap()
+
+    def _refresh_pixmap(self):
+        if self.source_pixmap.isNull():
+            self.setPixmap(QPixmap())
+            return
+        self.setPixmap(
+            self.source_pixmap.scaled(
+                self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+        )
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            if not self.source_pixmap.isNull():
+                self.clicked.emit()
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refresh_pixmap()
+
+
+class ExpandedCardImageDialog(QDialog):
+    def __init__(self, pixmap, parent=None):
+        super().__init__(parent)
+        self.source_pixmap = pixmap
+        self.setWindowTitle("Card Review · Expanded Image")
+        self.setMinimumSize(520, 650)
+        self.resize(720, 900)
+        self.setStyleSheet(
+            "QDialog { background:#09111f; color:#e9f2ff; } "
+            "QLabel { color:#e9f2ff; }"
+        )
+        layout = QVBoxLayout(self)
+        self.image = QLabel()
+        self.image.setAlignment(Qt.AlignCenter)
+        self.image.setMinimumSize(400, 540)
+        self.image.setStyleSheet(
+            "background:#07101e; border:1px solid #304765; border-radius:8px;"
+        )
+        layout.addWidget(self.image, 1)
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(self.accept)
+        layout.addWidget(close_button)
+        self._refresh_image()
+
+    def _refresh_image(self):
+        if not self.source_pixmap.isNull():
+            self.image.setPixmap(
+                self.source_pixmap.scaled(
+                    self.image.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+                )
+            )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refresh_image()
+
+
 class ScanRecognitionWorker(QThread):
     """Run OCR, catalog matching, and price lookups without blocking the camera UI."""
 
@@ -506,7 +582,17 @@ class ScannerWindow(QMainWindow):
             QComboBox:focus, QSpinBox:focus, QLineEdit:focus {
                 border-color:#39bde8;
             }
-            QComboBox::drop-down { border:0; width:28px; }
+            QComboBox::drop-down {
+                subcontrol-origin:padding; subcontrol-position:top right;
+                width:28px; border-left:1px solid #39516f;
+            }
+            QComboBox::down-arrow {
+                image:none; width:0; height:0;
+                border-left:5px solid transparent;
+                border-right:5px solid transparent;
+                border-top:6px solid #9eb2cc;
+            }
+            QComboBox::editable { padding-right:4px; }
             QComboBox QAbstractItemView {
                 background:#111d31; color:#e9f2ff; border:1px solid #39516f;
                 selection-background-color:#1a4b57; outline:0;
@@ -549,6 +635,12 @@ class ScannerWindow(QMainWindow):
         self.capture = None
         self.selected_camera_source = None
         self.camera_settings = QSettings("Woytsekj", "CardScannerDesktop")
+        self.hotkeys = {
+            "scan": str(self.camera_settings.value("hotkey_scan", "Space") or "Space"),
+            "save": str(self.camera_settings.value("hotkey_save", "Y") or "Y"),
+            "cancel": str(self.camera_settings.value("hotkey_cancel", "N") or "N"),
+            "finish": str(self.camera_settings.value("hotkey_finish", "F") or "F"),
+        }
         # Enable a remembered debug session before restoring auth or syncing so
         # startup requests are captured before the Qt debug panel is constructed.
         eng.set_debug_mode(
@@ -629,9 +721,34 @@ class ScannerWindow(QMainWindow):
         header.addWidget(brand_title)
         header.addWidget(brand_subtitle, alignment=Qt.AlignBottom)
         header.addStretch(1)
-        header_note = QLabel("CAMERA  ·  PRINTING REVIEW")
-        header_note.setObjectName("eyebrow")
-        header.addWidget(header_note)
+
+        self.camera_combo = QComboBox()
+        self.camera_combo.setMinimumWidth(210)
+        self.camera_combo.setMaximumWidth(300)
+        self.camera_combo.setToolTip("Select the camera used for live preview and scanning.")
+        self.camera_combo.currentIndexChanged.connect(self.on_camera_selected)
+        header.addWidget(self.camera_combo)
+
+        self.refresh_cameras_button = QPushButton("Refresh")
+        self.refresh_cameras_button.setToolTip("Refresh available camera devices.")
+        self.refresh_cameras_button.clicked.connect(self.refresh_cameras)
+        header.addWidget(self.refresh_cameras_button)
+
+        self.connection_light = QLabel("●")
+        self.connection_light.setFixedWidth(18)
+        self.connection_light.setAlignment(Qt.AlignCenter)
+        self.connection_light.setToolTip("CardScanner server connection status")
+        header.addWidget(self.connection_light)
+
+        self.settings_button = QToolButton()
+        self.settings_button.setText("Settings ▾")
+        self.settings_button.setPopupMode(QToolButton.InstantPopup)
+        self.settings_button.setToolTip("Server connection and keyboard shortcut settings.")
+        self.settings_menu = QMenu(self.settings_button)
+        self.settings_menu.addAction("Server settings…", self.open_settings_dialog)
+        self.settings_menu.addAction("Keyboard shortcuts…", self.open_hotkey_settings)
+        self.settings_button.setMenu(self.settings_menu)
+        header.addWidget(self.settings_button)
         root.addLayout(header)
 
         scan_workspace = QHBoxLayout()
@@ -656,8 +773,9 @@ class ScannerWindow(QMainWindow):
         review_heading.setFont(QFont("Sans Serif", 17, QFont.Weight.Bold))
         review_layout.addWidget(review_heading)
 
-        self.review_image_label = QLabel("Scan a card to preview its printing")
+        self.review_image_label = ClickableImageLabel("Scan a card to preview its printing")
         self.review_image_label.setAlignment(Qt.AlignCenter)
+        self.review_image_label.clicked.connect(self.open_expanded_review_image)
         self.review_image_label.setFixedSize(150, 208)
         self.review_image_label.setStyleSheet(
             "background:#07101e; border:1px solid #304765; border-radius:8px; color:#9eb2cc;"
@@ -754,19 +872,6 @@ class ScannerWindow(QMainWindow):
         self.status_label.setMinimumHeight(44)
         panel_layout.addWidget(self.status_label)
 
-        camera_row = QHBoxLayout()
-        camera_title = QLabel("Camera source")
-        camera_title.setStyleSheet("color:#9eb2cc; font-size:13px; font-weight:700;")
-        self.camera_combo = QComboBox()
-        self.camera_combo.setMinimumWidth(210)
-        self.camera_combo.currentIndexChanged.connect(self.on_camera_selected)
-        self.refresh_cameras_button = QPushButton("Refresh cameras")
-        self.refresh_cameras_button.clicked.connect(self.refresh_cameras)
-        camera_row.addWidget(camera_title)
-        camera_row.addWidget(self.camera_combo, 1)
-        camera_row.addWidget(self.refresh_cameras_button)
-        panel_layout.addLayout(camera_row)
-
         # Location and vending are independent of deck assignment and owner.
         # The server remains authoritative for any deck/vending conflicts.
         inventory_controls = QHBoxLayout()
@@ -833,6 +938,27 @@ class ScannerWindow(QMainWindow):
         buttons = QVBoxLayout()
         buttons.setSpacing(8)
 
+        self.settings_dialog = QDialog(self)
+        self.settings_dialog.setWindowTitle("CardScanner Settings")
+        self.settings_dialog.setMinimumWidth(580)
+        self.settings_dialog.setStyleSheet(
+            "QDialog { background:#09111f; color:#e9f2ff; } "
+            "QLabel { color:#e9f2ff; }"
+        )
+        settings_layout = QVBoxLayout(self.settings_dialog)
+        settings_layout.setContentsMargins(22, 20, 22, 18)
+        settings_layout.setSpacing(12)
+        settings_heading = QLabel("SERVER CONNECTION")
+        settings_heading.setObjectName("sectionHeading")
+        settings_layout.addWidget(settings_heading)
+        settings_note = QLabel(
+            "Choose a CardScanner server, sign in with your account, or synchronize its card catalog. "
+            "Each server keeps its own login session and offline queue."
+        )
+        settings_note.setWordWrap(True)
+        settings_note.setStyleSheet("color:#9eb2cc;")
+        settings_layout.addWidget(settings_note)
+
         server_row = QHBoxLayout()
         server_label = QLabel("Server URL")
         server_label.setStyleSheet("color:#9eb2cc; font-size:13px; font-weight:700;")
@@ -861,7 +987,7 @@ class ScannerWindow(QMainWindow):
         server_row.addWidget(server_label)
         server_row.addWidget(self.server_combo, 1)
         server_row.addWidget(self.use_server_button)
-        buttons.addLayout(server_row)
+        settings_layout.addLayout(server_row)
 
         utility_buttons = QHBoxLayout()
         utility_buttons.setSpacing(10)
@@ -877,7 +1003,11 @@ class ScannerWindow(QMainWindow):
         self.sync_data_button.clicked.connect(self.sync_server_data)
         utility_buttons.addWidget(self.sync_data_button, 2)
 
-        buttons.addLayout(utility_buttons)
+        settings_layout.addLayout(utility_buttons)
+        settings_close = QDialogButtonBox(QDialogButtonBox.Close)
+        settings_close.rejected.connect(self.settings_dialog.reject)
+        settings_close.accepted.connect(self.settings_dialog.accept)
+        settings_layout.addWidget(settings_close)
 
         action_buttons = QHBoxLayout()
         action_buttons.setSpacing(10)
@@ -902,13 +1032,10 @@ class ScannerWindow(QMainWindow):
         buttons.addLayout(action_buttons)
         panel_layout.addLayout(buttons)
 
-        self.hotkey_label = QLabel("Hotkeys: Space = Scan · Y = Save · N = Cancel · F = Normal/Foil · Mouse wheel = Zoom · Drag = Pan · Double-click = Reset view")
+        self.hotkey_label = QLabel()
         self.hotkey_label.setStyleSheet("color:#bdbdbd; font-size:14px;")
+        self.update_hotkey_label()
         panel_layout.addWidget(self.hotkey_label)
-
-        self.connection_label = QLabel()
-        self.connection_label.setStyleSheet("color:#7ed8bb; font-size:13px;")
-        panel_layout.addWidget(self.connection_label)
 
         debug_controls = QHBoxLayout()
         self.debug_mode_checkbox = QCheckBox("Debug mode")
@@ -1463,25 +1590,38 @@ class ScannerWindow(QMainWindow):
             self.auth_button.setText("Sign out")
             self.auth_button.setEnabled(True)
             if self.current_person:
-                self.connection_label.setText(
-                    f"CardScanner account: {eng.SESSION_USERNAME} · collection: {self.current_person.get('name')} · offline queue enabled"
+                self.connection_light.setStyleSheet(
+                    "color:#36d399; font-size:18px; border:0;"
                 )
-                self.connection_label.setStyleSheet("color:#7ed8bb; font-size:13px;")
+                self.connection_light.setToolTip(
+                    f"Connected to {eng.SERVER_URL} as {eng.SESSION_USERNAME} · "
+                    f"collection: {self.current_person.get('name')}"
+                )
             else:
-                self.connection_label.setText(
-                    f"CardScanner account: {eng.SESSION_USERNAME} · no personal collection mapping"
+                self.connection_light.setStyleSheet(
+                    "color:#f2c45a; font-size:18px; border:0;"
                 )
-                self.connection_label.setStyleSheet("color:#f2c45a; font-size:13px;")
+                self.connection_light.setToolTip(
+                    f"Signed in to {eng.SERVER_URL}, but no personal collection mapping is available."
+                )
         elif eng.SERVER_URL:
             self.auth_button.setText("Sign in to CardScanner")
             self.auth_button.setEnabled(True)
-            self.connection_label.setText(f"Not signed in: {eng.SERVER_URL}")
-            self.connection_label.setStyleSheet("color:#f2c45a; font-size:13px;")
+            self.connection_light.setStyleSheet(
+                "color:#f2c45a; font-size:18px; border:0;"
+            )
+            self.connection_light.setToolTip(
+                f"Server selected but not signed in: {eng.SERVER_URL}"
+            )
         else:
             self.auth_button.setText("Server not configured")
             self.auth_button.setEnabled(False)
-            self.connection_label.setText("Local mode: scans stay on this computer")
-            self.connection_label.setStyleSheet("color:#9eb2cc; font-size:13px;")
+            self.connection_light.setStyleSheet(
+                "color:#8291a7; font-size:18px; border:0;"
+            )
+            self.connection_light.setToolTip(
+                "Local-only mode. Scans stay on this computer."
+            )
 
     def set_status(self, text):
         self.status_text = str(text)
@@ -1533,19 +1673,119 @@ class ScannerWindow(QMainWindow):
     def on_review_quantity_changed(self, value):
         self.pending_quantity = max(1, int(value))
 
+    def open_settings_dialog(self):
+        """Open server selection, account authentication, and catalog sync settings."""
+        if self.server_combo.count() == 0 and eng.SERVER_URL:
+            self.server_combo.addItem(eng.SERVER_URL)
+        self.server_combo.setEditText(eng.SERVER_URL or self.server_combo.currentText())
+        self.update_connection_status()
+        self.settings_dialog.exec()
+
+    def update_hotkey_label(self):
+        names = {
+            "scan": "Scan",
+            "save": "Save",
+            "cancel": "Cancel",
+            "finish": "Normal/Foil",
+        }
+        parts = [
+            f"{self.hotkeys.get(key, default)} = {names[key]}"
+            for key, default in (
+                ("scan", "Space"), ("save", "Y"),
+                ("cancel", "N"), ("finish", "F"),
+            )
+        ]
+        self.hotkey_label.setText(
+            "Hotkeys: " + " · ".join(parts)
+            + " · Mouse wheel = Zoom · Drag = Pan · Double-click = Reset view"
+        )
+
+    def open_hotkey_settings(self):
+        """Edit single-key bindings and persist them in QSettings."""
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Keyboard Shortcuts")
+        dialog.setMinimumWidth(480)
+        dialog.setStyleSheet(
+            "QDialog { background:#09111f; color:#e9f2ff; } "
+            "QLabel { color:#e9f2ff; }"
+        )
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(
+            "Click a field and press a single key. Each action must use a different key."
+        ))
+
+        labels = {
+            "scan": "Scan card",
+            "save": "Save card",
+            "cancel": "Cancel review",
+            "finish": "Toggle Normal / Foil",
+        }
+        editors = {}
+        for action, label_text in labels.items():
+            row = QHBoxLayout()
+            row.addWidget(QLabel(label_text), 1)
+            editor = QKeySequenceEdit(QKeySequence(self.hotkeys[action]))
+            editor.setMaximumSequenceLength(1)
+            editor.setMinimumWidth(180)
+            editors[action] = editor
+            row.addWidget(editor)
+            layout.addLayout(row)
+
+        def reset_defaults():
+            defaults = {"scan": "Space", "save": "Y", "cancel": "N", "finish": "F"}
+            for action, editor in editors.items():
+                editor.setKeySequence(QKeySequence(defaults[action]))
+
+        reset_button = QPushButton("Restore defaults")
+        reset_button.clicked.connect(reset_defaults)
+        layout.addWidget(reset_button)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        layout.addWidget(buttons)
+
+        def apply_shortcuts():
+            values = {
+                action: editor.keySequence().toString(QKeySequence.PortableText)
+                for action, editor in editors.items()
+            }
+            if any(not value for value in values.values()):
+                QMessageBox.warning(dialog, "Invalid shortcuts", "Every action needs a key.")
+                return
+            normalized = [value.casefold() for value in values.values()]
+            if len(set(normalized)) != len(normalized):
+                QMessageBox.warning(
+                    dialog, "Duplicate shortcuts",
+                    "Each action must have a different key. Change the duplicate binding and try again."
+                )
+                return
+            self.hotkeys = values
+            for action, value in values.items():
+                self.camera_settings.setValue(f"hotkey_{action}", value)
+            self.update_hotkey_label()
+            dialog.accept()
+
+        buttons.accepted.connect(apply_shortcuts)
+        buttons.rejected.connect(dialog.reject)
+        dialog.exec()
+
+    def open_expanded_review_image(self):
+        pixmap = getattr(self.review_image_label, "source_pixmap", QPixmap())
+        if pixmap is None or pixmap.isNull():
+            return
+        dialog = ExpandedCardImageDialog(pixmap, self)
+        dialog.exec()
+
     def show_review_card_image(self, card):
         """Load the selected Scryfall printing artwork into the review panel."""
         sid = str((card or {}).get("id") or "").strip()
         if not sid:
-            self.review_image_label.setPixmap(QPixmap())
+            self.review_image_label.set_source_pixmap(QPixmap())
             self.review_image_label.setText("No matched printing yet")
             return
         if sid in self.review_image_cache:
             pix = self.review_image_cache[sid]
             self.review_image_label.setText("")
-            self.review_image_label.setPixmap(
-                pix.scaled(self.review_image_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            )
+            self.review_image_label.set_source_pixmap(pix)
             return
 
         image_url = (card or {}).get("image_url")
@@ -1589,9 +1829,7 @@ class ScannerWindow(QMainWindow):
                 raise RuntimeError("Downloaded printing image could not be decoded")
             self.review_image_cache[sid] = pix
             self.review_image_label.setText("")
-            self.review_image_label.setPixmap(
-                pix.scaled(self.review_image_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            )
+            self.review_image_label.set_source_pixmap(pix)
         except Exception as exc:
             print(f"[REVIEW IMAGE] Could not load printing image {sid}: {exc}")
             self.review_image_label.setPixmap(QPixmap())
@@ -2234,13 +2472,7 @@ class ScannerWindow(QMainWindow):
         qimg = QImage(rgb.data, width, height, 3 * width, QImage.Format_RGB888).copy()
         pixmap = QPixmap.fromImage(qimg)
         self.review_image_label.setText("")
-        self.review_image_label.setPixmap(
-            pixmap.scaled(
-                self.review_image_label.size(),
-                Qt.KeepAspectRatio,
-                Qt.SmoothTransformation,
-            )
-        )
+        self.review_image_label.set_source_pixmap(pixmap)
         self.review_ocr_label.setText("Captured card · recognition in progress…")
         self.review_detail_label.setText(
             "This thumbnail is the fixed camera capture being analyzed. "
@@ -2474,7 +2706,7 @@ class ScannerWindow(QMainWindow):
         self.review_name_edit.blockSignals(False)
         self.review_set_edit.blockSignals(False)
         self.review_collector_edit.blockSignals(False)
-        self.review_image_label.setPixmap(QPixmap())
+        self.review_image_label.set_source_pixmap(QPixmap())
         self.review_image_label.setText("Scan a card to preview its printing")
         self.video_label.set_capture_message("")
         self.review_ocr_label.setText("OCR name guess will appear here.")
@@ -2488,9 +2720,13 @@ class ScannerWindow(QMainWindow):
         self.scan_button.blockSignals(False)
         self.scan_button.setEnabled(True)
 
+    def _event_hotkey_text(self, event):
+        sequence = QKeySequence(int(event.key()) | int(event.modifiers()))
+        return sequence.toString(QKeySequence.PortableText).casefold()
+
     def eventFilter(self, obj, event):
         if event.type() == QEvent.KeyRelease:
-            if event.key() == Qt.Key_Space:
+            if self._event_hotkey_text(event) == self.hotkeys["scan"].casefold():
                 self.space_latched = False
             return super().eventFilter(obj, event)
         if event.type() == QEvent.KeyPress:
@@ -2508,33 +2744,29 @@ class ScannerWindow(QMainWindow):
                 return super().eventFilter(obj, event)
 
             key = event.key()
-            modifiers = event.modifiers()
-            # Ignore modified shortcuts (Ctrl/Alt/Meta) so standard desktop
-            # shortcuts remain available. Shift is harmless for these keys.
-            if not (modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)):
-                if key == Qt.Key_Space:
-                    # Latch Space for the entire recognition operation. Key events
-                    # can queue while EasyOCR blocks the Qt event loop; without this,
-                    # one physical press can become several scans when the loop wakes.
-                    if self.space_latched or self.scan_busy or time.monotonic() < self.scan_block_until:
-                        self.space_latched = True
-                        return True
+            shortcut = self._event_hotkey_text(event)
+            if shortcut == self.hotkeys["scan"].casefold():
+                # Latch the configured scan key for the complete operation;
+                # one physical press must never queue multiple scans.
+                if self.space_latched or self.scan_busy or time.monotonic() < self.scan_block_until:
                     self.space_latched = True
-                    self.scan_card()
                     return True
-                if key in (Qt.Key_Y, Qt.Key_Return, Qt.Key_Enter):
-                    if self.pending_card is not None:
-                        self.save_pending()
-                        return True
-                if key == Qt.Key_N:
-                    if self.pending_card is not None:
-                        self.cancel_pending()
-                        return True
-                if key == Qt.Key_F:
-                    if self.pending_card is None and not self.scan_busy:
-                        next_index = 1 if not self.is_foil_mode else 0
-                        self.finish_combo.setCurrentIndex(next_index)
-                        return True
+                self.space_latched = True
+                self.scan_card()
+                return True
+            if shortcut == self.hotkeys["save"].casefold() or key in (Qt.Key_Return, Qt.Key_Enter):
+                if self.pending_card is not None:
+                    self.save_pending()
+                    return True
+            if shortcut == self.hotkeys["cancel"].casefold():
+                if self.pending_card is not None or self.review_active:
+                    self.cancel_pending()
+                    return True
+            if shortcut == self.hotkeys["finish"].casefold():
+                if self.pending_card is None and not self.scan_busy:
+                    next_index = 1 if not self.is_foil_mode else 0
+                    self.finish_combo.setCurrentIndex(next_index)
+                    return True
         return super().eventFilter(obj, event)
 
     def closeEvent(self, event):
