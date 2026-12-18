@@ -10,7 +10,7 @@ import re
 import time
 from datetime import datetime, timezone
 
-from PySide6.QtCore import Qt, QTimer, QEvent, QSettings, QPointF
+from PySide6.QtCore import Qt, QTimer, QEvent, QSettings, QPointF, QThread, Signal
 from PySide6.QtGui import QImage, QPixmap, QFont, QKeyEvent, QIcon, QPainter, QColor
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout,
@@ -216,6 +216,7 @@ class CameraPreviewLabel(QLabel):
         self.zoom = 1.0
         self.offset = QPointF(0.0, 0.0)
         self._drag_position = None
+        self.capture_message = ""
         self.setAlignment(Qt.AlignCenter)
         self.setMouseTracking(True)
         self.setCursor(Qt.OpenHandCursor)
@@ -228,6 +229,10 @@ class CameraPreviewLabel(QLabel):
         self._frame_pixmap = pixmap if isinstance(pixmap, QPixmap) else QPixmap()
         if not self._frame_pixmap.isNull():
             self.setText("")
+        self.update()
+
+    def set_capture_message(self, message):
+        self.capture_message = str(message or "")
         self.update()
 
     def reset_view(self):
@@ -365,7 +370,103 @@ class CameraPreviewLabel(QLabel):
             int(round(scaled_height)),
             self._frame_pixmap,
         )
+        if self.capture_message:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#148b76"))
+            painter.drawRoundedRect(12, 12, 300, 34, 7, 7)
+            painter.setPen(QColor("#ffffff"))
+            painter.drawText(22, 34, self.capture_message)
         painter.end()
+
+
+class ScanRecognitionWorker(QThread):
+    """Run OCR, catalog matching, and price lookups without blocking the camera UI."""
+
+    result_ready = Signal(object)
+    error_ready = Signal(str, str)
+
+    def __init__(self, scan_crop, is_foil_mode):
+        super().__init__()
+        self.scan_crop = scan_crop.copy()
+        self.is_foil_mode = bool(is_foil_mode)
+
+    def run(self):
+        try:
+            hashes = eng.build_printing_scan_hashes(self.scan_crop)
+            match = eng.identify_card_hybrid(self.scan_crop, self.is_foil_mode)
+            if isinstance(match, dict):
+                match = dict(match)
+
+            ocr_name = str(getattr(eng, "LAST_OCR_NAME_GUESS", "") or "").strip()
+            ocr_score = float(getattr(eng, "LAST_OCR_NAME_SCORE", 0.0) or 0.0)
+            ocr_set = str(getattr(eng, "LAST_OCR_SET_GUESS", "") or "").strip().upper()
+            ocr_collector = str(getattr(eng, "LAST_OCR_COLLECTOR_GUESS", "") or "").strip()
+
+            prices = {}
+            card_pricing = None
+            price = "N/A"
+            finish = eng.normalized_finish(self.is_foil_mode)
+
+            if match:
+                tcg_raw = match.get("tcg_id")
+                tcg_id = None
+                if tcg_raw:
+                    try:
+                        tcg_id = str(int(float(tcg_raw)))
+                    except (TypeError, ValueError):
+                        pass
+
+                prices = eng.get_remote_prices(tcg_id) if tcg_id else None
+                card_pricing = eng.get_remote_card_pricing(match) if (
+                    match.get("id") and eng.SERVER_URL and eng.server_authenticated()
+                ) else None
+                if card_pricing:
+                    match["server_finishes"] = (
+                        card_pricing.get("finishes") or match.get("finishes") or []
+                    )
+                    if prices is None:
+                        prices = {
+                            "normal": card_pricing.get("normal"),
+                            "foil": card_pricing.get("foil"),
+                        }
+                    tcg_id = card_pricing.get("tcgplayer_id") or tcg_id
+                if prices is None:
+                    prices = eng.tcg_prices.get(tcg_id, {}) if tcg_id else {}
+
+                available_finishes = {
+                    str(value).lower()
+                    for value in (
+                        (card_pricing or {}).get("finishes")
+                        or match.get("server_finishes")
+                        or match.get("finishes")
+                        or []
+                    )
+                }
+                if (
+                    finish == "normal"
+                    and available_finishes
+                    and "nonfoil" not in available_finishes
+                    and ("foil" in available_finishes or "etched" in available_finishes)
+                ):
+                    finish = "foil"
+
+                chosen = prices.get(finish) if isinstance(prices, dict) else None
+                if chosen is None and isinstance(prices, dict):
+                    chosen = prices.get("normal") if finish == "foil" else prices.get("foil")
+                price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
+
+            self.result_ready.emit({
+                "hashes": hashes,
+                "match": match,
+                "ocr_name": ocr_name,
+                "ocr_score": ocr_score,
+                "ocr_set": ocr_set,
+                "ocr_collector": ocr_collector,
+                "price": price,
+                "finish": finish,
+            })
+        except Exception as exc:
+            self.error_ready.emit(str(exc), traceback.format_exc())
 
 
 class ScannerWindow(QMainWindow):
@@ -490,6 +591,8 @@ class ScannerWindow(QMainWindow):
         self.pending_quantity = 1
         self.is_foil_mode = False
         self.scan_busy = False
+        self.scan_worker = None
+        self.last_detection_state = None
         self.scan_block_until = 0.0
         self.space_latched = False
         self.status_text = "Scan a card, or type a name in Card Review for manual entry."
