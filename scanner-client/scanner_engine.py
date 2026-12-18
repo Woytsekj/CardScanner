@@ -18,6 +18,7 @@ except Exception:
     torch = None
 from datetime import datetime, timezone
 from io import BytesIO
+from urllib.parse import urlsplit
 from thefuzz import process, fuzz
 
 # ----------------- Configuration -----------------
@@ -43,12 +44,43 @@ _DATA_SYNC_LOCK = threading.Lock()
 # Desktop account sessions reuse CardScanner's normal account/collection checks.
 # The password is never persisted; only the signed Flask cookie and CSRF token
 # are stored in a private local file.
-SESSION_FILE = os.path.expanduser(
+SESSION_BASE_FILE = os.path.expanduser(
     os.environ.get(
         "MTG_SCANNER_SESSION_FILE",
         "~/.local/share/cardscanner-desktop/scanner_session.json",
     )
 )
+
+
+def _normalize_server_url(value: str) -> str:
+    """Validate and normalize a CardScanner server root URL."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    parts = urlsplit(raw)
+    if (
+        parts.scheme.lower() not in {"http", "https"}
+        or not parts.netloc
+        or parts.username
+        or parts.password
+        or parts.query
+        or parts.fragment
+    ):
+        raise ValueError("Enter a full http:// or https:// CardScanner server URL without credentials or query parameters.")
+    path = parts.path.rstrip("/")
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}"
+
+
+def _session_file_for_server(server_url: str) -> str:
+    """Keep each server's login cookie in a distinct private file."""
+    if not server_url:
+        return SESSION_BASE_FILE
+    suffix = hashlib.sha256(server_url.encode("utf-8")).hexdigest()[:20]
+    root, extension = os.path.splitext(SESSION_BASE_FILE)
+    return f"{root}.{suffix}{extension or '.json'}"
+
+
+SESSION_FILE = _session_file_for_server(SERVER_URL)
 SERVER_SESSION = requests.Session()
 SESSION_USERNAME = ""
 SESSION_CSRF_TOKEN = ""
@@ -65,6 +97,7 @@ def _access_headers():
 
 def _persist_server_session():
     data = {
+        "server_url": SERVER_URL,
         "username": SESSION_USERNAME,
         "csrf_token": SESSION_CSRF_TOKEN,
         "cookies": [
@@ -100,7 +133,12 @@ def _load_saved_server_session():
     try:
         with open(SESSION_FILE, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-        if not isinstance(data, dict) or not isinstance(data.get("cookies"), list):
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("cookies"), list)
+            or str(data.get("server_url") or "") != SERVER_URL
+        ):
+            SERVER_SESSION.cookies.clear()
             return False
         SERVER_SESSION.cookies.clear()
         for item in data["cookies"]:
@@ -253,6 +291,32 @@ def restore_server_session() -> dict:
         return {"success": False, "error": str(exc)}
 
 
+def configure_server_url(value: str, *, restore_session: bool = True) -> dict:
+    """Switch the active server without reusing another server's login cookie."""
+    global SERVER_URL, SESSION_FILE, SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
+    normalized = _normalize_server_url(value)
+    changed = normalized != SERVER_URL
+    if changed:
+        SERVER_URL = normalized
+        SESSION_FILE = _session_file_for_server(SERVER_URL)
+        SERVER_SESSION.cookies.clear()
+        SESSION_USERNAME = ""
+        SESSION_CSRF_TOKEN = ""
+        SESSION_AUTHENTICATED = False
+
+    restored = {"success": False, "error": "Local-only mode has no server session."}
+    if restore_session and SERVER_URL:
+        restored = restore_server_session()
+    return {
+        "success": True,
+        "changed": changed,
+        "server_url": SERVER_URL,
+        "authenticated": bool(SESSION_AUTHENTICATED),
+        "username": SESSION_USERNAME,
+        "session_restore": restored,
+    }
+
+
 _load_saved_server_session()
 OCR_GPU_SETTING = os.environ.get("MTG_OCR_GPU", "auto").strip().lower()
 if OCR_GPU_SETTING in {"0", "false", "no", "off", "cpu"}:
@@ -372,7 +436,7 @@ def _validate_downloaded_prices(path: str, _manifest_entry: dict | None = None) 
 
 
 def sync_server_data() -> dict:
-    """Download changed production art hashes and TCGCSV prices safely.
+    """Download changed the selected server's art hashes and TCGCSV prices safely.
 
     Files are written to temporary siblings, SHA256-checked, validated, and
     atomically replaced. A failed download never overwrites a working local copy.
@@ -715,6 +779,7 @@ def save_to_local_inventory(
 # ----------------- Remote Scanner API -----------------
 def queue_scan(payload, account_username=None):
     record = {
+        "server_url": SERVER_URL or None,
         "account_username": str(account_username or SESSION_USERNAME or "").strip() or None,
         "payload": payload,
     }
@@ -966,14 +1031,28 @@ def flush_pending_queue():
     for idx, line in enumerate(lines):
         payload = {}
         queued_account = ""
+        queued_server = ""
         try:
             record = json.loads(line)
             if isinstance(record, dict) and isinstance(record.get("payload"), dict):
                 payload = record["payload"]
                 queued_account = str(record.get("account_username") or "").strip()
+                queued_server = str(record.get("server_url") or "").strip().rstrip("/")
             else:
-                # Pre-account queue lines have no safe collection identity.
+                # Pre-account queue lines have no safe server or collection identity.
                 queued_account = ""
+                queued_server = ""
+
+            if not queued_server:
+                _record_rejected_queued_scan(
+                    {"queued_record": record},
+                    "This offline scan has no originating CardScanner server. Review it and re-save it from the intended server.",
+                )
+                rejected += 1
+                continue
+            if queued_server != SERVER_URL:
+                remaining.append(line)
+                continue
 
             if not queued_account:
                 _record_rejected_queued_scan(
@@ -1225,6 +1304,46 @@ def load_local_data():
     else:
         print("Note: tcg_prices.json not found; prices will show as N/A.")
     return True
+
+
+def build_printing_scan_hashes(bgr_card_crop):
+    """Build a few whole-card pHashes compatible with the catalog's stored hashes.
+
+    The captured frame has already been perspective-corrected by the desktop
+    card detector. Small insets tolerate a narrow border/sleeve margin without
+    turning every possible crop into another chance match.
+    """
+    if bgr_card_crop is None or not getattr(bgr_card_crop, "size", 0):
+        return []
+    height, width = bgr_card_crop.shape[:2]
+    if height < 2 or width < 2:
+        return []
+    hashes = []
+    for inset in (0.0, 0.02, 0.04):
+        dy = int(height * inset)
+        dx = int(width * inset)
+        region = bgr_card_crop[dy:height - dy, dx:width - dx]
+        if region.size == 0:
+            continue
+        rgb = cv2.cvtColor(region, cv2.COLOR_BGR2RGB)
+        hashes.append(imagehash.phash(Image.fromarray(rgb)))
+    return hashes
+
+
+def score_printing_candidates(scan_hashes, cards):
+    """Return the best whole-card pHash Hamming distance for each local printing."""
+    if not scan_hashes or not cards:
+        return {}
+    scores = {}
+    for card in cards:
+        if not isinstance(card, dict) or not card.get("id") or card.get("hash") is None:
+            continue
+        try:
+            distance = min(int(scan_hash - card["hash"]) for scan_hash in scan_hashes)
+        except Exception:
+            continue
+        scores[str(card["id"])] = max(0, min(64, distance))
+    return scores
 
 
 # ----------------- Hybrid Identification -----------------
