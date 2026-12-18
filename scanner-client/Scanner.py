@@ -1807,11 +1807,16 @@ class ScannerWindow(QMainWindow):
         pixmap = getattr(self.review_image_label, "source_pixmap", QPixmap())
         if pixmap is None or pixmap.isNull():
             return
-        dialog = ExpandedCardImageDialog(
-            pixmap,
-            getattr(self, "captured_card_pixmap", QPixmap()),
-            self,
-        )
+        captured = getattr(self, "captured_card_pixmap", QPixmap())
+        if (
+            not captured.isNull()
+            and not pixmap.isNull()
+            and captured.cacheKey() == pixmap.cacheKey()
+        ):
+            # During OCR the review thumbnail is the captured image itself;
+            # avoid showing that same image twice until a printing is selected.
+            captured = QPixmap()
+        dialog = ExpandedCardImageDialog(pixmap, captured, self)
         dialog.exec()
 
     def show_review_card_image(self, card):
