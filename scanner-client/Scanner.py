@@ -1961,6 +1961,13 @@ class ScannerWindow(QMainWindow):
         display = frame.copy()
         warped, corners = self.detect_card(display)
         self.latest_warped = warped
+        detected = warped is not None
+        if detected != self.last_detection_state:
+            self.last_detection_state = detected
+            self.debug_event(
+                "Card detection acquired from raw camera frame"
+                if detected else "Card detection lost; no card-like rectangle in raw camera frame"
+            )
         if corners is not None and self.pending_card is None:
             cv2.polylines(display, [np.int32(corners)], True, (80, 210, 150), 4)
         if self.pending_card is not None:
@@ -2187,144 +2194,163 @@ class ScannerWindow(QMainWindow):
         pixmap = QPixmap.fromImage(qimg)
         self.video_label.set_frame_pixmap(pixmap)
 
+    def show_captured_card_preview(self, scan_crop):
+        """Show the immutable card crop while recognition runs in the background."""
+        rgb = cv2.cvtColor(scan_crop, cv2.COLOR_BGR2RGB)
+        height, width = rgb.shape[:2]
+        qimg = QImage(rgb.data, width, height, 3 * width, QImage.Format_RGB888).copy()
+        pixmap = QPixmap.fromImage(qimg)
+        self.review_image_label.setText("")
+        self.review_image_label.setPixmap(
+            pixmap.scaled(
+                self.review_image_label.size(),
+                Qt.KeepAspectRatio,
+                Qt.SmoothTransformation,
+            )
+        )
+        self.review_ocr_label.setText("Captured card · recognition in progress…")
+        self.review_detail_label.setText(
+            "This thumbnail is the fixed camera capture being analyzed. "
+            "The live camera preview continues independently."
+        )
+        self.video_label.set_capture_message("CAPTURED CARD · RECOGNIZING")
+
     def scan_card(self):
         if self.scan_busy or self.review_active:
+            return
+        if self.scan_worker is not None and self.scan_worker.isRunning():
             return
         if time.monotonic() < self.scan_block_until:
             return
         if self.capture is None or self.latest_frame is None:
             self.set_status("No active camera. Select a camera source or refresh the camera list.")
             return
-        self.scan_block_until = time.monotonic() + 0.65
         if self.latest_warped is None or not hasattr(self.latest_warped, "shape"):
-            self.set_status("No card detected. Place a single card inside the frame.")
+            self.set_status("No card detected. Center the whole card in the camera and wait for the green outline.")
             return
+
+        # Freeze exactly the rectified crop detected on this frame. OCR and
+        # printing matching use this copy while the camera UI keeps updating.
+        scan_crop = self.latest_warped.copy()
+        self.scan_block_until = time.monotonic() + 0.65
         self.debug_event(
-            f"Scan started; camera={self.selected_camera_source or 'unknown'}; "
-            f"card crop={self.latest_warped.shape[1]}x{self.latest_warped.shape[0]}"
+            f"Captured card frame; camera={self.selected_camera_source or 'unknown'}; "
+            f"crop={scan_crop.shape[1]}x{scan_crop.shape[0]}"
         )
+
         self.scan_busy = True
         self.space_latched = True
         self.scan_button.blockSignals(True)
         self.scan_button.setEnabled(False)
-        self.set_status("Analyzing card…")
-        self.debug_event("Card recognition started")
-        QApplication.processEvents()
-        try:
-            scan_crop = self.latest_warped.copy()
-            self.pending_scan_hashes = eng.build_printing_scan_hashes(scan_crop)
-            self.debug_event(
-                f"Prepared {len(self.pending_scan_hashes)} pHash variants; running OCR and local matching"
-            )
-            match = eng.identify_card_hybrid(scan_crop, self.is_foil_mode)
-            self.pending_quantity = 1
-            self.review_quantity_spin.setValue(1)
-            ocr_guess = str(getattr(eng, "LAST_OCR_NAME_GUESS", "") or "").strip()
-            ocr_score = float(getattr(eng, "LAST_OCR_NAME_SCORE", 0.0) or 0.0)
+        self.set_status("Card captured. Recognizing in the background; live preview remains active…")
+        self.show_captured_card_preview(scan_crop)
 
-            if not match:
-                self.debug_event(
-                    f"No printing auto-match; OCR name available={bool(ocr_guess)}; "
-                    f"set guess available={bool(getattr(eng, 'LAST_OCR_SET_GUESS', ''))}; "
-                    f"collector guess available={bool(getattr(eng, 'LAST_OCR_COLLECTOR_GUESS', ''))}"
+        worker = ScanRecognitionWorker(scan_crop, self.is_foil_mode)
+        self.scan_worker = worker
+        worker.result_ready.connect(self.on_scan_recognition_result)
+        worker.error_ready.connect(self.on_scan_recognition_error)
+        worker.finished.connect(self.on_scan_worker_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def on_scan_recognition_result(self, result):
+        """Apply worker results to the UI; this slot always runs on the GUI thread."""
+        self.pending_scan_hashes = result.get("hashes")
+        self.pending_quantity = 1
+        self.review_quantity_spin.setValue(1)
+        match = result.get("match")
+        ocr_guess = str(result.get("ocr_name") or "").strip()
+        ocr_score = float(result.get("ocr_score") or 0.0)
+        ocr_set = str(result.get("ocr_set") or "").strip().upper()
+        ocr_collector = str(result.get("ocr_collector") or "").strip()
+
+        if not match:
+            self.debug_event(
+                f"No printing auto-match; OCR name available={bool(ocr_guess)}; "
+                f"set guess available={bool(ocr_set)}; "
+                f"collector guess available={bool(ocr_collector)}"
+            )
+            self.pending_card = None
+            self.pending_price = "N/A"
+            self.pending_finish = "normal"
+            self.pending_quantity = 1
+            self.video_label.set_capture_message("CAPTURED CARD · NO PRINTING MATCH")
+
+            if not ocr_guess:
+                self.review_ocr_label.setText(
+                    "No readable card name. The captured card is preserved above for review."
                 )
-                if not ocr_guess:
-                    self.set_status("No readable card name or printing match. Adjust the card or type a card name in Card Review.")
-                    return
-                self.pending_card = None
-                self.pending_price = "N/A"
-                self.pending_finish = "normal"
-                self.pending_quantity = 1
-                self.populate_review_panel(name_guess=ocr_guess, ocr_score=ocr_score)
-                self.save_button.setEnabled(False)
-                self.cancel_button.setEnabled(True)
+                self.review_detail_label.setText(
+                    "The card was detected and captured, but OCR/catalog matching could not identify it. "
+                    "Adjust the physical card and scan again, or enter its name manually."
+                )
                 self.set_status(
-                    f"OCR best guess: {ocr_guess}. Review the inline printing matches and confirm the correct printing before saving."
+                    "Card captured, but no name or printing could be identified. "
+                    "Try again or enter the card name manually."
                 )
                 return
 
-            tcg_raw = match.get("tcg_id")
-            tcg_id = None
-            if tcg_raw:
-                try:
-                    tcg_id = str(int(float(tcg_raw)))
-                except (TypeError, ValueError):
-                    pass
-            print(f"[CARD] {match.get('name')} · {match.get('set')} #{match.get('collector_number','?')} · TCGplayer ID={tcg_id or 'MISSING'}")
-            self.debug_event(
-                f"Local match selected: {match.get('name')} · {match.get('set')} "
-                f"#{match.get('collector_number', '?')}"
-            )
-
-            prices = eng.get_remote_prices(tcg_id) if tcg_id else None
-            card_pricing = eng.get_remote_card_pricing(match) if (
-                match.get("id") and eng.SERVER_URL and eng.server_authenticated()
-            ) else None
-            if card_pricing:
-                match["server_finishes"] = card_pricing.get("finishes") or match.get("finishes") or []
-                if prices is None:
-                    prices = {
-                        "normal": card_pricing.get("normal"),
-                        "foil": card_pricing.get("foil"),
-                    }
-                tcg_id = card_pricing.get("tcgplayer_id") or tcg_id
-            if prices is None:
-                prices = eng.tcg_prices.get(tcg_id, {}) if tcg_id else {}
-
-            finish = eng.normalized_finish(self.is_foil_mode)
-            available_finishes = {
-                str(value).lower()
-                for value in (
-                    (card_pricing or {}).get("finishes")
-                    or match.get("server_finishes")
-                    or match.get("finishes")
-                    or []
-                )
-            }
-            # The existing inventory model stores the normal/foil bucket. Keep
-            # foil-only printings from being accidentally placed in the normal bucket.
-            if finish == "normal" and available_finishes and "nonfoil" not in available_finishes:
-                if "foil" in available_finishes or "etched" in available_finishes:
-                    finish = "foil"
-
-            chosen = prices.get(finish)
-            if chosen is None:
-                chosen = prices.get("normal") if finish == "foil" else prices.get("foil")
-            price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
-
-            self.pending_card = match
-            self.pending_finish = finish
-            self.pending_quantity = 1
-            self.pending_price = price
             self.populate_review_panel(
-                match,
-                name_guess=ocr_guess or str(match.get("name") or ""),
+                name_guess=ocr_guess,
                 ocr_score=ocr_score,
+                ocr_set_guess=ocr_set,
+                ocr_collector_guess=ocr_collector,
             )
-            self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
-            self.update_review_save_state()
+            self.save_button.setEnabled(False)
             self.cancel_button.setEnabled(True)
-
-            cn = f" #{match.get('collector_number')}" if match.get("collector_number") else ""
             self.set_status(
-                f"OCR guess: {ocr_guess or match.get('name')} · candidate: {match['name']} · "
-                f"{match.get('set')}{cn}. Review the image and fields before saving."
+                f"OCR best guess: {ocr_guess}. Review the inline printing matches "
+                "and confirm the correct printing before saving."
             )
-        except Exception as exc:
-            print("[SCAN ERROR]", exc)
-            traceback.print_exc()
-            self.set_status(f"Scanner error: {exc}. Press Space to try again.")
-        finally:
-            if not self.review_active:
-                self.pending_scan_hashes = None
-            self.scan_busy = False
-            # Keep Space latched until the physical key-release event arrives.
-            # This prevents queued keypresses generated during OCR from starting
-            # another recognition pass.
-            self.scan_block_until = time.monotonic() + 1.10
-            if not self.review_active:
-                self.scan_button.setEnabled(True)
-                self.scan_button.blockSignals(False)
+            self.video_label.set_capture_message("CAPTURED CARD · REVIEW")
+            return
+
+        match = dict(match)
+        self.debug_event(
+            f"Printing candidate selected: {match.get('name')} · {match.get('set')} "
+            f"#{match.get('collector_number', '?')}"
+        )
+        finish = str(result.get("finish") or "normal")
+        price = str(result.get("price") or "N/A")
+
+        self.pending_card = match
+        self.pending_finish = finish
+        self.pending_quantity = 1
+        self.pending_price = price
+        self.populate_review_panel(
+            match,
+            name_guess=ocr_guess or str(match.get("name") or ""),
+            ocr_score=ocr_score,
+            ocr_set_guess=ocr_set,
+            ocr_collector_guess=ocr_collector,
+        )
+        self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
+        self.update_review_save_state()
+        self.cancel_button.setEnabled(True)
+        self.video_label.set_capture_message("CAPTURED CARD · REVIEW")
+
+        collector = f" #{match.get('collector_number')}" if match.get("collector_number") else ""
+        self.set_status(
+            f"OCR guess: {ocr_guess or match.get('name')} · candidate: {match['name']} · "
+            f"{match.get('set')}{collector}. Review the captured card and confirm the printing."
+        )
+
+    def on_scan_recognition_error(self, message, details):
+        print("[SCAN ERROR]", message)
+        print(details)
+        self.debug_event(f"Background recognition failed: {message}")
+        self.set_status(
+            f"Recognition failed: {message}. The captured card remains available; press Scan Card to retry."
+        )
+        self.video_label.set_capture_message("CAPTURED CARD · RECOGNITION ERROR")
+
+    def on_scan_worker_finished(self):
+        self.scan_busy = False
+        self.scan_block_until = time.monotonic() + 1.10
+        if not self.review_active:
+            self.scan_button.setEnabled(True)
+            self.scan_button.blockSignals(False)
+        self.scan_worker = None
 
     def save_pending(self):
         if not self.pending_card or not self.review_active:
@@ -2417,6 +2443,7 @@ class ScannerWindow(QMainWindow):
         self.review_collector_edit.blockSignals(False)
         self.review_image_label.setPixmap(QPixmap())
         self.review_image_label.setText("Scan a card to preview its printing")
+        self.video_label.set_capture_message("")
         self.review_ocr_label.setText("OCR name guess will appear here.")
         self.review_detail_label.setText("No printing selected. Scan a card to begin.")
         if hasattr(self, "review_search_timer"):
@@ -2478,6 +2505,8 @@ class ScannerWindow(QMainWindow):
         return super().eventFilter(obj, event)
 
     def closeEvent(self, event):
+        if self.scan_worker is not None and self.scan_worker.isRunning():
+            self.scan_worker.wait()
         self.release_camera()
         event.accept()
 
