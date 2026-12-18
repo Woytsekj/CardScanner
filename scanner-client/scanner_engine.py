@@ -1648,7 +1648,11 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
             big_bottom = cv2.resize(bottom_crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         else:
             big_bottom = bottom_crop
-        bottom_results = reader.readtext(big_bottom, detail=0)
+        try:
+            bottom_results = reader.readtext(big_bottom, detail=0)
+        except Exception as exc:
+            print(f"[OCR META] footer OCR failed; continuing with title/image matching: {exc}")
+            bottom_results = []
         raw_bottom_text = " ".join(bottom_results).lower()
         clean_bottom_text = re.sub(r"[^a-z0-9/ -]", " ", raw_bottom_text)
         clean_bottom_text = re.sub(r"\s+", " ", clean_bottom_text).strip()
@@ -1660,8 +1664,6 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
                 detected_sets.append(word)
         detected_collector_num = parse_collector_number(words, raw_bottom_text)
         detected_artist = _guess_artist_from_metadata(clean_bottom_text, words)
-        LAST_OCR_SET_GUESS = str(detected_sets[0]).upper() if detected_sets else ""
-        LAST_OCR_COLLECTOR_GUESS = str(detected_collector_num or "").strip()
 
         # Basic lands and a few promo/secret-lair layouts can defeat the first
         # tiny-text pass. Only pay for the enhanced OCR fallback when we still
@@ -1678,6 +1680,11 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
                 for word in words:
                     if word in unique_sets and word not in detected_sets:
                         detected_sets.append(word)
+
+        # Export the best OCR-only guesses for the desktop review panel. These
+        # are kept separate from any printing selected by image/catalog matching.
+        LAST_OCR_SET_GUESS = str(detected_sets[0]).upper() if detected_sets else ""
+        LAST_OCR_COLLECTOR_GUESS = str(detected_collector_num or "").strip()
 
         if detected_artist:
             print(f"[*] Detected artist: '{detected_artist}'")
