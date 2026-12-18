@@ -1416,7 +1416,19 @@ class ScannerWindow(QMainWindow):
             return
 
         set_guess, collector_guess = self.review_metadata_guesses()
-        cards = search_manual_printings(query, 40)
+
+        # Treat OCR set + collector metadata as search constraints, not merely
+        # ranking hints. Otherwise a name-only local catalog hit (for example,
+        # other Forest printings) prevents the Scryfall fallback from ever
+        # looking up the exact printing that OCR identified.
+        search_terms = [query]
+        if set_guess:
+            search_terms.append(set_guess)
+        if collector_guess:
+            search_terms.append(collector_guess)
+        search_query = " ".join(search_terms)
+
+        cards = search_manual_printings(search_query, 40)
         image_distances = eng.score_printing_candidates(
             getattr(self, "pending_scan_hashes", None), cards
         )
@@ -1439,7 +1451,11 @@ class ScannerWindow(QMainWindow):
 
         def sort_key(card):
             total, metadata, distance, _set_match, _number_match = evidence(card)
+            exact_metadata_match = bool(
+                set_guess and collector_guess and _set_match and _number_match
+            )
             return (
+                0 if exact_metadata_match else 1,
                 -total,
                 distance if distance is not None else 65,
                 -metadata,
