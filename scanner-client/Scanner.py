@@ -426,40 +426,70 @@ class ClickableImageLabel(QLabel):
 
 
 class ExpandedCardImageDialog(QDialog):
-    def __init__(self, pixmap, parent=None):
+    def __init__(self, printing_pixmap, captured_pixmap=None, parent=None):
         super().__init__(parent)
-        self.source_pixmap = pixmap
-        self.setWindowTitle("Card Review · Expanded Image")
-        self.setMinimumSize(480, 600)
-        self.resize(640, 820)
+        self.printing_pixmap = printing_pixmap
+        self.captured_pixmap = (
+            captured_pixmap if isinstance(captured_pixmap, QPixmap) else QPixmap()
+        )
+        self.setWindowTitle("Card Review · Printing Comparison")
+        self.setMinimumSize(760, 620)
+        self.resize(1040, 900)
         self.setStyleSheet(
             "QDialog { background:#09111f; color:#e9f2ff; } "
             "QLabel { color:#e9f2ff; }"
         )
         layout = QVBoxLayout(self)
-        self.image = QLabel()
-        self.image.setAlignment(Qt.AlignCenter)
-        self.image.setMinimumSize(400, 540)
-        self.image.setStyleSheet(
-            "background:#07101e; border:1px solid #304765; border-radius:8px;"
+        images_row = QHBoxLayout()
+        images_row.setSpacing(12)
+
+        if not self.captured_pixmap.isNull():
+            self.captured_image = self._add_image_column(
+                images_row, "CAPTURED CAMERA IMAGE", self.captured_pixmap
+            )
+        else:
+            self.captured_image = None
+        self.printing_image = self._add_image_column(
+            images_row, "SELECTED PRINTING", self.printing_pixmap
         )
-        layout.addWidget(self.image, 1)
+        layout.addLayout(images_row, 1)
+
         close_button = QPushButton("Close")
         close_button.clicked.connect(self.accept)
         layout.addWidget(close_button)
-        self._refresh_image()
+        self._refresh_images()
 
-    def _refresh_image(self):
-        if not self.source_pixmap.isNull():
-            self.image.setPixmap(
-                self.source_pixmap.scaled(
-                    self.image.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+    def _add_image_column(self, row, heading, pixmap):
+        column = QVBoxLayout()
+        label = QLabel(heading)
+        label.setStyleSheet("color:#9eb2cc; font-size:12px; font-weight:800;")
+        column.addWidget(label)
+        image = QLabel()
+        image.setAlignment(Qt.AlignCenter)
+        image.setMinimumSize(300, 520)
+        image.setStyleSheet(
+            "background:#07101e; border:1px solid #304765; border-radius:8px;"
+        )
+        image._source_pixmap = pixmap
+        column.addWidget(image, 1)
+        row.addLayout(column, 1)
+        return image
+
+    def _refresh_images(self):
+        for image in (self.captured_image, self.printing_image):
+            if image is None:
+                continue
+            pixmap = getattr(image, "_source_pixmap", QPixmap())
+            if not pixmap.isNull():
+                image.setPixmap(
+                    pixmap.scaled(
+                        image.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+                    )
                 )
-            )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._refresh_image()
+        self._refresh_images()
 
 
 class ScanRecognitionWorker(QThread):
@@ -695,6 +725,7 @@ class ScannerWindow(QMainWindow):
         self.is_foil_mode = False
         self.scan_busy = False
         self.scan_worker = None
+        self.captured_card_pixmap = QPixmap()
         self.last_detection_state = None
         self.last_detection_run = 0.0
         self.detection_interval = 0.10
@@ -1776,7 +1807,11 @@ class ScannerWindow(QMainWindow):
         pixmap = getattr(self.review_image_label, "source_pixmap", QPixmap())
         if pixmap is None or pixmap.isNull():
             return
-        dialog = ExpandedCardImageDialog(pixmap, self)
+        dialog = ExpandedCardImageDialog(
+            pixmap,
+            getattr(self, "captured_card_pixmap", QPixmap()),
+            self,
+        )
         dialog.exec()
 
     def show_review_card_image(self, card):
@@ -2475,6 +2510,7 @@ class ScannerWindow(QMainWindow):
         height, width = rgb.shape[:2]
         qimg = QImage(rgb.data, width, height, 3 * width, QImage.Format_RGB888).copy()
         pixmap = QPixmap.fromImage(qimg)
+        self.captured_card_pixmap = pixmap
         self.review_image_label.setText("")
         self.review_image_label.set_source_pixmap(pixmap)
         self.review_ocr_label.setText("Captured card · recognition in progress…")
@@ -2711,6 +2747,7 @@ class ScannerWindow(QMainWindow):
         self.review_set_edit.blockSignals(False)
         self.review_collector_edit.blockSignals(False)
         self.review_image_label.set_source_pixmap(QPixmap())
+        self.captured_card_pixmap = QPixmap()
         self.review_image_label.setText("Scan a card to preview its printing")
         self.video_label.set_capture_message("")
         self.review_ocr_label.setText("OCR name guess will appear here.")
@@ -2758,7 +2795,7 @@ class ScannerWindow(QMainWindow):
                 self.space_latched = True
                 self.scan_card()
                 return True
-            if shortcut == self.hotkeys["save"].casefold() or key in (Qt.Key_Return, Qt.Key_Enter):
+            if shortcut == self.hotkeys["save"].casefold():
                 if self.pending_card is not None:
                     self.save_pending()
                     return True
