@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt, QTimer, QEvent, QSettings, QPointF, QThread, Signal
 from PySide6.QtGui import (
-    QImage, QPixmap, QFont, QKeyEvent, QIcon, QPainter, QColor, QKeySequence
+    QImage, QPixmap, QFont, QKeyEvent, QIcon, QPainter, QColor, QKeySequence, QShortcut
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout,
@@ -1733,6 +1733,92 @@ class ScannerWindow(QMainWindow):
             "Hotkeys: " + " · ".join(parts)
             + " · Mouse wheel = Zoom · Drag = Pan · Double-click = Reset view"
         )
+        self._refresh_keyboard_shortcuts()
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.focusChanged.connect(self._on_keyboard_focus_changed)
+            except (AttributeError, RuntimeError):
+                pass
+        self._on_keyboard_focus_changed(None, QApplication.focusWidget())
+
+    def _sequence_for_hotkey(self, binding):
+        text = str(binding or "").strip()
+        if text.casefold() in {"space", "spacebar"}:
+            return QKeySequence(Qt.Key_Space)
+        if text.casefold() in {"enter", "return"}:
+            return QKeySequence(Qt.Key_Return)
+        if text.casefold() in {"esc", "escape"}:
+            return QKeySequence(Qt.Key_Escape)
+        return QKeySequence.fromString(text, QKeySequence.PortableText)
+
+    def _refresh_keyboard_shortcuts(self):
+        """Create/update native Qt shortcuts; no global event-filter parsing."""
+        if not hasattr(self, "_hotkey_shortcuts"):
+            self._hotkey_shortcuts = {}
+
+        for action in ("scan", "save", "cancel", "finish"):
+            sequence = self._sequence_for_hotkey(self.hotkeys.get(action, ""))
+            shortcut = self._hotkey_shortcuts.get(action)
+            if shortcut is None:
+                shortcut = QShortcut(sequence, self)
+                shortcut.setContext(Qt.WindowShortcut)
+                shortcut.setAutoRepeat(False)
+                shortcut.activated.connect(
+                    lambda name=action: self._run_hotkey_action(name)
+                )
+                self._hotkey_shortcuts[action] = shortcut
+            else:
+                shortcut.setKey(sequence)
+
+        self._update_keyboard_shortcut_enabled_state(QApplication.focusWidget())
+
+    def _keyboard_shortcuts_allowed_for_focus(self, widget):
+        if QApplication.activeModalWidget() is not None:
+            return False
+        if widget is None:
+            return True
+        try:
+            if widget.window() is not self:
+                return False
+        except RuntimeError:
+            return False
+        if isinstance(widget, (QLineEdit, QPlainTextEdit, QKeySequenceEdit)):
+            return False
+        if isinstance(widget, QComboBox) and widget.isEditable():
+            return False
+        return True
+
+    def _update_keyboard_shortcut_enabled_state(self, widget):
+        allowed = self._keyboard_shortcuts_allowed_for_focus(widget)
+        for shortcut in getattr(self, "_hotkey_shortcuts", {}).values():
+            shortcut.setEnabled(allowed)
+
+    def _on_keyboard_focus_changed(self, _old, new):
+        self._update_keyboard_shortcut_enabled_state(new)
+
+    def _run_hotkey_action(self, action):
+        """Dispatch a native QShortcut after guarding text fields and modal dialogs."""
+        if not self._keyboard_shortcuts_allowed_for_focus(QApplication.focusWidget()):
+            return
+
+        if action == "scan":
+            if not self.scan_busy and time.monotonic() >= self.scan_block_until:
+                self.debug_event("Scan QShortcut activated.")
+                self.scan_card()
+            return
+        if action == "save":
+            if self.pending_card is not None:
+                self.save_pending()
+            return
+        if action == "cancel":
+            if self.pending_card is not None or self.review_active:
+                self.cancel_pending()
+            return
+        if action == "finish":
+            if self.pending_card is None and not self.scan_busy:
+                next_index = 1 if not self.is_foil_mode else 0
+                self.finish_combo.setCurrentIndex(next_index)
 
     def open_hotkey_settings(self):
         """Edit single-key bindings and persist them in QSettings."""
@@ -1796,6 +1882,7 @@ class ScannerWindow(QMainWindow):
             for action, value in values.items():
                 self.camera_settings.setValue(f"hotkey_{action}", value)
             self.update_hotkey_label()
+            self._refresh_keyboard_shortcuts()
             dialog.accept()
 
         buttons.accepted.connect(apply_shortcuts)
@@ -2769,97 +2856,6 @@ class ScannerWindow(QMainWindow):
         self.scan_button.blockSignals(False)
         self.scan_button.setEnabled(True)
 
-    def _configured_hotkey_combination(self, binding):
-        """Return an integer Qt key combination for a saved shortcut name."""
-        text = str(binding or "").strip()
-        normalized = text.casefold()
-        # QKeySequence text formats can vary between Qt/platform versions.
-        # Treat Space explicitly instead of depending on its display spelling.
-        if normalized in {"space", "spacebar"}:
-            return int(Qt.Key_Space)
-        if normalized in {"enter", "return"}:
-            return int(Qt.Key_Return)
-        if normalized in {"esc", "escape"}:
-            return int(Qt.Key_Escape)
-        if not text:
-            return None
-        try:
-            sequence = QKeySequence.fromString(text, QKeySequence.PortableText)
-            if sequence.isEmpty():
-                return None
-            combination = sequence[0]
-            if hasattr(combination, "toCombined"):
-                return int(combination.toCombined())
-            return int(combination)
-        except Exception:
-            return None
-
-    def _event_hotkey_combination(self, event):
-        """Normalize the physical key event to Qt's combined key representation."""
-        modifiers = event.modifiers() & (
-            Qt.ShiftModifier
-            | Qt.ControlModifier
-            | Qt.AltModifier
-            | Qt.MetaModifier
-        )
-        return int(event.key()) | int(modifiers)
-
-    def _event_matches_hotkey(self, event, action):
-        configured = self._configured_hotkey_combination(
-            self.hotkeys.get(action, "")
-        )
-        if configured is None:
-            return False
-        # For unmodified keys this direct comparison also avoids QKeySequence
-        # serialization differences (notably Space) across desktop platforms.
-        return self._event_hotkey_combination(event) == configured
-
-    def eventFilter(self, obj, event):
-        if event.type() != QEvent.KeyPress:
-            return super().eventFilter(obj, event)
-
-        # Modal settings/login dialogs and text-entry widgets retain normal
-        # keyboard behavior, including typing spaces into fields.
-        if QApplication.activeModalWidget() is not None:
-            return super().eventFilter(obj, event)
-        if isinstance(obj, (QLineEdit, QPlainTextEdit)):
-            return super().eventFilter(obj, event)
-
-        is_scan = self._event_matches_hotkey(event, "scan")
-        is_save = self._event_matches_hotkey(event, "save")
-        is_cancel = self._event_matches_hotkey(event, "cancel")
-        is_finish = self._event_matches_hotkey(event, "finish")
-
-        # Consume only auto-repeat events for configured scanner shortcuts.
-        # Other keys must retain normal desktop repeat behavior.
-        if event.isAutoRepeat():
-            return True if (is_scan or is_save or is_cancel or is_finish) else super().eventFilter(obj, event)
-
-        if is_scan:
-            if self.scan_busy or time.monotonic() < self.scan_block_until:
-                return True
-            # Do not latch here: scan_card() has early-return paths (no camera,
-            # no card detected, review active). A stale latch used to disable
-            # Space until the application was restarted.
-            self.debug_event("Scan hotkey activated.")
-            self.scan_card()
-            return True
-
-        if is_save and self.pending_card is not None:
-            self.save_pending()
-            return True
-
-        if is_cancel and (self.pending_card is not None or self.review_active):
-            self.cancel_pending()
-            return True
-
-        if is_finish and self.pending_card is None and not self.scan_busy:
-            next_index = 1 if not self.is_foil_mode else 0
-            self.finish_combo.setCurrentIndex(next_index)
-            return True
-
-        return super().eventFilter(obj, event)
-
     def closeEvent(self, event):
         if self.scan_worker is not None and self.scan_worker.isRunning():
             self.scan_worker.wait()
@@ -2871,7 +2867,6 @@ def main():
     app = QApplication(sys.argv)
     try:
         window = ScannerWindow()
-        app.installEventFilter(window)
     except Exception as exc:
         QMessageBox.critical(None, "MTG Scanner", str(exc))
         return 1
