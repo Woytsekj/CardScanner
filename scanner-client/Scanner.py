@@ -1635,13 +1635,31 @@ class ScannerWindow(QMainWindow):
             visual_score = max(0, 50 - (2 * distance)) if distance is not None else 0
             return metadata_score + visual_score, metadata_score, distance, set_match, number_match
 
+        candidate_id = str((pending_candidate or {}).get("id") or "").strip()
+
+        def is_recognition_candidate(card):
+            if candidate_id:
+                return str(card.get("id") or "").strip() == candidate_id
+            if not pending_candidate:
+                return False
+            return (
+                str(card.get("name") or "").casefold()
+                == str(pending_candidate.get("name") or "").casefold()
+                and str(card.get("set") or "").casefold()
+                == str(pending_candidate.get("set") or "").casefold()
+                and str(card.get("collector_number") or "").casefold()
+                == str(pending_candidate.get("collector_number") or "").casefold()
+            )
+
         def sort_key(card):
             total, metadata, distance, _set_match, _number_match = evidence(card)
             exact_metadata_match = bool(
                 set_guess and collector_guess and _set_match and _number_match
             )
+            recognition_candidate = is_recognition_candidate(card)
             return (
                 0 if exact_metadata_match else 1,
+                0 if recognition_candidate else 1,
                 -total,
                 distance if distance is not None else 65,
                 -metadata,
@@ -1677,6 +1695,8 @@ class ScannerWindow(QMainWindow):
             collector = str(card.get("collector_number") or "?")
             if set_guess and collector_guess and set_match and number_match:
                 comparison_label = "SET + NUMBER MATCH"
+            elif is_recognition_candidate(card):
+                comparison_label = "SCAN CANDIDATE · CHECK OCR"
             elif set_match:
                 comparison_label = "SET MATCH"
             elif number_match:
