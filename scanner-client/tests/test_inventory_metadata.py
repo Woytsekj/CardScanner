@@ -358,5 +358,27 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertFalse(Path(self.eng.QUEUE_FILE).exists())
 
 
+    def test_collector_parser_ignores_power_toughness_fractions(self):
+        self.assertIsNone(self.eng.parse_collector_number(["1", "/", "1"], "1/1"))
+        self.assertIsNone(self.eng.parse_collector_number(["10", "/", "10"], "10/10"))
+        self.assertIsNone(self.eng.parse_collector_number(["1/1"], "Moopsy 1/1"))
+
+    def test_collector_parser_accepts_real_set_number_fractions(self):
+        self.assertEqual(
+            self.eng.parse_collector_number(["207/281"], "207/281"),
+            "207",
+        )
+        self.assertEqual(
+            self.eng.parse_collector_number(["1", "/", "281"], "1 / 281"),
+            "1",
+        )
+
+    def test_collector_parser_prefers_valid_number_over_power_toughness(self):
+        self.assertEqual(
+            self.eng.parse_collector_number(["Moopsy", "207", "1/1"], "Moopsy 207 1/1"),
+            "207",
+        )
+        self.assertIsNone(self.eng.parse_collector_number(["1"], "1"))
+
 if __name__ == "__main__":
     unittest.main()
