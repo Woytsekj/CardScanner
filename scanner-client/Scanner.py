@@ -15,7 +15,7 @@ from PySide6.QtGui import QImage, QPixmap, QFont, QKeyEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
-    QScrollArea, QSpinBox, QVBoxLayout, QWidget
+    QPlainTextEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget
 )
 
 import scanner_engine as eng
@@ -598,7 +598,50 @@ class ScannerWindow(QMainWindow):
         self.connection_label = QLabel()
         self.connection_label.setStyleSheet("color:#9ad8b8; font-size:14px;")
         panel_layout.addWidget(self.connection_label)
+
+        debug_controls = QHBoxLayout()
+        self.debug_mode_checkbox = QCheckBox("Debug mode")
+        self.debug_mode_checkbox.setToolTip(
+            "Show timestamped scanner/server diagnostics. Passwords, cookies, and CSRF tokens are never logged."
+        )
+        self.debug_mode_checkbox.setChecked(
+            self.camera_settings.value("debug_mode", False, type=bool)
+        )
+        self.debug_mode_checkbox.toggled.connect(self.on_debug_mode_changed)
+        debug_controls.addWidget(self.debug_mode_checkbox)
+        debug_controls.addStretch(1)
+        self.clear_debug_button = QPushButton("Clear debug log")
+        self.clear_debug_button.clicked.connect(
+            lambda: self.debug_log_view.clear()
+        )
+        debug_controls.addWidget(self.clear_debug_button)
+        panel_layout.addLayout(debug_controls)
+
+        self.debug_log_view = QPlainTextEdit()
+        self.debug_log_view.setReadOnly(True)
+        self.debug_log_view.setMaximumBlockCount(500)
+        self.debug_log_view.setPlaceholderText(
+            "Enable Debug mode, then retry sign-in. Redacted request/response details will appear here."
+        )
+        self.debug_log_view.setStyleSheet(
+            "QPlainTextEdit { background:#080808; color:#b8d8c2; "
+            "border:1px solid #3a3a3a; border-radius:6px; "
+            "font-family:monospace; font-size:12px; }"
+        )
+        self.debug_log_view.setMaximumHeight(170)
+        self.debug_log_view.setVisible(self.debug_mode_checkbox.isChecked())
         root.addWidget(panel)
+        root.addWidget(self.debug_log_view)
+
+        eng.set_debug_mode(
+            self.debug_mode_checkbox.isChecked(),
+            self.append_debug_log,
+        )
+        if self.debug_mode_checkbox.isChecked():
+            self.append_debug_log(
+                f"Debug mode enabled; active server={eng.SERVER_URL or 'local-only'}; "
+                f"saved session present={bool(eng.SESSION_AUTHENTICATED)}"
+            )
 
         self.refresh_people()
         self.update_connection_status()
@@ -696,6 +739,29 @@ class ScannerWindow(QMainWindow):
         self.set_status(f"Camera ready: {self.camera_combo.currentText()}")
         return True
 
+    def append_debug_log(self, message):
+        """Append a timestamped redacted diagnostic event to the visible debug panel."""
+        timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
+        self.debug_log_view.appendPlainText(f"{timestamp}  {message}")
+
+    def debug_event(self, message):
+        eng.debug_event(message)
+
+    def on_debug_mode_changed(self, enabled):
+        self.camera_settings.setValue("debug_mode", bool(enabled))
+        self.debug_log_view.setVisible(bool(enabled))
+        eng.set_debug_mode(bool(enabled), self.append_debug_log if enabled else None)
+        if enabled:
+            self.debug_event(
+                f"Debug mode enabled; active server={eng.SERVER_URL or 'local-only'}; "
+                f"authenticated={eng.server_authenticated()}; "
+                f"camera={self.selected_camera_source or 'not selected'}"
+            )
+        else:
+            self.debug_log_view.appendPlainText(
+                f"{datetime.now().astimezone().strftime('%H:%M:%S')}  Debug mode disabled."
+            )
+
     def apply_server_selection(self):
         """Switch servers without crossing login sessions or replaying another server's queue."""
         if self.scan_busy or self.pending_card is not None or self.review_active:
@@ -703,11 +769,17 @@ class ScannerWindow(QMainWindow):
             return
 
         requested = self.server_combo.currentText().strip()
+        self.debug_event(f"Use Server clicked; requested URL={requested or 'local-only'}")
         self.use_server_button.setEnabled(False)
         self.set_status("Switching CardScanner server…")
         QApplication.processEvents()
         try:
-            eng.configure_server_url(requested, restore_session=True)
+            result = eng.configure_server_url(requested, restore_session=True)
+            self.debug_event(
+                f"Server selection result: active={eng.SERVER_URL or 'local-only'}; "
+                f"session restored={result.get('authenticated')}; "
+                f"session restore result={result.get('session_restore', {}).get('error', 'valid')}"
+            )
         except ValueError as exc:
             self.set_status(f"Invalid server URL: {exc}")
             self.use_server_button.setEnabled(True)
@@ -811,7 +883,26 @@ class ScannerWindow(QMainWindow):
         password_edit = QLineEdit()
         password_edit.setPlaceholderText("Password")
         password_edit.setEchoMode(QLineEdit.Password)
-        dialog_layout.addWidget(password_edit)
+        password_row = QHBoxLayout()
+        password_row.setSpacing(6)
+        password_row.addWidget(password_edit, 1)
+        password_eye_button = QPushButton("👁")
+        password_eye_button.setCheckable(True)
+        password_eye_button.setFixedWidth(54)
+        password_eye_button.setToolTip("Show password")
+        password_eye_button.toggled.connect(
+            lambda visible: (
+                password_edit.setEchoMode(
+                    QLineEdit.Normal if visible else QLineEdit.Password
+                ),
+                password_eye_button.setText("🙈" if visible else "👁"),
+                password_eye_button.setToolTip(
+                    "Hide password" if visible else "Show password"
+                ),
+            )
+        )
+        password_row.addWidget(password_eye_button)
+        dialog_layout.addLayout(password_row)
 
         dialog_buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel
@@ -835,11 +926,19 @@ class ScannerWindow(QMainWindow):
             self.set_status("Enter both your CardScanner username and password.")
             return
 
+        self.debug_event(f"Sign-in dialog submitted; selected server={eng.SERVER_URL}")
         self.auth_button.setEnabled(False)
         self.set_status("Signing in to CardScanner…")
         QApplication.processEvents()
+        self.debug_event(f"Sign-in submitted to {eng.SERVER_URL} for username field (value redacted)")
         result = eng.login_to_server(username, password)
         password = ""
+        password_edit.clear()
+        self.debug_event(
+            f"Sign-in result: success={result.get('success')}; "
+            f"username={result.get('username', '<none>') if result.get('success') else '<not authenticated>'}; "
+            f"error={result.get('error', '')}"
+        )
         if not result.get("success"):
             self.set_status(f"Sign-in failed: {result.get('error', 'Unknown authentication error')}")
             self.auth_button.setEnabled(True)
@@ -865,7 +964,13 @@ class ScannerWindow(QMainWindow):
         self.set_status("Checking selected server data manifest and downloading any changes…")
         QApplication.processEvents()
         try:
+            self.debug_event(f"Catalog sync started for {eng.SERVER_URL}")
             result = eng.sync_server_data()
+            self.debug_event(
+                f"Catalog sync finished: success={result.get('success')}; "
+                f"downloaded={result.get('downloaded', [])}; errors={result.get('errors', [])}; "
+                f"error={result.get('error', '')}"
+            )
             changed = result.get("downloaded", [])
             errors = result.get("errors", [])
             if changed:
