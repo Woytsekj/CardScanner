@@ -1965,8 +1965,11 @@ class ScannerWindow(QMainWindow):
         if detected != self.last_detection_state:
             self.last_detection_state = detected
             self.debug_event(
-                "Card detection acquired from raw camera frame"
-                if detected else "Card detection lost; no card-like rectangle in raw camera frame"
+                "Card detection acquired from raw camera frame; "
+                + str(getattr(self, "last_detector_diagnostic", "geometry candidate accepted"))
+                if detected else
+                "Card detection lost; "
+                + str(getattr(self, "last_detector_diagnostic", "no card-like rectangle"))
             )
         if corners is not None and self.pending_card is None:
             cv2.polylines(display, [np.int32(corners)], True, (80, 210, 150), 4)
@@ -2010,7 +2013,7 @@ class ScannerWindow(QMainWindow):
 
         for contour in contours:
             area = float(cv2.contourArea(contour))
-            if area < frame_area * 0.015 or area > frame_area * 0.85:
+            if area < frame_area * 0.004 or area > frame_area * 0.90:
                 continue
             peri = cv2.arcLength(contour, True)
             if peri <= 0:
@@ -2091,7 +2094,7 @@ class ScannerWindow(QMainWindow):
             fallback_contours, _ = cv2.findContours(fallback, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
             for contour in fallback_contours:
                 area = float(cv2.contourArea(contour))
-                if area < frame_area * 0.015 or area > frame_area * 0.85:
+                if area < frame_area * 0.003 or area > frame_area * 0.90:
                     continue
                 peri = cv2.arcLength(contour, True)
                 approx = cv2.approxPolyDP(contour, 0.02 * peri, True)
@@ -2119,7 +2122,7 @@ class ScannerWindow(QMainWindow):
             for contour in contours:
                 area = float(cv2.contourArea(contour))
                 area_ratio = area / frame_area
-                if area_ratio < 0.015 or area_ratio > 0.80:
+                if area_ratio < 0.002 or area_ratio > 0.85:
                     continue
                 rect = cv2.minAreaRect(contour)
                 (cx, cy), (rw, rh), _ = rect
@@ -2133,7 +2136,7 @@ class ScannerWindow(QMainWindow):
                 center_score = max(0.0, 1.0 - float(np.linalg.norm(center - frame_center)) / frame_diag * 2.0)
                 aspect_score = max(0.0, 1.0 - abs(ar - target_aspect) / 0.30)
                 rect_area_ratio = float(cw * ch) / frame_area
-                if rect_area_ratio < 0.025 or rect_area_ratio > 0.72:
+                if rect_area_ratio < 0.008 or rect_area_ratio > 0.78:
                     continue
                 size_score = (
                     1.0 if 0.04 <= rect_area_ratio <= 0.55
@@ -2161,9 +2164,23 @@ class ScannerWindow(QMainWindow):
                     break
 
         if not candidates:
+            largest_area = max(
+                (float(cv2.contourArea(contour)) for contour in contours),
+                default=0.0,
+            )
+            self.last_detector_diagnostic = (
+                f"frame={w}x{h}; contours={len(contours)}; "
+                f"largest_contour={largest_area / frame_area:.3%} of frame; "
+                "no portrait card candidate passed geometry checks"
+            )
             return None, None
 
         candidates.sort(key=lambda c: c["score"], reverse=True)
+        self.last_detector_diagnostic = (
+            f"frame={w}x{h}; candidates={len(candidates)}; "
+            f"selected_area={candidates[0]['area'] / frame_area:.3%}; "
+            f"selected_score={candidates[0]['score']:.3f}"
+        )
         best = candidates[0]
 
         # If the top candidate is a large enclosing shape and a good smaller
