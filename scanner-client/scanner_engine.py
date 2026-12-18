@@ -1170,6 +1170,14 @@ def post_remote_scan(payload):
     data = response.json()
     if not data.get("success"):
         raise ScannerAPIRejected(data.get("error") or data.get("message") or "Server rejected scan")
+    debug_event(
+        "Server confirmed scan save: "
+        f"inventory_id={data.get('id', '?')}; "
+        f"name={data.get('name') or payload.get('name') or '?'}; "
+        f"owner={data.get('owner') or payload.get('owner') or '?'}; "
+        f"quantity={data.get('quantity', payload.get('quantity', '?'))}; "
+        f"duplicate={bool(data.get('duplicate', False))}"
+    )
     return data
 
 
