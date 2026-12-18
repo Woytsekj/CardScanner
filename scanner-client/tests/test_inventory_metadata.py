@@ -380,5 +380,40 @@ class ScannerMetadataTests(unittest.TestCase):
         )
         self.assertIsNone(self.eng.parse_collector_number(["1"], "1"))
 
+    def test_printing_search_queries_relax_truncated_ocr_collector(self):
+        queries = self.eng.build_printing_search_queries(
+            "Temple of the False God",
+            ocr_set_code="",
+            ocr_collector_number="43",
+            candidate_set_code="FIC",
+            candidate_collector_number="438",
+        )
+        self.assertEqual(
+            queries,
+            [
+                "Temple of the False God 43",
+                "Temple of the False God FIC 438",
+                "Temple of the False God FIC",
+            ],
+        )
+
+    def test_printing_search_queries_keep_exact_ocr_first_and_dedupe(self):
+        queries = self.eng.build_printing_search_queries(
+            "Forest",
+            ocr_set_code="FDN",
+            ocr_collector_number="290",
+            candidate_set_code="FDN",
+            candidate_collector_number="290",
+        )
+        self.assertEqual(
+            queries,
+            [
+                "Forest FDN 290",
+                "Forest FDN",
+                "Forest 290",
+                "Forest",
+            ],
+        )
+
 if __name__ == "__main__":
     unittest.main()
