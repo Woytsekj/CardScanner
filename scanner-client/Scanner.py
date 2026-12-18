@@ -620,6 +620,9 @@ class ScannerWindow(QMainWindow):
         self.debug_mode_checkbox.toggled.connect(self.on_debug_mode_changed)
         debug_controls.addWidget(self.debug_mode_checkbox)
         debug_controls.addStretch(1)
+        self.copy_debug_button = QPushButton("Copy debug log")
+        self.copy_debug_button.clicked.connect(self.copy_debug_log)
+        debug_controls.addWidget(self.copy_debug_button)
         self.clear_debug_button = QPushButton("Clear debug log")
         self.clear_debug_button.clicked.connect(
             lambda: self.debug_log_view.clear()
@@ -759,6 +762,10 @@ class ScannerWindow(QMainWindow):
         """Append a timestamped redacted diagnostic event to the visible debug panel."""
         timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
         self.debug_log_view.appendPlainText(f"{timestamp}  {message}")
+
+    def copy_debug_log(self):
+        QApplication.clipboard().setText(self.debug_log_view.toPlainText())
+        self.set_status("Debug log copied to clipboard. Review it before sharing.")
 
     def debug_event(self, message):
         eng.debug_event(message)
