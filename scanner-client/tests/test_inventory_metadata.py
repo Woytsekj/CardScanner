@@ -81,6 +81,35 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertFalse(self.eng.SESSION_AUTHENTICATED)
         self.assertEqual(self.eng.SESSION_USERNAME, "")
 
+    def test_debug_login_trace_excludes_password_and_csrf_values(self):
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = b'<meta name="csrf-token" content="SECRET-CSRF-TOKEN">'
+
+        rejected_login = self.eng.requests.Response()
+        rejected_login.status_code = 200
+        rejected_login.url = f"{self.eng.SERVER_URL}/login"
+        rejected_login._content = (
+            b'<div class="status error-text">Invalid username or password.</div>'
+        )
+
+        old_debug = self.eng.DEBUG_MODE
+        old_callback = self.eng._DEBUG_CALLBACK
+        try:
+            self.eng.set_debug_mode(True)
+            with patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page), \
+                 patch.object(self.eng.SERVER_SESSION, "post", return_value=rejected_login):
+                self.eng.login_to_server("alice", "SUPER-SECRET-PASSWORD")
+
+            trace = "\\n".join(self.eng.get_debug_history())
+            self.assertIn("GET /login", trace)
+            self.assertIn("POST /login", trace)
+            self.assertNotIn("SUPER-SECRET-PASSWORD", trace)
+            self.assertNotIn("SECRET-CSRF-TOKEN", trace)
+        finally:
+            self.eng.set_debug_mode(old_debug, old_callback)
+
     def test_login_marks_session_authenticated_only_after_scanner_api_accepts_it(self):
         login_page = self.eng.requests.Response()
         login_page.status_code = 200
