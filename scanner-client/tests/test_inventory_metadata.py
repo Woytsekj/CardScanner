@@ -394,6 +394,7 @@ class ScannerMetadataTests(unittest.TestCase):
                 "Temple of the False God 43",
                 "Temple of the False God FIC 438",
                 "Temple of the False God FIC",
+                "Temple of the False God",
             ],
         )
 
