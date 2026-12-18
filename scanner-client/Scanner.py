@@ -734,7 +734,6 @@ class ScannerWindow(QMainWindow):
         self.last_good_detection_at = 0.0
         self.detection_grace_seconds = 0.20
         self.scan_block_until = 0.0
-        self.space_latched = False
         self.status_text = "Scan a card, or type a name in Card Review for manual entry."
 
         central = QWidget()
