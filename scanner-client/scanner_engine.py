@@ -1685,6 +1685,63 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
 
 
 
+def _scryfall_exact_set_collector_print(set_code: str, collector_number: str, expected_name: str = ""):
+    """Fetch one exact Scryfall printing by its set code and collector number.
+
+    This avoids name-search pagination for common cards such as basic lands.
+    The OCR name is checked before returning the result so a bad set/number
+    guess cannot silently select a different card.
+    """
+    if not SCRYFALL_LOOKUP_ENABLED or not set_code or not collector_number:
+        return None
+
+    from urllib.parse import quote
+
+    code = str(set_code or "").strip().lower()
+    number = str(collector_number or "").strip()
+    if not re.fullmatch(r"[a-z0-9]{2,5}", code) or not re.fullmatch(r"[0-9a-zA-Z][0-9a-zA-Z./-]*", number):
+        return None
+
+    url = (
+        "https://api.scryfall.com/cards/"
+        f"{quote(code, safe='')}/{quote(number, safe='')}"
+    )
+    headers = {"User-Agent": SCRYFALL_USER_AGENT, "Accept": "application/json"}
+    try:
+        response = requests.get(url, headers=headers, timeout=SCRYFALL_TIMEOUT)
+        response.raise_for_status()
+        card = response.json()
+        card_name = str(card.get("name") or "").strip()
+
+        def compact_name(value):
+            return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
+
+        if expected_name and compact_name(card_name) != compact_name(expected_name):
+            print(
+                f"[SCRYFALL] Exact {code.upper()} #{number} is '{card_name}', "
+                f"not OCR name '{expected_name}'; rejecting printing."
+            )
+            return None
+
+        image_uris = card.get("image_uris") or {}
+        if not image_uris and isinstance(card.get("card_faces"), list) and card["card_faces"]:
+            image_uris = card["card_faces"][0].get("image_uris") or {}
+
+        return {
+            "id": card.get("id"),
+            "name": card_name,
+            "set": str(card.get("set") or code).upper(),
+            "collector_number": str(card.get("collector_number") or number),
+            "tcg_id": card.get("tcgplayer_id"),
+            "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
+            "image_url": image_uris.get("normal") if isinstance(image_uris, dict) else None,
+            "rarity": str(card.get("rarity") or "?").capitalize(),
+        }
+    except Exception as exc:
+        print(f"[SCRYFALL] Exact set/collector lookup failed for {code.upper()} #{number}: {exc}")
+        return None
+
+
 def _scryfall_image_hash(url: str):
     cache = _read_scryfall_cache()
     # Image cache is stored separately to avoid mixing list payloads.
