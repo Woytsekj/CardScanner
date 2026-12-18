@@ -801,40 +801,59 @@ def _normalize_collector_number(value: str) -> str:
 
 
 def parse_collector_number(words, raw_text=""):
-    """Extract the *printed* collector number, including forms like 219/281.
+    """Extract a plausible printed collector number from footer OCR.
 
-    OCR frequently separates the slash and denominator into three tokens
-    (``219``, ``/``, ``281``), so we inspect both the original OCR text and
-    the token list.  The numerator is the collector number; the denominator
-    is the set's total card count and is intentionally ignored.
+    Modern collector numbers often appear as 207/281. Power/toughness also
+    appears as a fraction (for example 1/1 or 10/10), so small fractions must
+    not be mistaken for collector numbers. A single-digit standalone value
+    is also too ambiguous to trust as OCR metadata.
     """
     text = str(raw_text or "")
     compact = re.sub(r"[^0-9a-z/ -]", " ", text.lower())
 
-    # Most reliable: OCR kept the fraction together or with spaces around '/'.
-    m = re.search(r"\b(\d{1,4})\s*/\s*\d{1,4}\b", compact)
-    if m:
-        return _normalize_collector_number(m.group(1))
+    # A collector-number fraction normally has a meaningful set-size
+    # denominator. Small fractions are much more likely to be power/toughness.
+    for match in re.finditer(r"\b(\d{1,4})\s*/\s*(\d{1,4})\b", compact):
+        numerator, denominator = match.groups()
+        if int(denominator) >= 50:
+            return _normalize_collector_number(numerator)
 
-    # Next: OCR separated slash into a token: 219 / 281.
-    toks = [re.sub(r"[^0-9a-z/]", "", str(w).lower()) for w in words]
-    toks = [t for t in toks if t]
-    for i in range(len(toks) - 2):
-        if re.fullmatch(r"\d{1,4}", toks[i]) and toks[i+1] == "/" and re.fullmatch(r"\d{1,4}", toks[i+2]):
-            return _normalize_collector_number(toks[i])
+    # OCR may separate the slash into three tokens: 207 / 281. Exclude the
+    # components of every fraction from the standalone-number fallback so
+    # values such as 1 / 1 and 10 / 10 cannot leak back in as candidates.
+    toks = [re.sub(r"[^0-9a-z/]", "", str(word).lower()) for word in words]
+    toks = [token for token in toks if token]
+    fraction_components = set()
+    for index in range(len(toks) - 2):
+        if (
+            re.fullmatch(r"\d{1,4}", toks[index])
+            and toks[index + 1] == "/"
+            and re.fullmatch(r"\d{1,4}", toks[index + 2])
+        ):
+            fraction_components.update((index, index + 1, index + 2))
+            denominator = int(toks[index + 2])
+            if denominator >= 50:
+                return _normalize_collector_number(toks[index])
 
-    # Finally accept a standalone number. Prefer 3-4 digit values because
-    # those are much more likely to be a collector number than mana/text OCR.
-    candidates = []
-    for token in toks:
-        if re.fullmatch(r"\d{1,4}[a-z]?", token):
-            candidates.append(token)
+    # Do not guess single-digit numbers: they are too easily confused with
+    # power/toughness, mana values, or other footer text. The operator can
+    # still select the printing manually when the printed number is #1.
+    candidates = [
+        token
+        for index, token in enumerate(toks)
+        if index not in fraction_components
+        and re.fullmatch(r"\d{2,4}[a-z]?", token)
+    ]
     if not candidates:
         return None
-    candidates.sort(key=lambda x: (len(re.sub(r"[^0-9]", "", x)) >= 3,
-                                   len(x)), reverse=True)
+    candidates.sort(
+        key=lambda value: (
+            len(re.sub(r"[^0-9]", "", value)) >= 3,
+            len(value),
+        ),
+        reverse=True,
+    )
     return _normalize_collector_number(candidates[0])
-
 
 def _collector_match_rank(stored: str, target: str) -> int:
     """Return a preference score for matching a printed collector number.
