@@ -1900,7 +1900,7 @@ class ScannerWindow(QMainWindow):
 
         for contour in contours:
             area = float(cv2.contourArea(contour))
-            if area < frame_area * 0.06 or area > frame_area * 0.75:
+            if area < frame_area * 0.015 or area > frame_area * 0.85:
                 continue
             peri = cv2.arcLength(contour, True)
             if peri <= 0:
@@ -1924,7 +1924,7 @@ class ScannerWindow(QMainWindow):
                 continue
             aspect = min(card_w, card_h) / max(card_w, card_h)
             # Expected width/height ratio is 0.716; accept a little perspective.
-            if aspect < 0.63 or aspect > 0.80:
+            if aspect < 0.48 or aspect > 0.95:
                 continue
             if card_w >= card_h:
                 # Landscape candidate is not our target phone orientation.
@@ -1933,7 +1933,7 @@ class ScannerWindow(QMainWindow):
             polygon_area = float(cv2.contourArea(pts.astype(np.float32)))
             box_area = max(1.0, card_w * card_h)
             rectangularity = min(1.0, polygon_area / box_area)
-            if rectangularity < 0.72:
+            if rectangularity < 0.50:
                 continue
 
             angles = [angle_cos(pts[(i - 1) % 4], pts[i], pts[(i + 1) % 4]) for i in range(4)]
@@ -1943,7 +1943,7 @@ class ScannerWindow(QMainWindow):
             area_ratio = area / frame_area
             # Prefer realistic card sizes, but do not hard-code one camera resolution.
             size_score = 1.0 if 0.12 <= area_ratio <= 0.48 else max(0.0, 1.0 - abs(area_ratio - 0.30) / 0.45)
-            aspect_score = max(0.0, 1.0 - abs((card_w / card_h) - target_aspect) / 0.18)
+            aspect_score = max(0.0, 1.0 - abs((card_w / card_h) - target_aspect) / 0.30)
 
             # Strong edges around the card perimeter beat soft tray/foam boundaries.
             edge_band = cv2.Canny(gray, 60, 160)
@@ -1981,7 +1981,7 @@ class ScannerWindow(QMainWindow):
             fallback_contours, _ = cv2.findContours(fallback, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
             for contour in fallback_contours:
                 area = float(cv2.contourArea(contour))
-                if area < frame_area * 0.08 or area > frame_area * 0.70:
+                if area < frame_area * 0.015 or area > frame_area * 0.85:
                     continue
                 peri = cv2.arcLength(contour, True)
                 approx = cv2.approxPolyDP(contour, 0.02 * peri, True)
@@ -2009,7 +2009,7 @@ class ScannerWindow(QMainWindow):
             for contour in contours:
                 area = float(cv2.contourArea(contour))
                 area_ratio = area / frame_area
-                if area_ratio < 0.10 or area_ratio > 0.58:
+                if area_ratio < 0.015 or area_ratio > 0.80:
                     continue
                 rect = cv2.minAreaRect(contour)
                 (cx, cy), (rw, rh), _ = rect
@@ -2017,19 +2017,34 @@ class ScannerWindow(QMainWindow):
                     continue
                 cw, ch = (rw, rh) if rw < rh else (rh, rw)
                 ar = cw / max(ch, 1.0)
-                if not (0.62 <= ar <= 0.82):
+                if not (0.48 <= ar <= 0.95):
                     continue
                 center = np.array([cx, cy], dtype=np.float32)
                 center_score = max(0.0, 1.0 - float(np.linalg.norm(center - frame_center)) / frame_diag * 2.0)
-                aspect_score = max(0.0, 1.0 - abs(ar - target_aspect) / 0.18)
-                size_score = 1.0 if 0.14 <= area_ratio <= 0.52 else max(0.0, 1.0 - abs(area_ratio - 0.32) / 0.40)
+                aspect_score = max(0.0, 1.0 - abs(ar - target_aspect) / 0.30)
+                rect_area_ratio = float(cw * ch) / frame_area
+                if rect_area_ratio < 0.025 or rect_area_ratio > 0.72:
+                    continue
+                size_score = (
+                    1.0 if 0.04 <= rect_area_ratio <= 0.55
+                    else max(0.0, 1.0 - abs(rect_area_ratio - 0.28) / 0.50)
+                )
+                # Edge-only contours can have a small filled area even when
+                # their rotated bounds describe a complete card. Use fill as
+                # weak evidence rather than a hard gate.
+                fill_score = min(1.0, area / max(1.0, cw * ch) / 0.45)
                 pts = eng.order_points(cv2.boxPoints(rect).astype(np.float32))
                 candidates.append({
-                    "score": aspect_score * 0.45 + center_score * 0.30 + size_score * 0.25,
-                    "area": area,
+                    "score": (
+                        aspect_score * 0.38
+                        + center_score * 0.27
+                        + size_score * 0.20
+                        + fill_score * 0.15
+                    ),
+                    "area": rect_area_ratio * frame_area,
                     "pts": pts,
                     "center": center,
-                    "rectangularity": 0.70,
+                    "rectangularity": fill_score,
                 })
                 # Keep only a few fallback candidates; normal contour detection is preferred.
                 if len(candidates) >= 5:
