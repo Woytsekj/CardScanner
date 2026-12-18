@@ -706,10 +706,12 @@ class ScannerWindow(QMainWindow):
         source = str(source).strip()
         if not source:
             return False
+        self.debug_event(f"Opening camera source {source}")
         self.release_camera()
 
         capture = eng.open_camera(source)
         if not capture.isOpened():
+            self.debug_event(f"Camera open failed for {source}")
             capture.release()
             self.set_status(
                 f"Could not open {source}. Check that the device is a capture camera and is not in use."
@@ -727,6 +729,7 @@ class ScannerWindow(QMainWindow):
             time.sleep(0.08)
 
         if frame is None:
+            self.debug_event(f"Camera opened but returned no frames: {source}")
             capture.release()
             self.set_status(
                 f"{source} opened but did not deliver video frames. Try another camera or refresh the list."
@@ -743,6 +746,7 @@ class ScannerWindow(QMainWindow):
         self.latest_warped = None
         self.show_cv_frame(frame)
         self.scan_button.setEnabled(self.pending_card is None)
+        self.debug_event(f"Camera ready: {source}; first frame={frame.shape[1]}x{frame.shape[0]}")
         self.set_status(f"Camera ready: {self.camera_combo.currentText()}")
         return True
 
@@ -974,10 +978,12 @@ class ScannerWindow(QMainWindow):
             self.set_status("Save or cancel the pending card before synchronizing scanner data.")
             return
         self.sync_data_button.setEnabled(False)
+        self.debug_event(
+            f"Catalog sync started for {eng._safe_debug_url(eng.SERVER_URL)}"
+        )
         self.set_status("Checking selected server data manifest and downloading any changes…")
         QApplication.processEvents()
         try:
-            self.debug_event(f"Catalog sync started for {eng.SERVER_URL}")
             result = eng.sync_server_data()
             self.debug_event(
                 f"Catalog sync finished: success={result.get('success')}; "
@@ -1792,15 +1798,23 @@ class ScannerWindow(QMainWindow):
         if self.latest_warped is None or not hasattr(self.latest_warped, "shape"):
             self.set_status("No card detected. Place a single card inside the frame.")
             return
+        self.debug_event(
+            f"Scan started; camera={self.selected_camera_source or 'unknown'}; "
+            f"card crop={self.latest_warped.shape[1]}x{self.latest_warped.shape[0]}"
+        )
         self.scan_busy = True
         self.space_latched = True
         self.scan_button.blockSignals(True)
         self.scan_button.setEnabled(False)
         self.set_status("Analyzing card…")
+        self.debug_event("Card recognition started")
         QApplication.processEvents()
         try:
             scan_crop = self.latest_warped.copy()
             self.pending_scan_hashes = eng.build_printing_scan_hashes(scan_crop)
+            self.debug_event(
+                f"Prepared {len(self.pending_scan_hashes)} pHash variants; running OCR and local matching"
+            )
             match = eng.identify_card_hybrid(scan_crop, self.is_foil_mode)
             self.pending_quantity = 1
             self.review_quantity_spin.setValue(1)
@@ -1808,6 +1822,11 @@ class ScannerWindow(QMainWindow):
             ocr_score = float(getattr(eng, "LAST_OCR_NAME_SCORE", 0.0) or 0.0)
 
             if not match:
+                self.debug_event(
+                    f"No printing auto-match; OCR name available={bool(ocr_guess)}; "
+                    f"set guess available={bool(getattr(eng, 'LAST_OCR_SET_GUESS', ''))}; "
+                    f"collector guess available={bool(getattr(eng, 'LAST_OCR_COLLECTOR_GUESS', ''))}"
+                )
                 if not ocr_guess:
                     self.set_status("No readable card name or printing match. Adjust the card or use Manual Add.")
                     return
@@ -1831,6 +1850,10 @@ class ScannerWindow(QMainWindow):
                 except (TypeError, ValueError):
                     pass
             print(f"[CARD] {match.get('name')} · {match.get('set')} #{match.get('collector_number','?')} · TCGplayer ID={tcg_id or 'MISSING'}")
+            self.debug_event(
+                f"Local match selected: {match.get('name')} · {match.get('set')} "
+                f"#{match.get('collector_number', '?')}"
+            )
 
             prices = eng.get_remote_prices(tcg_id) if tcg_id else None
             card_pricing = eng.get_remote_card_pricing(match) if (
