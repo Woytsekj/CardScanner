@@ -15,7 +15,7 @@ from PySide6.QtGui import QImage, QPixmap, QFont, QKeyEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
-    QSpinBox, QVBoxLayout, QWidget
+    QScrollArea, QSpinBox, QVBoxLayout, QWidget
 )
 
 import scanner_engine as eng
@@ -560,7 +560,7 @@ class ScannerWindow(QMainWindow):
 
         self.review_image_label = QLabel("Scan a card to preview its printing")
         self.review_image_label.setAlignment(Qt.AlignCenter)
-        self.review_image_label.setFixedSize(220, 305)
+        self.review_image_label.setFixedSize(150, 208)
         self.review_image_label.setStyleSheet(
             "background:#101010; border:1px solid #3a3a3a; border-radius:8px; color:#999;"
         )
@@ -602,16 +602,45 @@ class ScannerWindow(QMainWindow):
         self.review_detail_label.setStyleSheet("color:#c8c8c8; font-size:13px;")
         review_layout.addWidget(self.review_detail_label)
 
-        self.change_printing_button = QPushButton("Find / Change Printing")
+        matches_heading = QLabel("PRINTING MATCHES")
+        matches_heading.setStyleSheet("color:#c8c8c8; font-size:13px; font-weight:700;")
+        review_layout.addWidget(matches_heading)
+
+        self.review_results = QListWidget()
+        self.review_results.setMinimumHeight(120)
+        self.review_results.setMaximumHeight(180)
+        self.review_results.setStyleSheet(
+            "QListWidget { background:#151515; border:1px solid #3a3a3a; font-size:12px; }"
+            "QListWidget::item { padding:6px; min-height:34px; }"
+            "QListWidget::item:selected { background:#285744; }"
+        )
+        self.review_results.currentItemChanged.connect(self.on_review_search_selection_changed)
+        self.review_results.itemDoubleClicked.connect(
+            lambda _item: self.apply_selected_review_printing()
+        )
+        review_layout.addWidget(self.review_results)
+
+        self.change_printing_button = QPushButton("Use Selected Printing")
         self.change_printing_button.setEnabled(False)
         self.change_printing_button.setToolTip(
-            "Search the OCR name and edited set/collector values, then select the exact printing."
+            "Confirm the highlighted printing. Search results are ranked against the OCR set and collector guesses."
         )
-        self.change_printing_button.clicked.connect(self.change_printing)
+        self.change_printing_button.clicked.connect(self.apply_selected_review_printing)
         review_layout.addWidget(self.change_printing_button)
 
-        review_layout.addStretch(1)
-        scan_workspace.addWidget(review_panel, 2)
+        self.review_search_timer = QTimer(self)
+        self.review_search_timer.setSingleShot(True)
+        self.review_search_timer.setInterval(300)
+        self.review_search_timer.timeout.connect(self.update_review_search_results)
+
+        review_scroll = QScrollArea()
+        review_scroll.setWidgetResizable(True)
+        review_scroll.setFrameShape(QFrame.NoFrame)
+        review_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        review_scroll.setMinimumWidth(340)
+        review_scroll.setMaximumWidth(450)
+        review_scroll.setWidget(review_panel)
+        scan_workspace.addWidget(review_scroll, 2)
         root.addLayout(scan_workspace, 1)
 
         panel = QFrame()
@@ -1190,8 +1219,8 @@ class ScannerWindow(QMainWindow):
     def on_review_fields_changed(self, _value=None):
         if not getattr(self, "review_active", False):
             return
-        self.change_printing_button.setEnabled(bool(self.review_name_edit.text().strip()))
         self.update_review_save_state()
+        self.schedule_review_search()
 
     def show_review_card_image(self, card):
         """Load the selected Scryfall printing artwork into the review panel."""
@@ -1257,34 +1286,217 @@ class ScannerWindow(QMainWindow):
             self.review_image_label.setPixmap(QPixmap())
             self.review_image_label.setText("Printing image unavailable")
 
-    def populate_review_panel(self, card=None, *, name_guess="", ocr_score=0.0):
+    def populate_review_panel(
+        self, card=None, *, name_guess="", ocr_score=0.0,
+        use_printing_metadata=False, ocr_set_guess=None, ocr_collector_guess=None,
+    ):
         self.review_active = True
+        if ocr_set_guess is None:
+            ocr_set_guess = str(getattr(eng, "LAST_OCR_SET_GUESS", "") or "").strip().upper()
+        else:
+            ocr_set_guess = str(ocr_set_guess or "").strip().upper()
+        if ocr_collector_guess is None:
+            ocr_collector_guess = str(getattr(eng, "LAST_OCR_COLLECTOR_GUESS", "") or "").strip()
+        else:
+            ocr_collector_guess = str(ocr_collector_guess or "").strip()
+
         self.review_name_edit.blockSignals(True)
         self.review_set_edit.blockSignals(True)
         self.review_collector_edit.blockSignals(True)
-        self.review_name_edit.setText(str(name_guess or (card or {}).get("name") or ""))
-        self.review_set_edit.setText(str((card or {}).get("set") or "").upper())
-        self.review_collector_edit.setText(str((card or {}).get("collector_number") or ""))
+        field_name = (card or {}).get("name") if use_printing_metadata else (name_guess or (card or {}).get("name"))
+        field_set = (card or {}).get("set") if use_printing_metadata else (ocr_set_guess or (card or {}).get("set"))
+        field_collector = (
+            (card or {}).get("collector_number")
+            if use_printing_metadata
+            else (ocr_collector_guess or (card or {}).get("collector_number"))
+        )
+        self.review_name_edit.setText(str(field_name or ""))
+        self.review_set_edit.setText(str(field_set or "").upper())
+        self.review_collector_edit.setText(str(field_collector or ""))
         self.review_name_edit.blockSignals(False)
         self.review_set_edit.blockSignals(False)
         self.review_collector_edit.blockSignals(False)
 
-        score_text = f"{float(ocr_score):.0f}% confidence" if ocr_score else "confidence unavailable"
-        self.review_ocr_label.setText(
-            f"OCR best guess: {name_guess or 'No readable card name'} · {score_text}"
-        )
+        score_text = f"{float(ocr_score):.0f}% name confidence" if ocr_score else "name confidence unavailable"
+        ocr_parts = [f"name: {name_guess or 'unreadable'}", f"set: {ocr_set_guess or 'unreadable'}",
+                     f"collector: {ocr_collector_guess or 'unreadable'}"]
+        self.review_ocr_label.setText("OCR best guesses · " + " · ".join(ocr_parts) + f" · {score_text}")
         if card:
             self.review_detail_label.setText(
                 f"Candidate printing: {card.get('set') or '?'} #{card.get('collector_number') or '?'} · "
-                f"{card.get('rarity') or 'Rarity unknown'}. Verify before saving."
+                f"{card.get('rarity') or 'Rarity unknown'}. Compare with the OCR guesses and confirm."
             )
         else:
             self.review_detail_label.setText(
-                "OCR found a name guess but no exact printing. Search and select a printing before saving."
+                "No printing confirmed yet. Search results below are ranked against the OCR set and collector guesses."
             )
         self.show_review_card_image(card)
-        self.change_printing_button.setEnabled(bool(self.review_name_edit.text().strip()))
+        self.change_printing_button.setEnabled(False)
         self.update_review_save_state()
+        self.schedule_review_search()
+
+    def schedule_review_search(self):
+        if not getattr(self, "review_active", False) or not hasattr(self, "review_search_timer"):
+            return
+        self.review_search_timer.stop()
+        self.review_search_timer.start()
+
+    def update_review_search_results(self):
+        if not self.review_active:
+            return
+        query = self.review_name_edit.text().strip()
+        self.review_results.clear()
+        self.change_printing_button.setEnabled(False)
+        if len(query) < 2:
+            item = QListWidgetItem("Enter at least two characters of the card name.")
+            item.setFlags(Qt.NoItemFlags)
+            self.review_results.addItem(item)
+            return
+
+        set_guess = self.review_set_edit.text().strip().upper()
+        collector_guess = _compact_collector(self.review_collector_edit.text())
+        cards = search_manual_printings(query, 40)
+
+        def comparison(card):
+            set_match = bool(
+                set_guess and str(card.get("set") or "").strip().upper() == set_guess
+            )
+            number_match = bool(
+                collector_guess
+                and _compact_collector(card.get("collector_number")) == collector_guess
+            )
+            rank = -(int(set_match) + int(number_match))
+            return rank, str(card.get("name") or "").casefold(), str(card.get("set") or ""), str(card.get("collector_number") or "")
+
+        cards.sort(key=comparison)
+        if not cards:
+            item = QListWidgetItem(
+                "No printing matches. Try correcting the name or searching again."
+            )
+            item.setFlags(Qt.NoItemFlags)
+            self.review_results.addItem(item)
+            return
+
+        for card in cards:
+            set_code = str(card.get("set") or "?").upper()
+            collector = str(card.get("collector_number") or "?")
+            set_match = bool(set_guess and set_code == set_guess)
+            number_match = bool(
+                collector_guess and _compact_collector(collector) == collector_guess
+            )
+            if set_guess or collector_guess:
+                if set_match and number_match:
+                    comparison_label = "SET + NUMBER MATCH"
+                elif set_match:
+                    comparison_label = "SET MATCH · NUMBER DIFFERS"
+                elif number_match:
+                    comparison_label = "NUMBER MATCH · SET DIFFERS"
+                else:
+                    comparison_label = "DOES NOT MATCH OCR METADATA"
+            else:
+                comparison_label = "NAME MATCH · NO SET/NUMBER GUESS"
+
+            label = (
+                f"{card.get('name', 'Unknown')}\n"
+                f"{set_code} #{collector}  ·  {comparison_label}"
+            )
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, card)
+            item.setToolTip(
+                f"{card.get('name', 'Unknown')} · {set_code} #{collector} · "
+                f"{card.get('rarity') or 'Rarity unknown'}"
+            )
+            self.review_results.addItem(item)
+
+        self.review_results.setCurrentRow(0)
+
+    def on_review_search_selection_changed(self, current, _previous):
+        card = current.data(Qt.UserRole) if current else None
+        self.change_printing_button.setEnabled(isinstance(card, dict))
+        if not isinstance(card, dict):
+            return
+        set_code = str(card.get("set") or "?").upper()
+        collector = str(card.get("collector_number") or "?")
+        set_guess = self.review_set_edit.text().strip().upper()
+        collector_guess = _compact_collector(self.review_collector_edit.text())
+        set_match = bool(set_guess and set_code == set_guess)
+        number_match = bool(
+            collector_guess and _compact_collector(collector) == collector_guess
+        )
+        comparison_label = (
+            "set and collector both match"
+            if set_match and number_match
+            else "set matches"
+            if set_match
+            else "collector matches"
+            if number_match
+            else "no set/collector match"
+            if set_guess or collector_guess
+            else "no set/collector OCR guess was available"
+        )
+        self.review_detail_label.setText(
+            f"Search candidate: {card.get('name')} · {set_code} #{collector} · {comparison_label}. "
+            "Use Selected Printing to confirm."
+        )
+        self.show_review_card_image(card)
+
+    def apply_selected_review_printing(self):
+        item = self.review_results.currentItem()
+        selected = item.data(Qt.UserRole) if item else None
+        if not isinstance(selected, dict):
+            return
+
+        selected = dict(selected)
+        quantity = max(1, int(getattr(self, "pending_quantity", 1)))
+        finish = str(getattr(self, "pending_finish", "normal") or "normal").lower()
+        finishes = {str(value).lower() for value in selected.get("finishes", [])}
+        if finish == "normal" and finishes and "nonfoil" not in finishes:
+            if "foil" in finishes or "etched" in finishes:
+                finish = "foil"
+
+        self.set_status(f"Looking up price for {selected.get('name', 'card')}…")
+        QApplication.processEvents()
+        tcg_id = selected.get("tcg_id")
+        prices = eng.get_remote_prices(str(tcg_id)) if tcg_id else None
+        pricing = eng.get_remote_card_pricing(selected) if (
+            selected.get("id") and eng.SERVER_URL and eng.server_authenticated()
+        ) else None
+        if pricing:
+            selected["server_finishes"] = pricing.get("finishes") or selected.get("finishes") or []
+            if prices is None:
+                prices = {
+                    "normal": pricing.get("normal"),
+                    "foil": pricing.get("foil"),
+                }
+            tcg_id = pricing.get("tcgplayer_id") or tcg_id
+        if prices is None:
+            prices = eng.tcg_prices.get(str(tcg_id), {}) if tcg_id else {}
+
+        chosen = prices.get(finish) if prices else None
+        if chosen is None and prices:
+            chosen = prices.get("normal") if finish == "foil" else prices.get("foil")
+        price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
+
+        self.pending_card = selected
+        self.pending_finish = finish
+        self.pending_quantity = quantity
+        self.pending_price = price
+        self.populate_review_panel(
+            selected,
+            name_guess=str(getattr(eng, "LAST_OCR_NAME_GUESS", "") or selected.get("name") or ""),
+            ocr_score=float(getattr(eng, "LAST_OCR_NAME_SCORE", 0.0) or 0.0),
+            use_printing_metadata=True,
+        )
+        self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
+        self.update_review_save_state()
+        self.cancel_button.setEnabled(True)
+
+        collector = selected.get("collector_number") or "?"
+        price_text = f"${price}" if price != "N/A" else "Price unavailable"
+        self.set_status(
+            f"Printing confirmed: {selected.get('name')} · {finish.title()} · "
+            f"{selected.get('set')} #{collector} · {price_text}. Review and save when correct."
+        )
 
     def on_finish_changed(self):
         self.is_foil_mode = bool(self.finish_combo.currentData())
@@ -1659,89 +1871,9 @@ class ScannerWindow(QMainWindow):
                 self.scan_button.blockSignals(False)
 
     def change_printing(self):
-        """Search the editable OCR guess and require a concrete printing selection."""
-        if not self.review_active:
-            return
-
-        initial_query = " ".join((
-            self.review_name_edit.text().strip(),
-            self.review_set_edit.text().strip().upper(),
-            self.review_collector_edit.text().strip(),
-        )).strip()
-        if not initial_query:
-            self.set_status("Enter the card name OCR should search for, then choose Find / Change Printing.")
-            return
-
-        dialog = ManualAddDialog(
-            self,
-            initial_query=initial_query,
-            button_text="Use This Printing",
-        )
-        dialog.setWindowTitle("Find / Change Card Printing")
-        dialog.resize(1050, 720)
-
-        current_finish = getattr(self, "pending_finish", "normal")
-        dialog.finish_combo.setCurrentIndex(1 if current_finish == "foil" else 0)
-
-        if dialog.exec() != QDialog.Accepted:
-            return
-
-        selected, finish, _dialog_quantity = dialog.values()
-        if not selected:
-            return
-
-        quantity = max(1, int(getattr(self, "pending_quantity", 1)))
-        finishes = {str(value).lower() for value in selected.get("finishes", [])}
-        if finish == "normal" and finishes and "nonfoil" not in finishes:
-            if "foil" in finishes or "etched" in finishes:
-                finish = "foil"
-
-        self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
-        self.set_status(f"Looking up price for {selected.get('name', 'card')}…")
-        QApplication.processEvents()
-
-        tcg_id = selected.get("tcg_id")
-        prices = eng.get_remote_prices(str(tcg_id)) if tcg_id else None
-        pricing = eng.get_remote_card_pricing(selected) if (
-            selected.get("id") and eng.SERVER_URL and eng.server_authenticated()
-        ) else None
-        if pricing:
-            selected["server_finishes"] = pricing.get("finishes") or selected.get("finishes") or []
-            if prices is None:
-                prices = {
-                    "normal": pricing.get("normal"),
-                    "foil": pricing.get("foil"),
-                }
-            tcg_id = pricing.get("tcgplayer_id") or tcg_id
-
-        if prices is None:
-            prices = eng.tcg_prices.get(str(tcg_id), {}) if tcg_id else {}
-
-        chosen = prices.get(finish) if prices else None
-        if chosen is None and prices:
-            chosen = prices.get("normal") if finish == "foil" else prices.get("foil")
-        price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
-
-        self.pending_card = selected
-        self.pending_finish = finish
-        self.pending_quantity = quantity
-        self.pending_price = price
-        self.populate_review_panel(
-            selected,
-            name_guess=str(selected.get("name") or ""),
-            ocr_score=float(getattr(eng, "LAST_OCR_NAME_SCORE", 0.0) or 0.0),
-        )
-        self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
-        self.update_review_save_state()
-
-        collector = selected.get("collector_number") or "?"
-        price_text = f"${price}" if price != "N/A" else "Price unavailable"
-        self.set_status(
-            f"Printing selected: {selected.get('name')} · {finish.title()} · "
-            f"{selected.get('set')} #{collector} · {price_text}. Review and save when correct."
-        )
-        self.cancel_button.setEnabled(True)
-
+        """Refresh the inline printing comparison; no modal search dialog is opened."""
+        self.schedule_review_search()
+        self.update_review_search_results()
 
     def manual_add_card(self):
         if self.review_active:
@@ -1774,7 +1906,14 @@ class ScannerWindow(QMainWindow):
             self.pending_price = price
             self.pending_finish = finish
             self.pending_quantity = quantity
-            self.populate_review_panel(card, name_guess=str(card.get("name") or ""), ocr_score=100.0)
+            self.populate_review_panel(
+                card,
+                name_guess=str(card.get("name") or ""),
+                ocr_score=0.0,
+                use_printing_metadata=True,
+                ocr_set_guess="",
+                ocr_collector_guess="",
+            )
             self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
             self.update_review_save_state()
             cn = f" #{card.get('collector_number')}" if card.get('collector_number') else ""
@@ -1882,6 +2021,9 @@ class ScannerWindow(QMainWindow):
         self.review_image_label.setText("Scan a card to preview its printing")
         self.review_ocr_label.setText("OCR name guess will appear here.")
         self.review_detail_label.setText("No printing selected. Scan a card to begin.")
+        if hasattr(self, "review_search_timer"):
+            self.review_search_timer.stop()
+        self.review_results.clear()
         self.save_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
         self.change_printing_button.setEnabled(False)
