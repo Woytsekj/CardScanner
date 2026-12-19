@@ -54,10 +54,10 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          from textwrap import dedent
           from zipfile import ZIP_DEFLATED, ZipFile
           import shutil
 
-          package_name = "CardScanner-Docker-Compose-Examples"
           dist = Path("dist")
           dist.mkdir(exist_ok=True)
 
@@ -72,20 +72,22 @@ jobs:
               if not Path(source_name).is_file():
                   raise SystemExit(f"Missing Compose example source: {source_name}")
 
-          readme = """# CardScanner Docker Compose examples
+          readme = dedent("""\
+          # CardScanner Docker Compose examples
 
           This bundle contains the Compose and environment templates from the CardScanner source revision used for this release.
 
-          These are configuration examples, not a complete application package. The main Compose file builds CardScanner from the repository root, so clone or download the full CardScanner source and place these files at the matching paths in that checkout. The bundle does not contain application source, Dockerfiles, secrets, databases, or runtime data.
+          These are configuration examples, not a complete application package. The main Compose file builds CardScanner from the repository root, so clone or download the full CardScanner source and extract this bundle into that checkout's root directory. The bundle does not contain application source, Dockerfiles, secrets, databases, or runtime data.
 
           ## Main self-hosted stack
 
           The root docker-compose.yml defines the web app, price updater, Scryfall catalog sync, backups, and collection snapshots.
 
-          1. From the full CardScanner source checkout, copy .env.example to .env.
-          2. Edit .env. Set a unique SESSION_SECRET (at least 32 random characters), a strong initial ADMIN_PASSWORD, and the correct TRUSTED_HOSTS, LOCAL_HOSTS, and PUBLIC_HOSTNAME for your deployment.
-          3. Create the persistent directories. The default local SQLite database directory is /var/lib/cardscanner/db; change DB_HOST_DIR in .env before creating it if you use another path.
-          4. Start the stack with: docker compose up -d --build
+          1. From the full CardScanner source checkout, extract this bundle into the repository root.
+          2. Copy .env.example to .env.
+          3. Edit .env. Set a unique SESSION_SECRET (at least 32 random characters), a strong initial ADMIN_PASSWORD, and the correct TRUSTED_HOSTS, LOCAL_HOSTS, and PUBLIC_HOSTNAME for your deployment.
+          4. Create the persistent directories. The default local SQLite database directory is /var/lib/cardscanner/db; change DB_HOST_DIR in .env before creating it if you use another path.
+          5. Start the stack with: docker compose up -d --build
 
           Back up existing data before upgrading. Existing installations may need the guarded SQLite storage migration described in the main repository README before starting the updated services. Do not expose port 5000 directly to the public internet; use a properly configured access-control proxy or tunnel.
 
@@ -98,13 +100,13 @@ jobs:
           docker compose --env-file postgres/.env.postgres -f postgres/docker-compose.dev.yml --profile postgres-dev up -d
 
           See the full deployment and safety instructions at https://github.com/Woytsekj/CardScanner/blob/main/README.md.
-          """
+          """)
 
-          archive_path = dist / f"{package_name}.zip"
+          archive_path = dist / "CardScanner-Docker-Compose-Examples.zip"
           with ZipFile(archive_path, "w", compression=ZIP_DEFLATED) as archive:
-              archive.writestr(f"{package_name}/README.md", readme)
+              archive.writestr("README-COMPOSE-EXAMPLES.md", readme)
               for source_name, archive_name in source_files.items():
-                  archive.write(source_name, f"{package_name}/{archive_name}")
+                  archive.write(source_name, archive_name)
 
           direct_assets = {
               "docker-compose.yml": "CardScanner-Docker-Compose.yml",
@@ -116,17 +118,20 @@ jobs:
               shutil.copyfile(source_name, dist / asset_name)
 
           required_members = {
-              f"{package_name}/README.md",
-              f"{package_name}/docker-compose.yml",
-              f"{package_name}/.env.example",
-              f"{package_name}/postgres/docker-compose.dev.yml",
-              f"{package_name}/postgres/.env.example",
+              "README-COMPOSE-EXAMPLES.md",
+              "docker-compose.yml",
+              ".env.example",
+              "postgres/docker-compose.dev.yml",
+              "postgres/.env.example",
           }
           with ZipFile(archive_path) as archive:
               actual_members = set(archive.namelist())
+              packaged_readme = archive.read("README-COMPOSE-EXAMPLES.md").decode("utf-8")
           missing = required_members - actual_members
           if missing:
               raise SystemExit(f"Compose bundle is missing files: {sorted(missing)}")
+          if "          This bundle" in packaged_readme:
+              raise SystemExit("Compose bundle README has unintended indentation")
 
           print(f"Created {archive_path} with {len(actual_members)} files.")
           PY
@@ -159,8 +164,8 @@ jobs:
 
             - **CardScanner-Desktop-x86_64.AppImage** — Linux x86_64 desktop scanner. This uses the host's Fish shell and Python environment; see the desktop scanner README for ROCm/PyTorch requirements.
             - **CardScanner-Docker-Compose-Examples.zip** — main self-hosted Compose stack and its environment template, plus the separate PostgreSQL development helper.
-            - The individual **CardScanner-Docker-Compose*** files are the main stack templates.
-            - The individual **CardScanner-Postgres-Dev-*** files are development-only PostgreSQL templates.
+            - **CardScanner-Docker-Compose.yml** and **CardScanner-Docker-Compose.env.example** — main stack templates.
+            - **CardScanner-Postgres-Dev-Compose.yml** and **CardScanner-Postgres-Dev.env.example** — development-only PostgreSQL templates.
 
             The Compose files are configuration examples and require the matching full CardScanner source checkout; they do not contain application source, Dockerfiles, secrets, or runtime data.
           files: |
