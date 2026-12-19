@@ -17,9 +17,10 @@ except Exception:
     pass
 from datetime import datetime, timezone
 
-from PySide6.QtCore import Qt, QTimer, QEvent, QSettings, QPointF, QThread, Signal
+from PySide6.QtCore import Qt, QSize, QTimer, QEvent, QSettings, QPointF, QThread, Signal
 from PySide6.QtGui import (
-    QImage, QPixmap, QFont, QKeyEvent, QIcon, QPainter, QColor, QKeySequence
+    QImage, QPixmap, QFont, QKeyEvent, QIcon, QPainter, QColor, QKeySequence,
+    QLinearGradient,
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout,
@@ -779,14 +780,67 @@ class ScannerWindow(QMainWindow):
         header.addWidget(self.connection_light)
 
         self.settings_button = QToolButton()
-        self.settings_button.setText("Settings ▾")
+        self.settings_button.setObjectName("topbarSettingsButton")
+        self.settings_button.setText("⚙  Settings")
         self.settings_button.setPopupMode(QToolButton.InstantPopup)
-        self.settings_button.setToolTip("Server connection and keyboard shortcut settings.")
+        self.settings_button.setToolTip("Open server, account, and keyboard shortcut settings.")
+        self.settings_button.setStyleSheet("""
+            QToolButton#topbarSettingsButton {
+                min-height:40px; padding:0 22px 0 14px;
+                border:1px solid #20a58e; border-radius:7px;
+                background:#148b76; color:#ffffff;
+                font-size:13px; font-weight:800;
+            }
+            QToolButton#topbarSettingsButton:hover {
+                background:#18a28a; border-color:#39bde8;
+            }
+            QToolButton#topbarSettingsButton::menu-indicator {
+                subcontrol-origin:padding; subcontrol-position:right center; right:8px;
+            }
+        """)
         self.settings_menu = QMenu(self.settings_button)
-        self.settings_menu.addAction("Server settings…", self.open_settings_dialog)
+        self.settings_menu.setStyleSheet("""
+            QMenu { background:#111d31; color:#e9f2ff; border:1px solid #39516f; padding:5px; }
+            QMenu::item { padding:8px 22px 8px 10px; border-radius:4px; }
+            QMenu::item:selected { background:#1a4b57; }
+            QMenu::separator { height:1px; background:#304765; margin:5px 4px; }
+        """)
+        self.settings_menu.addAction("Server & account settings…", self.open_settings_dialog)
         self.settings_menu.addAction("Keyboard shortcuts…", self.open_hotkey_settings)
         self.settings_button.setMenu(self.settings_menu)
         header.addWidget(self.settings_button)
+
+        self.profile_button = QToolButton()
+        self.profile_button.setObjectName("profileButton")
+        self.profile_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.profile_button.setIconSize(QSize(32, 32))
+        self.profile_button.setPopupMode(QToolButton.InstantPopup)
+        self.profile_button.setToolTip("Open your CardScanner account menu.")
+        self.profile_button.setStyleSheet("""
+            QToolButton#profileButton {
+                min-height:40px; padding:3px 14px 3px 6px;
+                border:1px solid #39516f; border-radius:22px;
+                background:#17263d; color:#e9f2ff;
+                font-size:13px; font-weight:700;
+            }
+            QToolButton#profileButton:hover {
+                background:#203653; border-color:#39bde8;
+            }
+            QToolButton#profileButton::menu-indicator {
+                subcontrol-origin:padding; subcontrol-position:right center; right:7px;
+            }
+        """)
+        self.profile_menu = QMenu(self.profile_button)
+        self.profile_menu.setStyleSheet(self.settings_menu.styleSheet())
+        self.profile_identity_action = self.profile_menu.addAction("Not signed in")
+        self.profile_identity_action.setEnabled(False)
+        self.profile_menu.addSeparator()
+        self.profile_menu.addAction("Server & account settings…", self.open_settings_dialog)
+        self.profile_auth_action = self.profile_menu.addAction(
+            "Sign in to CardScanner", self.authenticate_server
+        )
+        self.profile_button.setMenu(self.profile_menu)
+        header.addWidget(self.profile_button)
         root.addLayout(header)
 
         scan_workspace = QHBoxLayout()
@@ -1663,6 +1717,55 @@ class ScannerWindow(QMainWindow):
             self.connection_light.setToolTip(
                 "Local-only mode. Scans stay on this computer."
             )
+
+        self.update_profile_button()
+
+    def _make_profile_avatar_icon(self, username):
+        """Draw the same initial-based gradient avatar used by the web header."""
+        initial = (str(username or "").strip()[:1] or "?").upper()
+        avatar = QPixmap(64, 64)
+        avatar.fill(Qt.transparent)
+        painter = QPainter(avatar)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        gradient = QLinearGradient(0, 0, 64, 64)
+        gradient.setColorAt(0.0, QColor("#287c95"))
+        gradient.setColorAt(1.0, QColor("#31518d"))
+        painter.setBrush(gradient)
+        painter.setPen(QColor(255, 255, 255, 46))
+        painter.drawEllipse(2, 2, 60, 60)
+        painter.setPen(QColor("#f4fbff"))
+        painter.setFont(QFont("Sans Serif", 25, QFont.Weight.ExtraBold))
+        painter.drawText(avatar.rect(), Qt.AlignmentFlag.AlignCenter, initial)
+        painter.end()
+        return QIcon(avatar)
+
+    def update_profile_button(self):
+        """Keep the top-bar avatar and account menu in sync with session state."""
+        if not hasattr(self, "profile_button"):
+            return
+
+        if eng.SERVER_URL and eng.SESSION_AUTHENTICATED:
+            username = str(eng.SESSION_USERNAME or "").strip() or "CardScanner user"
+            self.profile_button.setText(username)
+            self.profile_button.setIcon(self._make_profile_avatar_icon(username))
+            self.profile_button.setToolTip(f"Signed in as {username}. Open account actions.")
+            self.profile_identity_action.setText(f"Signed in as {username}")
+            self.profile_auth_action.setText("Sign out")
+            self.profile_auth_action.setEnabled(True)
+        elif eng.SERVER_URL:
+            self.profile_button.setText("Not signed in")
+            self.profile_button.setIcon(self._make_profile_avatar_icon("?"))
+            self.profile_button.setToolTip("No CardScanner account is signed in. Open account actions.")
+            self.profile_identity_action.setText("No account signed in")
+            self.profile_auth_action.setText("Sign in to CardScanner")
+            self.profile_auth_action.setEnabled(True)
+        else:
+            self.profile_button.setText("Local only")
+            self.profile_button.setIcon(self._make_profile_avatar_icon("L"))
+            self.profile_button.setToolTip("Local-only mode. No CardScanner server account is selected.")
+            self.profile_identity_action.setText("Local-only mode")
+            self.profile_auth_action.setText("Sign in unavailable")
+            self.profile_auth_action.setEnabled(False)
 
     def set_status(self, text):
         self.status_text = str(text)
