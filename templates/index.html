@@ -565,7 +565,7 @@
         <label>Finish<select id="inventoryQuickEditFinish"><option value="normal">Normal</option><option value="foil">Foil</option></select></label>
         <label>Owner<select id="inventoryQuickEditOwner">{% for owner in editable_owners %}<option value="{{ owner }}">{{ owner }}</option>{% endfor %}</select></label>
         <label>Storage location<input id="inventoryQuickEditLocation" type="text" maxlength="120" list="location-options"></label>
-        <label>Deck assignment<select id="inventoryQuickEditDeck"><option value="">Unassigned</option>{% for deck in decks %}<option value="{{ deck.id }}">{{ deck.name }}</option>{% endfor %}</select></label>
+        <label>Deck assignment<select id="inventoryQuickEditDeck"><option value="">Unassigned</option>{% for deck in decks %}{% if deck.id in editable_deck_ids %}<option value="{{ deck.id }}">{{ deck.name }}</option>{% endif %}{% endfor %}</select></label>
         <label class="quick-edit-check"><input id="inventoryQuickEditVending" type="checkbox"> For vending</label>
       </div>
       <datalist id="inventoryRarityOptions"><option value="common"><option value="uncommon"><option value="rare"><option value="mythic"><option value="special"><option value="bonus"></datalist>
