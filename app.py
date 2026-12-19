@@ -5060,7 +5060,17 @@ def update_inventory():
             except (TypeError, ValueError):
                 return jsonify({"success": False, "error": "Invalid deck."}), 400
             if not _can_manage_deck(value):
-                return jsonify({"success": False, "error": "You cannot assign cards to a deck you do not manage."}), 403
+                deck_conn = _account_connection()
+                try:
+                    game_filter = " AND game_id='mtg'" if DATABASE_BACKEND == "postgres" else ""
+                    deck_exists = deck_conn.execute(
+                        f"SELECT 1 FROM {_account_table('decklists')} WHERE id=?{game_filter} LIMIT 1",
+                        (value,),
+                    ).fetchone()
+                finally:
+                    deck_conn.close()
+                if deck_exists:
+                    return jsonify({"success": False, "error": "You cannot assign cards to a deck you do not manage."}), 403
 
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_inventory_update import update_inventory_field
