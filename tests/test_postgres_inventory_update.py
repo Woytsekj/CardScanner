@@ -240,13 +240,14 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
         *,
         client=None,
         csrf=True,
+        csrf_token: str | None = None,
     ):
         kwargs = {
             "json": {"id": item_id, "field": field, "value": value},
             "base_url": "http://localhost",
         }
         if csrf:
-            kwargs["headers"] = {"X-CSRFToken": self.csrf}
+            kwargs["headers"] = {"X-CSRFToken": csrf_token or self.csrf}
 
         return (client or self.admin_client).post("/update", **kwargs)
 
@@ -310,6 +311,9 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
         inventory_page = login_client.get("/?view=grid")
         self.assertEqual(inventory_page.status_code, 200)
         inventory_html = inventory_page.get_data(as_text=True)
+        member_csrf_match = re.search(r'<meta name="csrf-token" content="([^"]+)"', inventory_html)
+        self.assertIsNotNone(member_csrf_match, "Inventory page should include the signed-in account CSRF token")
+        member_csrf = member_csrf_match.group(1)
         self.assertIn(f'data-inventory-item-id="{own_item_id}"', inventory_html)
         self.assertIn('data-inventory-editable="1"', inventory_html)
         self.assertIn("Change quantity", inventory_html)
@@ -320,6 +324,7 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
             "quantity",
             "7",
             client=login_client,
+            csrf_token=member_csrf,
         )
         self.assertEqual(own_update.status_code, 200, own_update.get_data(as_text=True))
         self.assertEqual(self.fetch_inventory(own_item_id)["quantity"], 7)
@@ -329,6 +334,7 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
             "quantity",
             "9",
             client=login_client,
+            csrf_token=member_csrf,
         )
         self.assertEqual(other_update.status_code, 403)
         self.assertEqual(self.fetch_inventory(admin_item_id)["quantity"], 2)
