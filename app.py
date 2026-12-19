@@ -5014,7 +5014,7 @@ def update_inventory():
         return jsonify({"success": False, "error": "Inventory row not found."}), 404
     if not _can_manage_inventory_row(item_id):
         return jsonify({"success": False, "error": "You can only edit cards in collections you manage."}), 403
-    if field not in {"quantity", "owner", "finish", "location", "for_vending", "deck_id"}:
+    if field not in {"quantity", "owner", "finish", "rarity", "location", "for_vending", "deck_id"}:
         return jsonify({"success": False, "error": "Invalid field"}), 400
     if field == "quantity":
         value = parse_qty(value)
@@ -5035,6 +5035,8 @@ def update_inventory():
             return jsonify({"success": False, "error": "You cannot move cards into a collection you do not manage."}), 403
     elif field == "finish":
         value = normalize_finish(value)
+    elif field == "rarity":
+        value = str(value or "").strip()[:40] or None
     elif field == "location":
         value = str(value or "Free").strip()[:120] or "Free"
     elif field == "for_vending":
