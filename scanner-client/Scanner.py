@@ -737,6 +737,7 @@ class ScannerWindow(QMainWindow):
         self.last_good_detection_at = 0.0
         self.detection_grace_seconds = 0.20
         self.scan_block_until = 0.0
+        self.space_latched = False
         self.status_text = "Scan a card, or type a name in Card Review for manual entry."
 
         central = QWidget()
@@ -1754,67 +1755,78 @@ class ScannerWindow(QMainWindow):
             return QKeySequence(Qt.Key_Escape)
         return QKeySequence.fromString(text, QKeySequence.PortableText)
 
-    def _keyboard_hotkeys_allowed(self, watched):
-        # Never steal keystrokes from a dialog (including the shortcut editor).
+    def _event_hotkey_text(self, event):
+        sequence = QKeySequence(int(event.key()) | int(event.modifiers()))
+        return sequence.toString(QKeySequence.PortableText).casefold()
+
+    def eventFilter(self, watched, event):
+        """Handle scanner shortcuts before focused widgets receive their key events."""
+        if event.type() == QEvent.KeyRelease:
+            if self._event_hotkey_text(event) == self.hotkeys["scan"].casefold():
+                self.space_latched = False
+            return super().eventFilter(watched, event)
+
+        if event.type() != QEvent.KeyPress:
+            return super().eventFilter(watched, event)
+
+        # Do not let a held key repeat scans or other actions.
+        if event.isAutoRepeat():
+            return True
+
+        # Dialogs and text-entry controls keep normal keyboard behavior.
         if QApplication.activeModalWidget() is not None:
-            return False
-        if not isinstance(watched, QWidget):
-            return False
-        try:
-            if watched is not self and not self.isAncestorOf(watched):
-                return False
-        except RuntimeError:
-            return False
+            return super().eventFilter(watched, event)
 
         focus = QApplication.focusWidget()
-        if focus is not None:
-            try:
-                if focus is not self and not self.isAncestorOf(focus):
-                    return False
-            except RuntimeError:
-                return False
-        # Keep ordinary typing and editable controls completely untouched.
         if isinstance(focus, (QLineEdit, QPlainTextEdit, QKeySequenceEdit)):
-            return False
+            return super().eventFilter(watched, event)
         if isinstance(focus, QComboBox) and focus.isEditable():
-            return False
-        return True
+            return super().eventFilter(watched, event)
 
-    def _handle_hotkey_key_event(self, receiver, event):
-        """Handle configured keys from QApplication.notify before widget dispatch."""
-        if event.type() != QEvent.KeyPress or not isinstance(event, QKeyEvent):
-            return False
+        key_text = self._event_hotkey_text(event)
+        key = event.key()
 
-        pressed = QKeySequence(int(event.key()) | int(event.modifiers()))
-        action = None
-        for candidate_action in ("scan", "save", "cancel", "finish"):
-            configured = self._sequence_for_hotkey(self.hotkeys.get(candidate_action, ""))
-            if configured.count() == 1 and configured == pressed:
-                action = candidate_action
-                break
-        if action is None:
-            return False
+        if key_text == self.hotkeys["scan"].casefold():
+            # A single physical key press can start at most one scan.
+            if self.space_latched or self.scan_busy or self.review_active:
+                self.space_latched = True
+                return True
+            if time.monotonic() < self.scan_block_until:
+                self.space_latched = True
+                return True
 
-        focus = QApplication.focusWidget()
-        receiver_name = type(receiver).__name__
-        focus_name = type(focus).__name__ if focus is not None else "None"
-        allowed = self._keyboard_hotkeys_allowed(receiver)
-        if not event.isAutoRepeat():
-            trace = (
-                f"Shortcut key received: {action}; receiver={receiver_name}; "
-                f"focus={focus_name}; allowed={allowed}"
-            )
-            print(f"[HOTKEY EVENT] {trace}", flush=True)
-            self.debug_event(trace)
+            self.space_latched = True
+            print("[HOTKEY] scan key handler activated", flush=True)
+            self.debug_event("Scan shortcut activated.")
+            self.scan_card()
+            return True
 
-        if not allowed:
-            return False
+        if (
+            key_text == self.hotkeys["save"].casefold()
+            or key in (Qt.Key_Return, Qt.Key_Enter)
+        ):
+            if self.pending_card is not None:
+                print("[HOTKEY] save key handler activated", flush=True)
+                self.debug_event("Save shortcut activated.")
+                self.save_pending()
+                return True
 
-        # Consume auto-repeat too, so holding a key cannot repeat an action
-        # or pass Space through to a focused checkbox/button.
-        if not event.isAutoRepeat():
-            self._run_hotkey_action(action)
-        return True
+        if key_text == self.hotkeys["cancel"].casefold():
+            if self.pending_card is not None or self.review_active:
+                print("[HOTKEY] cancel key handler activated", flush=True)
+                self.debug_event("Cancel shortcut activated.")
+                self.cancel_pending()
+                return True
+
+        if key_text == self.hotkeys["finish"].casefold():
+            if self.pending_card is None and not self.scan_busy:
+                print("[HOTKEY] finish key handler activated", flush=True)
+                self.debug_event("Normal/Foil shortcut activated.")
+                next_index = 1 if not self.is_foil_mode else 0
+                self.finish_combo.setCurrentIndex(next_index)
+                return True
+
+        return super().eventFilter(watched, event)
 
     def _run_hotkey_action(self, action):
         """Run one scanner action after QApplication has intercepted its key."""
@@ -2879,35 +2891,17 @@ class ScannerWindow(QMainWindow):
         event.accept()
 
 
-class ScannerApplication(QApplication):
-    """Intercept key presses before Qt dispatches them to focused child widgets."""
-
-    def __init__(self, argv):
-        super().__init__(argv)
-        self.scanner_window = None
-
-    def notify(self, receiver, event):
-        window = self.scanner_window
-        if window is not None:
-            try:
-                if window._handle_hotkey_key_event(receiver, event):
-                    return True
-            except Exception as exc:
-                # A shortcut failure must not crash the camera application.
-                print(f"[HOTKEY ERROR] {exc}", flush=True)
-        return super().notify(receiver, event)
-
-
 def main():
-    app = ScannerApplication(sys.argv)
+    app = QApplication(sys.argv)
     try:
         window = ScannerWindow()
-        app.scanner_window = window
+        app.installEventFilter(window)
     except Exception as exc:
         QMessageBox.critical(None, "MTG Scanner", str(exc))
         return 1
     window.show()
     return app.exec()
+
 
 
 if __name__ == "__main__":
