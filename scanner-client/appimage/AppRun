@@ -25,6 +25,7 @@ fi
 export XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
 export MTG_SCANNER_APPIMAGE=1
 export MTG_SCANNER_DATA_DIR="$DATA_DIR"
+export MTG_SCANNER_SESSION_FILE="$DATA_DIR/scanner_session.json"
 export PYTHONUNBUFFERED=1
 
 if ! command -v fish >/dev/null 2>&1; then
