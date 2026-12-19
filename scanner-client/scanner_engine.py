@@ -24,9 +24,24 @@ from thefuzz import process, fuzz
 
 # ----------------- Configuration -----------------
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_NAME = os.path.join(SCRIPT_DIR, "mtg_art_hashes.db")
-INV_DB_NAME = os.path.join(SCRIPT_DIR, "mtg_inventory.db")
-PRICE_FILE = os.path.join(SCRIPT_DIR, "tcg_prices.json")
+# Source checkouts keep their historic data files beside scanner_engine.py.
+# Packaged launchers (including the AppImage) can override this with a writable
+# per-user directory so mutable data is never written into a read-only mount.
+DATA_DIR = os.path.abspath(os.path.expanduser(
+    os.environ.get("MTG_SCANNER_DATA_DIR", SCRIPT_DIR)
+))
+os.makedirs(DATA_DIR, exist_ok=True)
+
+
+def _scanner_data_path(env_name: str, default_name: str) -> str:
+    """Resolve a mutable scanner file below DATA_DIR unless explicitly absolute."""
+    value = os.path.expanduser(str(os.environ.get(env_name, default_name) or default_name))
+    return value if os.path.isabs(value) else os.path.join(DATA_DIR, value)
+
+
+DB_NAME = os.path.join(DATA_DIR, "mtg_art_hashes.db")
+INV_DB_NAME = os.path.join(DATA_DIR, "mtg_inventory.db")
+PRICE_FILE = os.path.join(DATA_DIR, "tcg_prices.json")
 VIDEO_SOURCE_RAW = os.environ.get("MTG_VIDEO_SOURCE", os.environ.get("VIDEO_SOURCE", "0"))
 VIDEO_SOURCE = VIDEO_SOURCE_RAW.strip()
 if VIDEO_SOURCE.isdigit():
@@ -35,8 +50,10 @@ SERVER_URL = os.environ.get("MTG_SERVER_URL", "").rstrip("/")
 CF_ACCESS_CLIENT_ID = os.environ.get("MTG_CF_ACCESS_CLIENT_ID", "")
 CF_ACCESS_CLIENT_SECRET = os.environ.get("MTG_CF_ACCESS_CLIENT_SECRET", "")
 SCANNER_DEVICE = os.environ.get("MTG_SCANNER_DEVICE", "main-computer")
-QUEUE_FILE = os.path.join(SCRIPT_DIR, os.environ.get("MTG_SCAN_QUEUE", "scan_queue.jsonl"))
-REJECTED_QUEUE_FILE = os.path.join(SCRIPT_DIR, os.environ.get("MTG_SCAN_REJECTED_QUEUE", "scan_queue_rejected.jsonl"))
+QUEUE_FILE = _scanner_data_path("MTG_SCAN_QUEUE", "scan_queue.jsonl")
+REJECTED_QUEUE_FILE = _scanner_data_path(
+    "MTG_SCAN_REJECTED_QUEUE", "scan_queue_rejected.jsonl"
+)
 REQUEST_TIMEOUT = float(os.environ.get("MTG_SCAN_TIMEOUT", "8"))
 DATA_SYNC_ON_STARTUP = os.environ.get("MTG_SCANNER_SYNC_ON_STARTUP", "1").strip().lower() not in {"0", "false", "no", "off"}
 DATA_SYNC_TIMEOUT = max(15, int(os.environ.get("MTG_SCANNER_SYNC_TIMEOUT", "120")))
@@ -510,7 +527,7 @@ if torch is not None:
 else:
     print("[OCR] PyTorch is unavailable; EasyOCR will use CPU.")
 SCRYFALL_USER_AGENT = os.environ.get("MTG_SCRYFALL_USER_AGENT", f"MTGScannerClient/2.0 ({SCANNER_DEVICE})")
-SCRYFALL_CACHE_FILE = os.path.join(SCRIPT_DIR, "scryfall_print_cache.json")
+SCRYFALL_CACHE_FILE = os.path.join(DATA_DIR, "scryfall_print_cache.json")
 SCRYFALL_LOOKUP_ENABLED = os.environ.get("MTG_SCRYFALL_LOOKUP_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
 SCRYFALL_TIMEOUT = float(os.environ.get("MTG_SCRYFALL_TIMEOUT", "8"))
 
@@ -893,9 +910,12 @@ def build_printing_search_queries(
     add(name, ocr_set, ocr_number)
     add(name, candidate_set, candidate_number)
 
-    # Fall back to either set hint independently of the collector OCR.
-    add(name, ocr_set)
-    add(name, candidate_set)
+    # Only add a set-only search when that set hint exists. An empty set would
+    # collapse to a name-only query and run before the candidate-set fallback.
+    if ocr_set:
+        add(name, ocr_set)
+    if candidate_set:
+        add(name, candidate_set)
 
     # A collector number can still be useful when the set symbol was unreadable.
     add(name, ocr_number)
