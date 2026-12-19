@@ -1743,7 +1743,6 @@ class ScannerWindow(QMainWindow):
             self.scan_button.setText(
                 f"Scan Card  [{self.hotkeys.get('scan', 'Space')}]"
             )
-        self._install_hotkey_event_filter()
 
     def _sequence_for_hotkey(self, binding):
         text = str(binding or "").strip()
@@ -1754,14 +1753,6 @@ class ScannerWindow(QMainWindow):
         if text.casefold() in {"esc", "escape"}:
             return QKeySequence(Qt.Key_Escape)
         return QKeySequence.fromString(text, QKeySequence.PortableText)
-
-    def _install_hotkey_event_filter(self):
-        """Install one app-level filter so shortcuts are handled before child widgets."""
-        app = QApplication.instance()
-        if app is None or getattr(self, "_hotkey_event_filter_installed", False):
-            return
-        app.installEventFilter(self)
-        self._hotkey_event_filter_installed = True
 
     def _keyboard_hotkeys_allowed(self, watched):
         # Never steal keystrokes from a dialog (including the shortcut editor),
@@ -1793,12 +1784,12 @@ class ScannerWindow(QMainWindow):
             return False
         return True
 
-    def eventFilter(self, watched, event):
-        """Dispatch configured scanner keys before buttons/checkboxes consume them."""
+    def _handle_hotkey_key_event(self, receiver, event):
+        """Handle configured keys from QApplication.notify before widget dispatch."""
         if event.type() != QEvent.KeyPress or not isinstance(event, QKeyEvent):
-            return super().eventFilter(watched, event)
-        if not self._keyboard_hotkeys_allowed(watched):
-            return super().eventFilter(watched, event)
+            return False
+        if not self._keyboard_hotkeys_allowed(receiver):
+            return False
 
         pressed = QKeySequence(int(event.key()) | int(event.modifiers()))
         for action in ("scan", "save", "cancel", "finish"):
@@ -1806,20 +1797,20 @@ class ScannerWindow(QMainWindow):
             if configured.count() != 1 or configured != pressed:
                 continue
 
-            # Consume auto-repeat as well, so a held Space never toggles a
-            # checkbox or repeats a scan after the initial key-down.
+            # Consume auto-repeat too, so holding a key cannot repeat an action
+            # or pass Space through to a focused checkbox/button.
             if not event.isAutoRepeat():
                 self._run_hotkey_action(action)
             return True
 
-        return super().eventFilter(watched, event)
+        return False
 
     def _run_hotkey_action(self, action):
-        """Run the action after the app-level event filter has validated focus."""
+        """Run one scanner action after QApplication has intercepted its key."""
         print(f"[HOTKEY] {action} key handler activated", flush=True)
+        self.debug_event(f"{action.capitalize()} shortcut activated.")
         if action == "scan":
             if not self.scan_busy and not self.review_active:
-                self.debug_event("Scan key handler activated.")
                 self.scan_card()
             return
         if action == "save":
@@ -2877,10 +2868,30 @@ class ScannerWindow(QMainWindow):
         event.accept()
 
 
+class ScannerApplication(QApplication):
+    """Intercept key presses before Qt dispatches them to focused child widgets."""
+
+    def __init__(self, argv):
+        super().__init__(argv)
+        self.scanner_window = None
+
+    def notify(self, receiver, event):
+        window = self.scanner_window
+        if window is not None:
+            try:
+                if window._handle_hotkey_key_event(receiver, event):
+                    return True
+            except Exception as exc:
+                # A shortcut failure must not crash the camera application.
+                print(f"[HOTKEY ERROR] {exc}", flush=True)
+        return super().notify(receiver, event)
+
+
 def main():
-    app = QApplication(sys.argv)
+    app = ScannerApplication(sys.argv)
     try:
         window = ScannerWindow()
+        app.scanner_window = window
     except Exception as exc:
         QMessageBox.critical(None, "MTG Scanner", str(exc))
         return 1
