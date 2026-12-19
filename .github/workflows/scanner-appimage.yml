@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-appimage:
@@ -49,3 +49,20 @@ jobs:
           path: dist/CardScanner-Desktop-x86_64.AppImage
           if-no-files-found: error
           retention-days: 30
+      
+      - name: Publish latest AppImage release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: CardScanner Desktop (Build ${{ github.run_number }})
+          body: |
+            Automatically built from the CardScanner main branch.
+            
+            This Linux x86_64 AppImage uses the host's Fish shell and Python environment. See the desktop scanner README for ROCm/PyTorch requirements.
+          files: dist/CardScanner-Desktop-x86_64.AppImage
+          fail_on_unmatched_files: true
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
