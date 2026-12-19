@@ -59,6 +59,23 @@ python -m pip install -r scanner_requirements.txt
 
 If your system's Fish activation script is unavailable, activate the environment using the shell-specific method for your environment, or run `.venv/bin/python -m pip ...` directly.
 
+## AppImage (Linux x86_64)
+
+The **Desktop Scanner AppImage** workflow builds `CardScanner-Desktop-x86_64.AppImage` for pull requests and updates to `main`. Download it from the workflow run's Artifacts section.
+
+This AppImage packages the desktop scanner, icon, and click-to-launch wrapper. It intentionally reuses the host's Fish shell and Python environment rather than bundling PyTorch/ROCm. AMD ROCm libraries and PyTorch must match the installed host driver/runtime, so a single generic AppImage cannot safely bundle them. On CachyOS, the launcher automatically checks `~/.venvs/cardscanner-rocm/bin/python`; for another environment, set `MTG_SCANNER_PYTHON` in the AppImage config file.
+
+Make it executable and launch it:
+
+```bash
+chmod +x CardScanner-Desktop-x86_64.AppImage
+./CardScanner-Desktop-x86_64.AppImage
+```
+
+On first launch, the AppImage creates `~/.config/cardscanner-desktop/scanner.env.fish` from the example config. Edit that file to set your server URL and camera options. Mutable catalog files, the local inventory, Scryfall cache, and offline queues are stored under `~/.local/share/cardscanner-desktop/`; launch diagnostics are written to `~/.local/state/cardscanner-desktop/scanner.log`. These files are kept outside the read-only AppImage and survive AppImage upgrades or replacement.
+
+The AppImage requires Fish plus the Python dependencies in `scanner_requirements.txt` and a compatible PyTorch installation. It will reuse the existing ROCm-enabled virtual environment when available; it does not install drivers, create a Python environment, or include private login/configuration data.
+
 ## Configure the server connection
 
 Create a local config from the example:
@@ -77,21 +94,38 @@ set -gx MTG_VIDEO_SOURCE "0"
 set -gx MTG_SCRCPY_CAMERA "0"
 ```
 
-Use the actual server URL that is reachable from the scanner computer. For LAN-only access, use your server's LAN address. For remote access, use your secured endpoint and configure any required Cloudflare Access service-token values supported by the client.
+Use the actual server URL that is reachable from the scanner computer. For LAN-only access, use your server's LAN address. For remote access, use your secured endpoint and configure any required Cloudflare Access service-token values supported by the client. This value is the startup default; the desktop app also has a **Server URL** selector and **Use Server** button so you can switch environments without editing this file. The selected URL and recent server profiles are remembered in the desktop app settings. Leave the URL blank to use local-only mode.
 
 **Account sign-in:** Launch the desktop scanner and press **Sign in to CardScanner**. Enter your normal CardScanner username and password. The desktop scanner uses the same session-authenticated options, pricing, scan-write, and catalog-sync APIs as the mobile scanner. Server-side permissions restrict each account to its authorized collection; vendor-only accounts cannot use the card scanner.
 
-The desktop client saves the signed Flask session cookie and CSRF token in `~/.local/share/cardscanner-desktop/scanner_session.json` with owner-only file permissions (or the path configured by `MTG_SCANNER_SESSION_FILE`). It never saves your password. A session can expire; sign in again when prompted. Use **Sign out** when finished. Shared scanner API keys are not supported.
+The desktop client saves the signed Flask session cookie and CSRF token with owner-only file permissions under `~/.local/share/cardscanner-desktop/` (or beside the base path configured by `MTG_SCANNER_SESSION_FILE`). Session files are scoped to the normalized server URL, so development and production logins are kept separate. It never saves your password. A session can expire; sign in again when prompted. Use **Sign out** when finished. Shared scanner API keys are not supported. Offline queue entries also record their originating server and account; they are replayed only when both match the currently selected server and signed-in account.
 
 The example also includes optional camera settings and local-only fallback owner names. When a server URL is configured, the scanner will not silently save scans into a local inventory or invent owner choices if you are signed out.
 
-### Production data synchronization
+### Server data synchronization
 
-The desktop client checks the server for updated data on startup after restoring a saved account session (set `MTG_SCANNER_SYNC_ON_STARTUP=0` to disable this). Use **Sync Server Data** in the application to check on demand. Both the manifest and file downloads require the signed-in CardScanner account session. Synchronization does not require SSH or a database password.
+The desktop client checks the **currently selected server** for updated data on startup after restoring that server's saved account session (set `MTG_SCANNER_SYNC_ON_STARTUP=0` to disable this). Use **Sync Server Data** in the application to check on demand. Both the manifest and file downloads require the signed-in CardScanner account session. Synchronization does not require SSH or a database password.
 
-The server publishes a small authenticated manifest for `mtg_art_hashes.db` and `tcg_prices.json`. The client compares SHA256 hashes and downloads only changed files. Downloads are staged beside the local file, checksum-verified, schema/JSON-validated, and atomically replaced. An interrupted or invalid download leaves the previous local copy untouched. The local files remain usable when the server is offline.
+The selected server publishes an authenticated manifest for `mtg_art_hashes.db` and `tcg_prices.json`. The client compares SHA256 hashes and downloads only changed files. Downloads are staged beside the local file, checksum-verified, schema/JSON-validated, and atomically replaced. An interrupted or invalid download leaves the previous local copy untouched. The local files remain usable when the server is offline.
 
-The art catalog download is a consistent SQLite snapshot of the current production `mtg_art_hashes.db`, including committed WAL contents. The manifest reports its file modification time, printing row count, and non-empty image-hash count. This is synchronization of the existing production database, not a generator: the server must still have a process that builds/refreshes image hashes. The current repository does not include a scheduled art-hash rebuild job. TCGCSV prices continue to be refreshed by the server's existing hourly updater.
+The art catalog download is a consistent SQLite snapshot of the selected server's `mtg_art_hashes.db`, including committed WAL contents. The manifest reports its file modification time, printing row count, and non-empty image-hash count. The export is a snapshot of the existing catalog, not a generator: the server must still have a process that builds/refreshes image hashes. The current repository does not include a scheduled art-hash rebuild job. TCGCSV prices continue to be refreshed by the server's existing updater.
+
+### Desktop sign-in diagnostics
+
+The sign-in dialog includes a password visibility toggle. The desktop scanner also provides an opt-in **Debug mode** checkbox below the connection status. Enable it before selecting a server or signing in to see timestamped server-selection, saved-session validation, login redirect, authenticated scanner API, and catalog-sync events in the in-app log and launch terminal.
+
+Debug output intentionally omits passwords, cookie values, and CSRF token values. It may include the selected server URL, request paths, HTTP response codes, and the authenticated username after a successful login. Review the log before sharing it, and do not share credentials or session files.
+
+### Desktop Card Review and manual entry
+
+The desktop **Card Review** sidebar is used for both scanned cards and manual entry. After a scan, it shows the title OCR result and any set-code / collector-number guesses read from the card footer. The printing list updates as the editable name, set, and collector fields change. While the scanner is idle, type a card name in the same sidebar to search manually; there is no separate Manual Add dialog.
+
+For cards scanned by the camera, the sidebar ranks local printing results using:
+- Card-name search results.
+- Set-code and collector-number agreement with OCR (or explicit operator edits).
+- Perceptual-hash distance between a few lightly inset views of the captured, perspective-corrected card and the catalog's stored whole-card pHash.
+
+The pHash distance is supporting evidence, not proof of a printing. Remote Scryfall results that are not present in the local hash catalog show that a local artwork hash is unavailable. Select a result to preview its printing image, then verify its name, set, collector number, finish, and quantity before saving.
 
 ## Camera setup
 

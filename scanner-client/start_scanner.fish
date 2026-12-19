@@ -10,7 +10,22 @@ set -gx MIOPEN_ENABLE_LOGGING 0
 # Scanner.py use the same installed dependencies.
 
 set SCRIPT_DIR (dirname (realpath (status filename)))
-if test -f "$SCRIPT_DIR/scanner.env.fish"
+
+if set -q MTG_SCANNER_APPIMAGE
+    # AppImages are mounted read-only. Keep configuration and mutable scanner
+    # data under the user's normal XDG directories instead.
+    set -l APP_CONFIG_HOME "$HOME/.config"
+    if set -q XDG_CONFIG_HOME
+        set APP_CONFIG_HOME "$XDG_CONFIG_HOME"
+    end
+    set -l APP_CONFIG_FILE "$APP_CONFIG_HOME/cardscanner-desktop/scanner.env.fish"
+    if test -f "$APP_CONFIG_FILE"
+        source "$APP_CONFIG_FILE"
+    else
+        echo "[CONFIG] AppImage config not found: $APP_CONFIG_FILE"
+        echo "[CONFIG] The AppImage launcher should create it from scanner.env.fish.example."
+    end
+else if test -f "$SCRIPT_DIR/scanner.env.fish"
     source "$SCRIPT_DIR/scanner.env.fish"
 end
 cd "$SCRIPT_DIR"
@@ -20,8 +35,14 @@ cd "$SCRIPT_DIR"
 # 2. Project-local .venv
 # 3. python from PATH
 set PYTHON_BIN ""
-if set -q VIRTUAL_ENV; and test -x "$VIRTUAL_ENV/bin/python"
+if set -q MTG_SCANNER_PYTHON; and test -x "$MTG_SCANNER_PYTHON"
+    set PYTHON_BIN "$MTG_SCANNER_PYTHON"
+else if set -q VIRTUAL_ENV; and test -x "$VIRTUAL_ENV/bin/python"
     set PYTHON_BIN "$VIRTUAL_ENV/bin/python"
+else if set -q MTG_SCANNER_APPIMAGE; and test -x "$HOME/.venvs/cardscanner-rocm/bin/python"
+    # The AppImage intentionally reuses a host ROCm environment when present.
+    # PyTorch ROCm must match the host AMD driver/runtime and is not bundled.
+    set PYTHON_BIN "$HOME/.venvs/cardscanner-rocm/bin/python"
 else if test -x "$SCRIPT_DIR/.venv/bin/python"
     set PYTHON_BIN "$SCRIPT_DIR/.venv/bin/python"
 else if type -q python

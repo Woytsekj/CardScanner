@@ -6,16 +6,27 @@ import cv2
 import numpy as np
 import requests
 import traceback
+import faulthandler
 import re
 import time
+
+try:
+    # Include all Python thread stacks if ROCm/OpenCV/Qt aborts natively.
+    faulthandler.enable(all_threads=True)
+except Exception:
+    pass
 from datetime import datetime, timezone
 
-from PySide6.QtCore import Qt, QTimer, QEvent, QSettings
-from PySide6.QtGui import QImage, QPixmap, QFont, QKeyEvent, QIcon
+from PySide6.QtCore import Qt, QSize, QTimer, QEvent, QSettings, QPointF, QThread, Signal
+from PySide6.QtGui import (
+    QImage, QPixmap, QFont, QKeyEvent, QIcon, QPainter, QColor, QKeySequence,
+    QLinearGradient,
+)
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame, QHBoxLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
-    QSpinBox, QVBoxLayout, QWidget, QInputDialog
+    QPlainTextEdit, QSizePolicy, QSpinBox, QSplitter, QVBoxLayout, QWidget,
+    QToolButton, QMenu, QKeySequenceEdit
 )
 
 import scanner_engine as eng
@@ -63,58 +74,6 @@ def _compact_collector(value):
     if value.isdigit():
         return value.lstrip("0") or "0"
     return value
-
-
-def _scryfall_artist_search(query, limit=40):
-    """Search Scryfall by artist on explicit artist-mode/manual search.
-
-    Results are cached by normalized artist query for the lifetime of this
-    scanner process, so typing does not repeatedly hit Scryfall for the same
-    query. This is only used for Manual Add artist mode; normal name/collector
-    search remains entirely local.
-    """
-    q = " ".join(str(query or "").strip().split())
-    if len(q) < 3:
-        return []
-    key = q.casefold()
-    cache = getattr(_scryfall_artist_search, "cache", {})
-    if key in cache:
-        return cache[key]
-    headers = {
-        "User-Agent": eng.SCRYFALL_USER_AGENT,
-        "Accept": "application/json",
-    }
-    try:
-        response = requests.get(
-            "https://api.scryfall.com/cards/search",
-            params={"q": f'artist:"{q}"', "unique": "prints", "order": "name"},
-            headers=headers,
-            timeout=eng.SCRYFALL_TIMEOUT,
-        )
-        response.raise_for_status()
-        data = response.json()
-        results = []
-        for raw in data.get("data", [])[:limit]:
-            results.append({
-                "id": raw.get("id"),
-                "name": raw.get("name"),
-                "set": str(raw.get("set") or "").upper(),
-                "rarity": str(raw.get("rarity") or "").capitalize(),
-                "tcg_id": raw.get("tcgplayer_id"),
-                "collector_number": raw.get("collector_number"),
-                "artist": raw.get("artist") or "",
-                "image_url": ((raw.get("image_uris") or {}).get("normal") if isinstance(raw.get("image_uris"), dict) else None),
-                "finishes": raw.get("finishes") or [],
-            })
-        cache[key] = results
-        _scryfall_artist_search.cache = cache
-        print(f"[MANUAL ARTIST] Scryfall returned {len(results)} printing(s) for artist query '{q}'.")
-        return results
-    except Exception as exc:
-        print(f"[MANUAL ARTIST] Artist search failed for '{q}': {exc}")
-        cache[key] = []
-        _scryfall_artist_search.cache = cache
-        return []
 
 
 def search_local_cards(query, limit=40):
@@ -183,236 +142,526 @@ def search_local_cards(query, limit=40):
     return [x[5] for x in results[:limit]]
 
 
-class ManualAddDialog(QDialog):
+
+def _manual_collector_key(value):
+    return re.sub(r"[^0-9a-z]", "", str(value or "").casefold()).lstrip("0") or "0"
+
+
+def search_manual_printings(query, limit=40):
+    """Search by card name, optional set code, and collector number."""
+    raw = str(query or "").strip()
+    if not raw:
+        return []
+
+    known_sets = {
+        str(card.get("set") or "").upper()
+        for card in eng.all_hashes_flat
+        if card.get("set")
+    }
+    name_tokens = []
+    set_code = None
+    collector_number = None
+
+    for token in raw.split():
+        cleaned = re.sub(r"[^0-9a-z/]", "", token.casefold())
+        if re.fullmatch(r"\d{1,4}[a-z]?(?:/\d{1,4}[a-z]?)?", cleaned):
+            collector_number = cleaned
+        elif len(cleaned) in range(2, 6) and (
+            token.isupper() or cleaned.upper() in known_sets
+        ):
+            set_code = cleaned.upper()
+        elif cleaned:
+            name_tokens.append(token)
+
+    name = " ".join(name_tokens).strip()
+    if not name:
+        return []
+
+    def matches(card):
+        if set_code and str(card.get("set") or "").upper() != set_code:
+            return False
+        if collector_number and (
+            _manual_collector_key(card.get("collector_number"))
+            != _manual_collector_key(collector_number)
+        ):
+            return False
+        return True
+
+    local_query = " ".join([name, collector_number or ""]).strip()
+    local_cards = search_local_cards(local_query, max(limit * 5, 200))
+    local_cards = [card for card in local_cards if matches(card)]
+    if local_cards:
+        return local_cards[:limit]
+
+    # Prefer a direct Scryfall set/collector lookup when OCR supplied both.
+    # This is exact and avoids the first-page limit of broad name searches.
+    if set_code and collector_number:
+        exact_remote = eng._scryfall_exact_set_collector_print(
+            set_code, collector_number, expected_name=name
+        )
+        if exact_remote and matches(exact_remote):
+            exact_remote.setdefault("rarity", "?")
+            return [exact_remote]
+
+    # Fall back to Scryfall name search if the local catalog lacks this printing.
+    try:
+        remote_cards = eng._scryfall_exact_name_prints(name)
+        results = []
+        for card in remote_cards:
+            if matches(card):
+                item = dict(card)
+                item.setdefault("rarity", "?")
+                results.append(item)
+        return results[:limit]
+    except Exception as exc:
+        print(f"[MANUAL SEARCH] Online printing lookup failed: {exc}")
+        return []
+
+
+class CameraPreviewLabel(QLabel):
+    """Live camera display with mouse-only zoom/pan; never changes scan pixels."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Manually Add Card")
-        self.resize(1050, 720)
-        self.setMinimumSize(900, 620)
-        self.selected_card = None
-        self.image_cache = {}
-        self.setStyleSheet("""
-            QDialog, QWidget { background:#111; color:#f1f1f1; }
-            QLabel { color:#f1f1f1; }
-            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPushButton {
-                min-height:44px; border-radius:7px; border:1px solid #454545;
-                background:#242424; color:#f1f1f1; padding:0 12px; font-size:17px;
-            }
-            QListWidget { background:#181818; border:1px solid #3a3a3a; font-size:16px; }
-            QListWidget::item { padding:6px; min-height:54px; }
-            QListWidget::item:selected { background:#295c4b; }
-            QPushButton#primary { background:#208a5b; border-color:#2ca86f; font-weight:700; }
-        """)
-        root = QVBoxLayout(self)
-        root.setContentsMargins(18, 18, 18, 18)
-        root.setSpacing(10)
-
-        title = QLabel("Search your local card catalog")
-        title.setFont(QFont("Sans Serif", 20, QFont.Weight.Bold))
-        root.addWidget(title)
-
-        search_row = QHBoxLayout()
-        self.search_mode = QComboBox()
-        self.search_mode.addItem("Card name / collector #", "name")
-        self.search_mode.addItem("Artist", "artist")
-        self.search_mode.setFixedWidth(250)
-        search_row.addWidget(self.search_mode)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Type card name + collector number (e.g. Forest 304). Set symbol is optional…")
-        self.search.textChanged.connect(self.schedule_search)
-        self.search.returnPressed.connect(lambda: self.accept_selection())
-        search_row.addWidget(self.search, 1)
-        root.addLayout(search_row)
-        self.search_timer = QTimer(self)
-        self.search_timer.setSingleShot(True)
-        self.search_timer.setInterval(350)
-        self.search_timer.timeout.connect(self.run_scheduled_search)
-        self.search_mode.currentIndexChanged.connect(self.on_search_mode_changed)
-
-        content = QHBoxLayout()
-        self.results = QListWidget()
-        self.results.setMinimumWidth(600)
-        self.results.setMinimumHeight(360)
-        self.results.itemDoubleClicked.connect(self.accept_selection)
-        self.results.currentItemChanged.connect(self.show_selection)
-        content.addWidget(self.results, 3)
-
-        preview = QVBoxLayout()
-        preview.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
-        self.image_label = QLabel("Select a card to preview its image.")
-        self.image_label.setAlignment(Qt.AlignCenter)
-        self.image_label.setFixedSize(300, 420)
-        self.image_label.setStyleSheet("background:#181818; border:1px solid #3a3a3a; border-radius:8px; color:#aaa;")
-        preview.addWidget(self.image_label, alignment=Qt.AlignCenter)
-        self.selected_label = QLabel("No card selected.")
-        self.selected_label.setWordWrap(True)
-        self.selected_label.setAlignment(Qt.AlignCenter)
-        self.selected_label.setFont(QFont("Sans Serif", 16, QFont.Weight.Bold))
-        preview.addWidget(self.selected_label)
-        content.addLayout(preview, 1)
-        root.addLayout(content, 1)
-
-        controls = QHBoxLayout()
-        finish_block = QVBoxLayout()
-        finish_block.addWidget(QLabel("Finish"))
-        self.finish_combo = QComboBox()
-        self.finish_combo.addItem("Normal", "normal")
-        self.finish_combo.addItem("Foil", "foil")
-        finish_block.addWidget(self.finish_combo)
-        controls.addLayout(finish_block, 1)
-
-        qty_block = QVBoxLayout()
-        qty_block.addWidget(QLabel("Quantity"))
-        self.qty_spin = QSpinBox()
-        self.qty_spin.setRange(1, 9999)
-        self.qty_spin.setValue(1)
-        qty_block.addWidget(self.qty_spin)
-        controls.addLayout(qty_block, 1)
-        root.addLayout(controls)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
-        self.add_button = QPushButton("Add Card")
-        self.add_button.setObjectName("primary")
-        self.add_button.setEnabled(False)
-        self.add_button.clicked.connect(self.accept_selection)
-        buttons.addButton(self.add_button, QDialogButtonBox.AcceptRole)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
-        self.update_results("")
-        self.search.setFocus()
-
-    def on_search_mode_changed(self):
-        if self.search_mode.currentData() == "artist":
-            self.search.setPlaceholderText("Type artist name, e.g. Rob Alexander…")
-        else:
-            self.search.setPlaceholderText("Type card name + collector number (e.g. Forest 304). Set symbol is optional…")
-        self.schedule_search(self.search.text())
-
-    def schedule_search(self, text):
-        self.search_timer.stop()
-        self.search_timer.start()
-
-    def run_scheduled_search(self):
-        text = self.search.text()
-        mode = self.search_mode.currentData()
-        self.update_results(text, mode=mode)
-
-    def update_results(self, text, mode=None):
-        mode = mode or self.search_mode.currentData()
-        self.results.clear()
-        self.selected_card = None
-        self.add_button.setEnabled(False)
-        self.image_label.setPixmap(QPixmap())
-        self.image_label.setText("Select a card to preview its image.")
-        self.selected_label.setText("No card selected.")
-        if not str(text).strip():
-            return
-
-        cards = _scryfall_artist_search(text, 40) if mode == "artist" else search_local_cards(text, 40)
-        for card in cards:
-            collector = card.get("collector_number") or "?"
-            artist = card.get("artist")
-            label = f"{card.get('name','Unknown')}  ·  {card.get('set','?')} #{collector}  ·  {card.get('rarity','?')}"
-            if artist:
-                label += f"  ·  {artist}"
-            tcg = card.get("tcg_id")
-            if tcg:
-                label += f"  ·  TCGplayer {tcg}"
-            item = QListWidgetItem(label)
-            item.setData(Qt.UserRole, card)
-            self.results.addItem(item)
-        if self.results.count():
-            self.results.setCurrentRow(0)
-
-    def _set_card_image(self, card):
-        sid = str(card.get("id") or "").strip()
-        if not sid:
-            self.image_label.setPixmap(QPixmap())
-            self.image_label.setText("No Scryfall ID/image available.")
-            return
-        if sid in self.image_cache:
-            self._show_pixmap(self.image_cache[sid])
-            return
-        try:
-            image_url = card.get("image_url")
-            cached = eng._read_scryfall_cache() if hasattr(eng, "_read_scryfall_cache") else {}
-            for prints in cached.values():
-                if isinstance(prints, list):
-                    for p in prints:
-                        if isinstance(p, dict) and str(p.get("id")) == sid:
-                            image_url = p.get("image_url")
-                            break
-                if image_url:
-                    break
-            if not image_url:
-                sf = eng._request_scryfall_card(sid)
-                image_url = ((sf.get("image_uris") or {}).get("normal") if isinstance(sf.get("image_uris"), dict) else None)
-            if not image_url:
-                self.image_label.setPixmap(QPixmap())
-                self.image_label.setText("No image available.")
-                return
-            response = requests.get(image_url, headers={"User-Agent": eng.SCRYFALL_USER_AGENT}, timeout=eng.SCRYFALL_TIMEOUT)
-            response.raise_for_status()
-            pix = QPixmap()
-            pix.loadFromData(response.content)
-            self.image_cache[sid] = pix
-            self._show_pixmap(pix)
-        except Exception as exc:
-            print(f"[MANUAL IMAGE] Could not load image for {sid}: {exc}")
-            self.image_label.setPixmap(QPixmap())
-            self.image_label.setText("Image unavailable.")
-
-    def _show_pixmap(self, pix):
-        if pix and not pix.isNull():
-            self.image_label.setText("")
-            self.image_label.setPixmap(pix.scaled(self.image_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        else:
-            self.image_label.setPixmap(QPixmap())
-            self.image_label.setText("No image available.")
-
-    def show_selection(self, current, previous):
-        card = current.data(Qt.UserRole) if current else None
-        self.selected_card = card
-        if not card:
-            self.selected_label.setText("No card selected.")
-            self.add_button.setEnabled(False)
-            return
-        collector = card.get("collector_number") or "?"
-        self.selected_label.setText(
-            f"Selected: {card.get('name','Unknown')} · {card.get('set','?')} #{collector} · {card.get('rarity','?')}"
+        self._frame_pixmap = QPixmap()
+        self.zoom = 1.0
+        self.offset = QPointF(0.0, 0.0)
+        self._drag_position = None
+        self.capture_message = ""
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAlignment(Qt.AlignCenter)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.OpenHandCursor)
+        self.setToolTip(
+            "Mouse wheel: zoom in/out · Left-click and drag: move the view · "
+            "Double-click: reset view"
         )
-        self.add_button.setEnabled(True)
-        self._set_card_image(card)
 
-    def accept_selection(self):
-        if not self.selected_card:
+    def set_frame_pixmap(self, pixmap):
+        self._frame_pixmap = pixmap if isinstance(pixmap, QPixmap) else QPixmap()
+        if not self._frame_pixmap.isNull():
+            self.setText("")
+        self.update()
+
+    def set_capture_message(self, message):
+        self.capture_message = str(message or "")
+        self.update()
+
+    def reset_view(self):
+        self.zoom = 1.0
+        self.offset = QPointF(0.0, 0.0)
+        self._clamp_offset()
+        self.update()
+
+    def _base_scale(self):
+        if self._frame_pixmap.isNull() or self.width() <= 0 or self.height() <= 0:
+            return 1.0
+        return min(
+            self.width() / self._frame_pixmap.width(),
+            self.height() / self._frame_pixmap.height(),
+        )
+
+    def _scaled_dimensions(self):
+        scale = self._base_scale() * self.zoom
+        return (
+            scale,
+            max(1.0, self._frame_pixmap.width() * scale),
+            max(1.0, self._frame_pixmap.height() * scale),
+        )
+
+    def _image_origin(self):
+        _scale, scaled_width, scaled_height = self._scaled_dimensions()
+        return (
+            (self.width() - scaled_width) / 2.0 + self.offset.x(),
+            (self.height() - scaled_height) / 2.0 + self.offset.y(),
+        )
+
+    def _clamp_offset(self):
+        if self._frame_pixmap.isNull():
+            self.offset = QPointF(0.0, 0.0)
             return
-        self.accept()
+        _scale, scaled_width, scaled_height = self._scaled_dimensions()
+        limit_x = max(0.0, (scaled_width - self.width()) / 2.0)
+        limit_y = max(0.0, (scaled_height - self.height()) / 2.0)
+        self.offset = QPointF(
+            max(-limit_x, min(limit_x, self.offset.x())),
+            max(-limit_y, min(limit_y, self.offset.y())),
+        )
 
-    def values(self):
-        return self.selected_card, str(self.finish_combo.currentData()), int(self.qty_spin.value())
+    def wheelEvent(self, event):
+        if self._frame_pixmap.isNull():
+            super().wheelEvent(event)
+            return
+        delta = event.angleDelta().y()
+        if not delta:
+            event.accept()
+            return
+
+        anchor = event.position()
+        old_scale, _old_width, _old_height = self._scaled_dimensions()
+        old_left, old_top = self._image_origin()
+        source_x = max(0.0, min(
+            float(self._frame_pixmap.width()),
+            (anchor.x() - old_left) / old_scale,
+        ))
+        source_y = max(0.0, min(
+            float(self._frame_pixmap.height()),
+            (anchor.y() - old_top) / old_scale,
+        ))
+
+        self.zoom = max(1.0, min(8.0, self.zoom * (1.18 ** (delta / 120.0))))
+        new_scale, new_width, new_height = self._scaled_dimensions()
+        base_left = (self.width() - new_width) / 2.0
+        base_top = (self.height() - new_height) / 2.0
+        self.offset = QPointF(
+            anchor.x() - source_x * new_scale - base_left,
+            anchor.y() - source_y * new_scale - base_top,
+        )
+        self._clamp_offset()
+        self.update()
+        event.accept()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.setFocus(Qt.MouseFocusReason)
+        if event.button() == Qt.LeftButton and self.zoom > 1.01:
+            self._drag_position = event.position()
+            self.setCursor(Qt.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_position is not None:
+            current = event.position()
+            delta = current - self._drag_position
+            self._drag_position = current
+            self.offset = QPointF(
+                self.offset.x() + delta.x(),
+                self.offset.y() + delta.y(),
+            )
+            self._clamp_offset()
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._drag_position is not None:
+            self._drag_position = None
+            self.setCursor(Qt.OpenHandCursor)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.reset_view()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._clamp_offset()
+
+    def paintEvent(self, event):
+        if self._frame_pixmap.isNull():
+            super().paintEvent(event)
+            return
+        # Let QLabel/QSS paint the panel background and border first, then
+        # draw the zoomable frame inside the content area.
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setClipRect(self.contentsRect())
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        _scale, scaled_width, scaled_height = self._scaled_dimensions()
+        left, top = self._image_origin()
+        painter.drawPixmap(
+            int(round(left)),
+            int(round(top)),
+            int(round(scaled_width)),
+            int(round(scaled_height)),
+            self._frame_pixmap,
+        )
+        if self.capture_message:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#148b76"))
+            painter.drawRoundedRect(12, 12, 300, 34, 7, 7)
+            painter.setPen(QColor("#ffffff"))
+            painter.drawText(22, 34, self.capture_message)
+        painter.end()
+
+
+class ClickableImageLabel(QLabel):
+    clicked = Signal()
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.source_pixmap = QPixmap()
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Click to open an expanded card image for comparison.")
+
+    def set_source_pixmap(self, pixmap):
+        self.source_pixmap = pixmap if isinstance(pixmap, QPixmap) else QPixmap()
+        self._refresh_pixmap()
+
+    def _refresh_pixmap(self):
+        if self.source_pixmap.isNull():
+            self.setPixmap(QPixmap())
+            return
+        self.setPixmap(
+            self.source_pixmap.scaled(
+                self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+        )
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            if not self.source_pixmap.isNull():
+                self.clicked.emit()
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refresh_pixmap()
+
+
+class ExpandedCardImageDialog(QDialog):
+    def __init__(self, printing_pixmap, captured_pixmap=None, parent=None):
+        super().__init__(parent)
+        self.printing_pixmap = printing_pixmap
+        self.captured_pixmap = (
+            captured_pixmap if isinstance(captured_pixmap, QPixmap) else QPixmap()
+        )
+        self.setWindowTitle("Card Review · Printing Comparison")
+        self.setMinimumSize(760, 620)
+        self.resize(1040, 900)
+        self.setStyleSheet(
+            "QDialog { background:#09111f; color:#e9f2ff; } "
+            "QLabel { color:#e9f2ff; }"
+        )
+        layout = QVBoxLayout(self)
+        images_row = QHBoxLayout()
+        images_row.setSpacing(12)
+
+        if not self.captured_pixmap.isNull():
+            self.captured_image = self._add_image_column(
+                images_row, "CAPTURED CAMERA IMAGE", self.captured_pixmap
+            )
+        else:
+            self.captured_image = None
+        self.printing_image = self._add_image_column(
+            images_row, "SELECTED PRINTING", self.printing_pixmap
+        )
+        layout.addLayout(images_row, 1)
+
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(self.accept)
+        layout.addWidget(close_button)
+        self._refresh_images()
+
+    def _add_image_column(self, row, heading, pixmap):
+        column = QVBoxLayout()
+        label = QLabel(heading)
+        label.setStyleSheet("color:#9eb2cc; font-size:12px; font-weight:800;")
+        column.addWidget(label)
+        image = QLabel()
+        image.setAlignment(Qt.AlignCenter)
+        image.setMinimumSize(300, 520)
+        image.setStyleSheet(
+            "background:#07101e; border:1px solid #304765; border-radius:8px;"
+        )
+        image._source_pixmap = pixmap
+        column.addWidget(image, 1)
+        row.addLayout(column, 1)
+        return image
+
+    def _refresh_images(self):
+        for image in (self.captured_image, self.printing_image):
+            if image is None:
+                continue
+            pixmap = getattr(image, "_source_pixmap", QPixmap())
+            if not pixmap.isNull():
+                image.setPixmap(
+                    pixmap.scaled(
+                        image.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+                    )
+                )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refresh_images()
+
+
+class ScanRecognitionWorker(QThread):
+    """Run OCR, catalog matching, and price lookups without blocking the camera UI."""
+
+    result_ready = Signal(object)
+    error_ready = Signal(str, str)
+
+    def __init__(self, scan_crop, is_foil_mode):
+        super().__init__()
+        self.scan_crop = scan_crop.copy()
+        self.is_foil_mode = bool(is_foil_mode)
+
+    def run(self):
+        try:
+            hashes = eng.build_printing_scan_hashes(self.scan_crop)
+            match = eng.identify_card_hybrid(self.scan_crop, self.is_foil_mode)
+            if isinstance(match, dict):
+                match = dict(match)
+
+            ocr_name = str(getattr(eng, "LAST_OCR_NAME_GUESS", "") or "").strip()
+            ocr_score = float(getattr(eng, "LAST_OCR_NAME_SCORE", 0.0) or 0.0)
+            ocr_set = str(getattr(eng, "LAST_OCR_SET_GUESS", "") or "").strip().upper()
+            ocr_collector = str(getattr(eng, "LAST_OCR_COLLECTOR_GUESS", "") or "").strip()
+
+            prices = {}
+            card_pricing = None
+            price = "N/A"
+            finish = eng.normalized_finish(self.is_foil_mode)
+
+            if match:
+                tcg_raw = match.get("tcg_id")
+                tcg_id = None
+                if tcg_raw:
+                    try:
+                        tcg_id = str(int(float(tcg_raw)))
+                    except (TypeError, ValueError):
+                        pass
+
+                prices = eng.get_remote_prices(tcg_id) if tcg_id else None
+                card_pricing = eng.get_remote_card_pricing(match) if (
+                    match.get("id") and eng.SERVER_URL and eng.server_authenticated()
+                ) else None
+                if card_pricing:
+                    match["server_finishes"] = (
+                        card_pricing.get("finishes") or match.get("finishes") or []
+                    )
+                    if prices is None:
+                        prices = {
+                            "normal": card_pricing.get("normal"),
+                            "foil": card_pricing.get("foil"),
+                        }
+                    tcg_id = card_pricing.get("tcgplayer_id") or tcg_id
+                if prices is None:
+                    prices = eng.tcg_prices.get(tcg_id, {}) if tcg_id else {}
+
+                available_finishes = {
+                    str(value).lower()
+                    for value in (
+                        (card_pricing or {}).get("finishes")
+                        or match.get("server_finishes")
+                        or match.get("finishes")
+                        or []
+                    )
+                }
+                if (
+                    finish == "normal"
+                    and available_finishes
+                    and "nonfoil" not in available_finishes
+                    and ("foil" in available_finishes or "etched" in available_finishes)
+                ):
+                    finish = "foil"
+
+                chosen = prices.get(finish) if isinstance(prices, dict) else None
+                if chosen is None and isinstance(prices, dict):
+                    chosen = prices.get("normal") if finish == "foil" else prices.get("foil")
+                price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
+
+            self.result_ready.emit({
+                "hashes": hashes,
+                "match": match,
+                "ocr_name": ocr_name,
+                "ocr_score": ocr_score,
+                "ocr_set": ocr_set,
+                "ocr_collector": ocr_collector,
+                "price": price,
+                "finish": finish,
+            })
+        except Exception as exc:
+            self.error_ready.emit(str(exc), traceback.format_exc())
 
 
 class ScannerWindow(QMainWindow):
+    # Engine diagnostics can originate in OCR/network worker threads. Always
+    # marshal them to the GUI thread before touching QPlainTextEdit.
+    debug_log_signal = Signal(str)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("MTG Card Scanner")
-        self.resize(1280, 900)
-        self.setMinimumSize(1000, 720)
+        self.resize(1440, 940)
+        self.setMinimumSize(900, 700)
         self.setStyleSheet("""
-            QMainWindow, QWidget { background:#111; color:#f1f1f1; }
-            QLabel { color:#f1f1f1; }
-            QComboBox, QPushButton, QSpinBox, QDoubleSpinBox {
-                min-height:48px; border-radius:7px; border:1px solid #454545;
-                background:#242424; color:#f1f1f1; padding:0 14px; font-size:18px;
+            QMainWindow, QWidget { background:#09111f; color:#e9f2ff; }
+            QLabel { color:#e9f2ff; }
+            QLabel#brandTitle { color:#e9f2ff; font-size:22px; font-weight:800; }
+            QLabel#brandSubtitle { color:#39bde8; font-size:10px; font-weight:800; letter-spacing:1px; }
+            QLabel#eyebrow { color:#9eb2cc; font-size:10px; font-weight:700; }
+            QLabel#sectionHeading { color:#e9f2ff; font-size:14px; font-weight:800; }
+            QLabel#muted { color:#9eb2cc; }
+            QFrame#panel, QFrame#reviewPanel {
+                background:#111d31; border:1px solid #304765; border-radius:10px;
             }
-            QCheckBox { color:#f1f1f1; font-size:17px; spacing:10px; padding:8px; }
-            QCheckBox::indicator { width:24px; height:24px; }
-            QComboBox:hover, QPushButton:hover { border-color:#6a6a6a; }
-            QPushButton#primary { background:#208a5b; border-color:#2ca86f; font-weight:700; }
-            QPushButton#danger { background:#5b2929; border-color:#8c4444; }
-            QPushButton:disabled { color:#777; background:#1b1b1b; }
-            QFrame#panel { background:#1a1a1a; border:1px solid #353535; border-radius:10px; }
+            QComboBox, QPushButton, QSpinBox, QLineEdit {
+                min-height:40px; border-radius:6px; border:1px solid #39516f;
+                background:#17263d; color:#e9f2ff; padding:0 11px; font-size:14px;
+                selection-background-color:#148b76;
+            }
+            QComboBox:hover, QSpinBox:hover, QLineEdit:hover,
+            QComboBox:focus, QSpinBox:focus, QLineEdit:focus {
+                border-color:#39bde8;
+            }
+            QComboBox::drop-down {
+                subcontrol-origin:padding; subcontrol-position:top right;
+                width:28px; border-left:1px solid #39516f;
+            }
+            QComboBox::down-arrow {
+                image:none; width:0; height:0;
+                border-left:5px solid transparent;
+                border-right:5px solid transparent;
+                border-top:6px solid #9eb2cc;
+            }
+            QComboBox::editable { padding-right:4px; }
+            QComboBox QAbstractItemView {
+                background:#111d31; color:#e9f2ff; border:1px solid #39516f;
+                selection-background-color:#1a4b57; outline:0;
+            }
+            QPushButton {
+                background:#1a2a43; color:#e9f2ff; border:1px solid #39516f;
+                border-radius:6px; padding:7px 12px; font-size:14px; font-weight:600;
+            }
+            QPushButton:hover { background:#243a59; border-color:#39bde8; }
+            QPushButton:pressed { background:#10263a; }
+            QPushButton#primary {
+                background:#148b76; border-color:#20a58e; color:#ffffff; font-weight:800;
+            }
+            QPushButton#primary:hover { background:#18a28a; border-color:#39bde8; }
+            QPushButton#danger { background:#63353e; border-color:#8f4d59; }
+            QPushButton#danger:hover { background:#7a3d49; border-color:#e06470; }
+            QPushButton:disabled { color:#74869e; background:#172338; border-color:#2a3e59; }
+            QCheckBox { color:#e9f2ff; font-size:14px; spacing:9px; padding:5px; }
+            QCheckBox::indicator { width:20px; height:20px; }
+            QCheckBox::indicator:unchecked { background:#17263d; border:1px solid #49617f; border-radius:4px; }
+            QCheckBox::indicator:checked { background:#148b76; border:1px solid #39bde8; border-radius:4px; }
+            QListWidget {
+                background:#0d1828; color:#e9f2ff; border:1px solid #304765;
+                border-radius:6px; padding:3px; font-size:12px;
+            }
+            QListWidget::item { padding:7px; border-radius:4px; min-height:34px; }
+            QListWidget::item:hover { background:#172c45; }
+            QListWidget::item:selected { background:#1a4b57; color:#ffffff; border-left:3px solid #39bde8; }
+            QPlainTextEdit {
+                background:#07101e; color:#b9d8ce; border:1px solid #304765;
+                border-radius:6px; font-family:monospace; font-size:11px;
+            }
+            QSplitter::handle { background:#243a59; }
+            QSplitter::handle:hover { background:#39bde8; }
+            QToolTip { background:#1a2a43; color:#e9f2ff; border:1px solid #39516f; padding:5px; }
         """)
 
         self.setFocusPolicy(Qt.StrongFocus)
@@ -420,11 +669,28 @@ class ScannerWindow(QMainWindow):
         self.capture = None
         self.selected_camera_source = None
         self.camera_settings = QSettings("Woytsekj", "CardScannerDesktop")
+        self.hotkeys = {
+            "scan": str(self.camera_settings.value("hotkey_scan", "Space") or "Space"),
+            "save": str(self.camera_settings.value("hotkey_save", "Y") or "Y"),
+            "cancel": str(self.camera_settings.value("hotkey_cancel", "N") or "N"),
+            "finish": str(self.camera_settings.value("hotkey_finish", "F") or "F"),
+        }
+        # Enable a remembered debug session before restoring auth or syncing so
+        # startup requests are captured before the Qt debug panel is constructed.
+        eng.set_debug_mode(
+            self.camera_settings.value("debug_mode", False, type=bool)
+        )
+        saved_server_url = self.camera_settings.value("server_url", None)
+        if saved_server_url is not None:
+            try:
+                eng.configure_server_url(str(saved_server_url), restore_session=False)
+            except ValueError as exc:
+                print(f"[SERVER] Ignoring invalid saved server URL: {exc}")
         self.camera_frame_error_shown = False
 
-        # Validate a saved account session before using any account-scoped endpoint.
+        # Restore only the session file belonging to the selected server.
         self.initial_auth_result = None
-        if eng.SERVER_URL and eng.SESSION_AUTHENTICATED:
+        if eng.SERVER_URL:
             self.initial_auth_result = eng.restore_server_session()
 
         # Synchronize after account authentication; keep the last good local copies.
@@ -436,38 +702,254 @@ class ScannerWindow(QMainWindow):
                 changed = self.initial_sync_result.get("downloaded", [])
                 print(f"[SYNC] Complete. Updated: {', '.join(changed) if changed else 'already current'}.")
             else:
-                print("[SYNC] Could not fully synchronize production data:")
+                print("[SYNC] Could not fully synchronize selected server data:")
                 for error in self.initial_sync_result.get("errors", []):
                     print(f"       {error}")
                 if self.initial_sync_result.get("error"):
                     print(f"       {self.initial_sync_result['error']}")
 
-        eng.load_local_data()
+        local_catalog_loaded = eng.load_local_data()
+        eng.debug_event(
+            f"Local art catalog loaded={bool(local_catalog_loaded)}; "
+            f"database_exists={os.path.isfile(eng.DB_NAME)}; "
+            f"database_path={eng.DB_NAME}"
+        )
         if eng.SERVER_URL and eng.server_authenticated():
             eng.flush_pending_queue()
         self.latest_frame = None
         self.latest_warped = None
+        self.pending_scan_hashes = None
         self.pending_card = None
+        self.review_active = False
+        self.current_person = None
+        self.review_image_cache = {}
         self.pending_price = None
         self.pending_finish = "normal"
         self.pending_quantity = 1
         self.is_foil_mode = False
         self.scan_busy = False
+        self.scan_worker = None
+        self.captured_card_pixmap = QPixmap()
+        self.last_detection_state = None
+        self.last_detection_run = 0.0
+        self.detection_interval = 0.10
+        self.last_good_warped = None
+        self.last_good_corners = None
+        self.last_good_detection_at = 0.0
+        self.detection_grace_seconds = 0.20
         self.scan_block_until = 0.0
         self.space_latched = False
-        self.preview_zoom = 1.0
-        self.status_text = "Align a card in the frame, then press Scan Card."
+        self.status_text = "Scan a card, or type a name in Card Review for manual entry."
 
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(18, 18, 18, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(10)
 
-        self.video_label = QLabel(alignment=Qt.AlignCenter)
-        self.video_label.setMinimumHeight(560)
-        self.video_label.setStyleSheet("background:#090909; border:1px solid #3a3a3a; border-radius:10px;")
-        root.addWidget(self.video_label, 1)
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        brand_title = QLabel("CardScanner")
+        brand_title.setObjectName("brandTitle")
+        brand_subtitle = QLabel("DESKTOP SCANNER")
+        brand_subtitle.setObjectName("brandSubtitle")
+        header.addWidget(brand_title)
+        header.addWidget(brand_subtitle, alignment=Qt.AlignBottom)
+        header.addStretch(1)
+
+        camera_top_label = QLabel("CAMERA")
+        camera_top_label.setObjectName("eyebrow")
+        header.addWidget(camera_top_label)
+
+        self.camera_combo = QComboBox()
+        self.camera_combo.setMinimumWidth(210)
+        self.camera_combo.setMaximumWidth(300)
+        self.camera_combo.setToolTip("Select the camera used for live preview and scanning.")
+        self.camera_combo.currentIndexChanged.connect(self.on_camera_selected)
+        header.addWidget(self.camera_combo)
+
+        self.refresh_cameras_button = QPushButton("Refresh")
+        self.refresh_cameras_button.setToolTip("Refresh available camera devices.")
+        self.refresh_cameras_button.clicked.connect(self.refresh_cameras)
+        header.addWidget(self.refresh_cameras_button)
+
+        self.connection_light = QLabel("●")
+        self.connection_light.setFixedWidth(18)
+        self.connection_light.setAlignment(Qt.AlignCenter)
+        self.connection_light.setToolTip("CardScanner server connection status")
+        header.addWidget(self.connection_light)
+
+        self.settings_button = QToolButton()
+        self.settings_button.setObjectName("topbarSettingsButton")
+        self.settings_button.setText("⚙  Settings")
+        self.settings_button.setPopupMode(QToolButton.InstantPopup)
+        self.settings_button.setToolTip("Open server, account, and keyboard shortcut settings.")
+        self.settings_button.setStyleSheet("""
+            QToolButton#topbarSettingsButton {
+                min-height:40px; padding:0 22px 0 14px;
+                border:1px solid #20a58e; border-radius:7px;
+                background:#148b76; color:#ffffff;
+                font-size:13px; font-weight:800;
+            }
+            QToolButton#topbarSettingsButton:hover {
+                background:#18a28a; border-color:#39bde8;
+            }
+            QToolButton#topbarSettingsButton::menu-indicator {
+                subcontrol-origin:padding; subcontrol-position:right center; right:8px;
+            }
+        """)
+        self.settings_menu = QMenu(self.settings_button)
+        self.settings_menu.setStyleSheet("""
+            QMenu { background:#111d31; color:#e9f2ff; border:1px solid #39516f; padding:5px; }
+            QMenu::item { padding:8px 22px 8px 10px; border-radius:4px; }
+            QMenu::item:selected { background:#1a4b57; }
+            QMenu::separator { height:1px; background:#304765; margin:5px 4px; }
+        """)
+        self.settings_menu.addAction("Server & account settings…", self.open_settings_dialog)
+        self.settings_menu.addAction("Keyboard shortcuts…", self.open_hotkey_settings)
+        self.settings_button.setMenu(self.settings_menu)
+        header.addWidget(self.settings_button)
+
+        self.profile_button = QToolButton()
+        self.profile_button.setObjectName("profileButton")
+        self.profile_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.profile_button.setIconSize(QSize(32, 32))
+        self.profile_button.setPopupMode(QToolButton.InstantPopup)
+        self.profile_button.setToolTip("Open your CardScanner account menu.")
+        self.profile_button.setStyleSheet("""
+            QToolButton#profileButton {
+                min-height:40px; padding:3px 14px 3px 6px;
+                border:1px solid #39516f; border-radius:22px;
+                background:#17263d; color:#e9f2ff;
+                font-size:13px; font-weight:700;
+            }
+            QToolButton#profileButton:hover {
+                background:#203653; border-color:#39bde8;
+            }
+            QToolButton#profileButton::menu-indicator {
+                subcontrol-origin:padding; subcontrol-position:right center; right:7px;
+            }
+        """)
+        self.profile_menu = QMenu(self.profile_button)
+        self.profile_menu.setStyleSheet(self.settings_menu.styleSheet())
+        self.profile_identity_action = self.profile_menu.addAction("Not signed in")
+        self.profile_identity_action.setEnabled(False)
+        self.profile_menu.addSeparator()
+        self.profile_menu.addAction("Server & account settings…", self.open_settings_dialog)
+        self.profile_auth_action = self.profile_menu.addAction(
+            "Sign in to CardScanner", self.authenticate_server
+        )
+        self.profile_button.setMenu(self.profile_menu)
+        header.addWidget(self.profile_button)
+        root.addLayout(header)
+
+        scan_workspace = QHBoxLayout()
+        scan_workspace.setSpacing(12)
+
+        self.video_label = CameraPreviewLabel()
+        self.video_label.setMinimumSize(360, 270)
+        self.video_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.video_label.setStyleSheet("background:#07101e; border:1px solid #304765; border-radius:10px;")
+        scan_workspace.addWidget(self.video_label, 3)
+
+        review_panel = QFrame()
+        review_panel.setObjectName("reviewPanel")
+        review_panel.setMinimumWidth(290)
+        review_panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+        review_layout = QVBoxLayout(review_panel)
+        review_layout.setContentsMargins(14, 14, 14, 14)
+        review_layout.setSpacing(8)
+
+        review_heading = QLabel("CARD REVIEW")
+        review_heading.setObjectName("brandTitle")
+        review_heading.setFont(QFont("Sans Serif", 17, QFont.Weight.Bold))
+        review_layout.addWidget(review_heading)
+
+        self.review_image_label = ClickableImageLabel("Scan a card to preview its printing")
+        self.review_image_label.setAlignment(Qt.AlignCenter)
+        self.review_image_label.clicked.connect(self.open_expanded_review_image)
+        self.review_image_label.setFixedSize(150, 208)
+        self.review_image_label.setStyleSheet(
+            "background:#07101e; border:1px solid #304765; border-radius:8px; color:#9eb2cc;"
+        )
+        review_layout.addWidget(self.review_image_label, alignment=Qt.AlignHCenter)
+
+        self.review_ocr_label = QLabel("OCR name guess will appear here.")
+        self.review_ocr_label.setWordWrap(True)
+        self.review_ocr_label.setStyleSheet("color:#c4d3e7; font-size:12px;")
+        review_layout.addWidget(self.review_ocr_label)
+
+        review_layout.addWidget(QLabel("Card name"))
+        self.review_name_edit = QLineEdit()
+        self.review_name_edit.setPlaceholderText("Scan a card or type a name to search")
+        self.review_name_edit.textChanged.connect(self.on_review_fields_changed)
+        review_layout.addWidget(self.review_name_edit)
+
+        review_layout.addWidget(QLabel("Set code"))
+        self.review_set_edit = QLineEdit()
+        self.review_set_edit.setPlaceholderText("Set code")
+        self.review_set_edit.textChanged.connect(self.on_review_fields_changed)
+        review_layout.addWidget(self.review_set_edit)
+
+        review_layout.addWidget(QLabel("Collector number"))
+        self.review_collector_edit = QLineEdit()
+        self.review_collector_edit.setPlaceholderText("Collector number")
+        self.review_collector_edit.textChanged.connect(self.on_review_fields_changed)
+        review_layout.addWidget(self.review_collector_edit)
+
+        finish_heading = QLabel("Finish")
+        review_layout.addWidget(finish_heading)
+        self.finish_combo = QComboBox()
+        self.finish_combo.addItem("Normal", False)
+        self.finish_combo.addItem("Foil", True)
+        self.finish_combo.currentIndexChanged.connect(self.on_finish_changed)
+        review_layout.addWidget(self.finish_combo)
+
+        quantity_row = QHBoxLayout()
+        quantity_row.addWidget(QLabel("Quantity"))
+        self.review_quantity_spin = QSpinBox()
+        self.review_quantity_spin.setRange(1, 9999)
+        self.review_quantity_spin.setValue(1)
+        self.review_quantity_spin.valueChanged.connect(self.on_review_quantity_changed)
+        quantity_row.addWidget(self.review_quantity_spin)
+        review_layout.addLayout(quantity_row)
+
+        self.review_detail_label = QLabel("No printing selected. Scan a card to begin.")
+        self.review_detail_label.setWordWrap(True)
+        self.review_detail_label.setStyleSheet("color:#c4d3e7; font-size:12px;")
+        review_layout.addWidget(self.review_detail_label)
+
+        matches_heading = QLabel("PRINTING MATCHES")
+        matches_heading.setObjectName("sectionHeading")
+        review_layout.addWidget(matches_heading)
+        search_hint = QLabel(
+            "Live search works for scans and manual entry. Results use set/collector OCR and artwork hash scores."
+        )
+        search_hint.setWordWrap(True)
+        search_hint.setStyleSheet("color:#9eb2cc; font-size:11px;")
+        review_layout.addWidget(search_hint)
+
+        self.review_results = QListWidget()
+        self.review_results.setMinimumHeight(120)
+        self.review_results.setStyleSheet("")
+        self.review_results.currentItemChanged.connect(self.on_review_search_selection_changed)
+        self.review_results.itemDoubleClicked.connect(
+            lambda _item: self.apply_selected_review_printing()
+        )
+        review_layout.addWidget(self.review_results)
+
+        self.change_printing_button = QPushButton("Use Selected Printing")
+        self.change_printing_button.setEnabled(False)
+        self.change_printing_button.setToolTip(
+            "Confirm the highlighted printing. Search results are ranked against the OCR set and collector guesses."
+        )
+        self.change_printing_button.clicked.connect(self.apply_selected_review_printing)
+        review_layout.addWidget(self.change_printing_button)
+
+        self.review_search_timer = QTimer(self)
+        self.review_search_timer.setSingleShot(True)
+        self.review_search_timer.setInterval(300)
+        self.review_search_timer.timeout.connect(self.update_review_search_results)
 
         panel = QFrame()
         panel.setObjectName("panel")
@@ -477,64 +959,10 @@ class ScannerWindow(QMainWindow):
 
         self.status_label = QLabel(self.status_text)
         self.status_label.setWordWrap(True)
-        self.status_label.setFont(QFont("Sans Serif", 21, QFont.Weight.Bold))
-        self.status_label.setMinimumHeight(58)
+        self.status_label.setObjectName("statusLabel")
+        self.status_label.setFont(QFont("Sans Serif", 16, QFont.Weight.Bold))
+        self.status_label.setMinimumHeight(44)
         panel_layout.addWidget(self.status_label)
-
-        camera_row = QHBoxLayout()
-        camera_title = QLabel("Camera source")
-        camera_title.setStyleSheet("color:#aaa; font-size:15px;")
-        self.camera_combo = QComboBox()
-        self.camera_combo.setMinimumWidth(320)
-        self.camera_combo.currentIndexChanged.connect(self.on_camera_selected)
-        self.refresh_cameras_button = QPushButton("Refresh cameras")
-        self.refresh_cameras_button.clicked.connect(self.refresh_cameras)
-        camera_row.addWidget(camera_title)
-        camera_row.addWidget(self.camera_combo, 1)
-        camera_row.addWidget(self.refresh_cameras_button)
-        panel_layout.addLayout(camera_row)
-
-        controls = QHBoxLayout()
-        controls.setSpacing(10)
-
-        owner_block = QVBoxLayout()
-        owner_title = QLabel("Store cards for")
-        owner_title.setStyleSheet("color:#aaa; font-size:15px;")
-        self.owner_combo = QComboBox()
-        self.owner_combo.setEditable(False)
-        owner_block.addWidget(owner_title)
-        owner_block.addWidget(self.owner_combo)
-        controls.addLayout(owner_block, 2)
-
-        finish_block = QVBoxLayout()
-        finish_title = QLabel("Finish")
-        finish_title.setStyleSheet("color:#aaa; font-size:15px;")
-        self.finish_combo = QComboBox()
-        self.finish_combo.addItem("Normal", False)
-        self.finish_combo.addItem("Foil", True)
-        self.finish_combo.currentIndexChanged.connect(self.on_finish_changed)
-        finish_block.addWidget(finish_title)
-        finish_block.addWidget(self.finish_combo)
-        controls.addLayout(finish_block, 1)
-
-        zoom_block = QVBoxLayout()
-        zoom_title = QLabel("Preview zoom")
-        zoom_title.setStyleSheet("color:#aaa; font-size:15px;")
-        zoom_row = QHBoxLayout()
-        self.zoom_label = QLabel("1.0×")
-        self.zoom_label.setMinimumWidth(55)
-        self.zoom_spin = QDoubleSpinBox()
-        self.zoom_spin.setRange(1.0, 3.0)
-        self.zoom_spin.setSingleStep(0.1)
-        self.zoom_spin.setValue(1.0)
-        self.zoom_spin.valueChanged.connect(self.on_zoom_changed)
-        zoom_row.addWidget(self.zoom_label)
-        zoom_row.addWidget(self.zoom_spin, 1)
-        zoom_block.addWidget(zoom_title)
-        zoom_block.addLayout(zoom_row)
-        controls.addLayout(zoom_block, 1)
-
-        panel_layout.addLayout(controls)
 
         # Location and vending are independent of deck assignment and owner.
         # The server remains authoritative for any deck/vending conflicts.
@@ -550,68 +978,226 @@ class ScannerWindow(QMainWindow):
         location_block.addWidget(location_title)
         location_block.addWidget(self.location_combo)
         inventory_controls.addLayout(location_block, 2)
-        self.vending_checkbox = QCheckBox("Mark for vending")
+        self.vending_panel = QFrame()
+        self.vending_panel.setObjectName("vendingPanel")
+        self.vending_panel.setStyleSheet("""
+            QFrame#vendingPanel {
+                background:#2c291f;
+                border:1px solid #927b45;
+                border-radius:8px;
+            }
+            QFrame#vendingPanel QLabel {
+                color:#f2d58a;
+                font-size:13px;
+                font-weight:800;
+                border:0;
+            }
+            QFrame#vendingPanel QCheckBox {
+                color:#fff4d6;
+                font-size:18px;
+                font-weight:800;
+                spacing:12px;
+                padding:8px 10px;
+                border:0;
+            }
+            QFrame#vendingPanel QCheckBox::indicator {
+                width:32px;
+                height:32px;
+                border:2px solid #c3a45c;
+                border-radius:5px;
+                background:#171a22;
+            }
+            QFrame#vendingPanel QCheckBox::indicator:checked {
+                background:#c69a3d;
+                border:2px solid #f2d58a;
+            }
+        """)
+        vending_layout = QVBoxLayout(self.vending_panel)
+        vending_layout.setContentsMargins(12, 8, 12, 8)
+        vending_layout.setSpacing(2)
+        vending_title = QLabel("VENDING STOCK")
+        vending_layout.addWidget(vending_title)
+        self.vending_checkbox = QCheckBox("Mark this card for vending")
         self.vending_checkbox.setToolTip(
-            "Mark this scanned copy for vending independently of its storage location. "
-            "Inventory rows already assigned to a deck cannot also be vending stock."
+            "Add this copy to your vending inventory. This is independent of its storage location."
         )
-        inventory_controls.addWidget(self.vending_checkbox, 1, Qt.AlignVCenter)
+        vending_layout.addWidget(self.vending_checkbox)
+        vending_note = QLabel("Checked cards are saved as vending inventory.")
+        vending_layout.addWidget(vending_note)
+        inventory_controls.addWidget(self.vending_panel, 2, Qt.AlignVCenter)
         panel_layout.addLayout(inventory_controls)
 
-        buttons = QHBoxLayout()
-        buttons.setSpacing(10)
+        buttons = QVBoxLayout()
+        buttons.setSpacing(8)
+
+        self.settings_dialog = QDialog(self)
+        self.settings_dialog.setWindowTitle("CardScanner Settings")
+        self.settings_dialog.setMinimumWidth(580)
+        self.settings_dialog.setStyleSheet(
+            "QDialog { background:#09111f; color:#e9f2ff; } "
+            "QLabel { color:#e9f2ff; }"
+        )
+        settings_layout = QVBoxLayout(self.settings_dialog)
+        settings_layout.setContentsMargins(22, 20, 22, 18)
+        settings_layout.setSpacing(12)
+        settings_heading = QLabel("SERVER CONNECTION")
+        settings_heading.setObjectName("sectionHeading")
+        settings_layout.addWidget(settings_heading)
+        settings_note = QLabel(
+            "Choose a CardScanner server, sign in with your account, or synchronize its card catalog. "
+            "Each server keeps its own login session and offline queue."
+        )
+        settings_note.setWordWrap(True)
+        settings_note.setStyleSheet("color:#9eb2cc;")
+        settings_layout.addWidget(settings_note)
+
+        server_row = QHBoxLayout()
+        server_label = QLabel("Server URL")
+        server_label.setStyleSheet("color:#9eb2cc; font-size:13px; font-weight:700;")
+        self.server_combo = QComboBox()
+        self.server_combo.setEditable(True)
+        self.server_combo.setInsertPolicy(QComboBox.NoInsert)
+        self.server_combo.setMinimumWidth(220)
+        self.server_combo.setToolTip(
+            "Choose a previously used CardScanner server or enter another server URL. "
+            "Each server keeps a separate login session and offline queue."
+        )
+        if self.server_combo.lineEdit():
+            self.server_combo.lineEdit().setPlaceholderText("https://your-cardscanner-server")
+        saved_servers = self.camera_settings.value("server_urls", [])
+        if isinstance(saved_servers, str):
+            saved_servers = [saved_servers]
+        server_profiles = []
+        for candidate in [eng.SERVER_URL, *(saved_servers or [])]:
+            value = str(candidate or "").strip()
+            if value and value not in server_profiles:
+                server_profiles.append(value)
+        self.server_combo.addItems(server_profiles)
+        self.server_combo.setEditText(eng.SERVER_URL)
+        self.use_server_button = QPushButton("Use Server")
+        self.use_server_button.clicked.connect(self.apply_server_selection)
+        server_row.addWidget(server_label)
+        server_row.addWidget(self.server_combo, 1)
+        server_row.addWidget(self.use_server_button)
+        settings_layout.addLayout(server_row)
+
+        utility_buttons = QHBoxLayout()
+        utility_buttons.setSpacing(10)
+
         self.auth_button = QPushButton("Sign in to CardScanner")
         self.auth_button.clicked.connect(self.authenticate_server)
-        buttons.addWidget(self.auth_button)
-
-        self.refresh_people_button = QPushButton("Refresh People")
-        self.refresh_people_button.clicked.connect(self.refresh_people)
-        buttons.addWidget(self.refresh_people_button)
+        utility_buttons.addWidget(self.auth_button, 2)
 
         self.sync_data_button = QPushButton("Sync Server Data")
         self.sync_data_button.setToolTip(
-            "Download updated art hashes and TCGCSV prices from the configured production server."
+            "Download updated art hashes and TCGCSV prices from the configured server."
         )
         self.sync_data_button.clicked.connect(self.sync_server_data)
-        buttons.addWidget(self.sync_data_button)
+        utility_buttons.addWidget(self.sync_data_button, 2)
 
-        self.manual_add_button = QPushButton("Manual Add")
-        self.manual_add_button.clicked.connect(self.manual_add_card)
-        buttons.addWidget(self.manual_add_button)
+        settings_layout.addLayout(utility_buttons)
+        settings_close = QDialogButtonBox(QDialogButtonBox.Close)
+        settings_close.rejected.connect(self.settings_dialog.reject)
+        settings_close.accepted.connect(self.settings_dialog.accept)
+        settings_layout.addWidget(settings_close)
 
-        self.zoom_out_button = QPushButton("− Zoom")
-        self.zoom_out_button.clicked.connect(lambda: self.change_zoom(-0.1))
-        buttons.addWidget(self.zoom_out_button)
-        self.zoom_in_button = QPushButton("+ Zoom")
-        self.zoom_in_button.clicked.connect(lambda: self.change_zoom(0.1))
-        buttons.addWidget(self.zoom_in_button)
+        action_buttons = QHBoxLayout()
+        action_buttons.setSpacing(10)
 
         self.scan_button = QPushButton("Scan Card")
         self.scan_button.setObjectName("primary")
         self.scan_button.clicked.connect(self.scan_card)
-        buttons.addWidget(self.scan_button, 2)
+        action_buttons.addWidget(self.scan_button, 2)
 
         self.save_button = QPushButton("Save Card")
         self.save_button.setObjectName("primary")
         self.save_button.setEnabled(False)
         self.save_button.clicked.connect(self.save_pending)
-        buttons.addWidget(self.save_button, 1)
+        action_buttons.addWidget(self.save_button, 1)
 
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setObjectName("danger")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_pending)
-        buttons.addWidget(self.cancel_button, 1)
+        action_buttons.addWidget(self.cancel_button, 1)
+
+        buttons.addLayout(action_buttons)
         panel_layout.addLayout(buttons)
 
-        self.hotkey_label = QLabel("Hotkeys: Space = Scan · Y = Save · N = Cancel · F = Normal/Foil · +/− = Zoom")
+        self.hotkey_label = QLabel()
         self.hotkey_label.setStyleSheet("color:#bdbdbd; font-size:14px;")
+        self.update_hotkey_label()
         panel_layout.addWidget(self.hotkey_label)
 
-        self.connection_label = QLabel()
-        self.connection_label.setStyleSheet("color:#9ad8b8; font-size:14px;")
-        panel_layout.addWidget(self.connection_label)
-        root.addWidget(panel)
+        debug_controls = QHBoxLayout()
+        self.debug_mode_checkbox = QCheckBox("Debug mode")
+        self.debug_mode_checkbox.setToolTip(
+            "Show timestamped scanner/server diagnostics. Passwords, cookies, and CSRF tokens are never logged."
+        )
+        self.debug_mode_checkbox.setChecked(
+            self.camera_settings.value("debug_mode", False, type=bool)
+        )
+        # This checkbox is mouse-operated; letting it retain keyboard focus
+        # makes Space toggle Debug instead of invoking the configured Scan key.
+        self.debug_mode_checkbox.setFocusPolicy(Qt.NoFocus)
+        self.debug_mode_checkbox.toggled.connect(self.on_debug_mode_changed)
+        debug_controls.addWidget(self.debug_mode_checkbox)
+        debug_controls.addStretch(1)
+        self.copy_debug_button = QPushButton("Copy debug log")
+        self.copy_debug_button.clicked.connect(self.copy_debug_log)
+        debug_controls.addWidget(self.copy_debug_button)
+        self.clear_debug_button = QPushButton("Clear debug log")
+        self.clear_debug_button.clicked.connect(
+            lambda: self.debug_log_view.clear()
+        )
+        debug_controls.addWidget(self.clear_debug_button)
+        panel_layout.addLayout(debug_controls)
+
+        self.debug_log_view = QPlainTextEdit()
+        self.debug_log_signal.connect(
+            self._append_debug_log_gui,
+            Qt.QueuedConnection,
+        )
+        self.debug_log_view.setReadOnly(True)
+        self.debug_log_view.setMaximumBlockCount(500)
+        self.debug_log_view.setPlaceholderText(
+            "Enable Debug mode, then retry sign-in. Redacted request/response details will appear here."
+        )
+        self.debug_log_view.setStyleSheet("")
+        self.debug_log_view.setMaximumHeight(150)
+        self.debug_log_view.setVisible(self.debug_mode_checkbox.isChecked())
+        # A draggable splitter gives the camera workspace and Card Review
+        # independent responsive widths while preserving the full-height sidebar.
+        left_column = QWidget()
+        left_layout = QVBoxLayout(left_column)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(10)
+        left_layout.addLayout(scan_workspace, 3)
+        left_layout.addWidget(panel, 2)
+
+        self.workspace_splitter = QSplitter(Qt.Horizontal)
+        self.workspace_splitter.setObjectName("workspaceSplitter")
+        self.workspace_splitter.setHandleWidth(7)
+        self.workspace_splitter.setChildrenCollapsible(False)
+        self.workspace_splitter.addWidget(left_column)
+        self.workspace_splitter.addWidget(review_panel)
+        self.workspace_splitter.setStretchFactor(0, 5)
+        self.workspace_splitter.setStretchFactor(1, 2)
+        self.workspace_splitter.setSizes([980, 400])
+        root.addWidget(self.workspace_splitter, 1)
+        root.addWidget(self.debug_log_view)
+
+        eng.set_debug_mode(
+            self.debug_mode_checkbox.isChecked(),
+            self.append_debug_log,
+        )
+        if self.debug_mode_checkbox.isChecked():
+            for entry in eng.get_debug_history():
+                self.append_debug_log(entry)
+            self.append_debug_log(
+                f"Debug mode enabled; active server={eng._safe_debug_url(eng.SERVER_URL) if eng.SERVER_URL else 'local-only'}; "
+                f"saved session present={bool(eng.SESSION_AUTHENTICATED)}"
+            )
 
         self.refresh_people()
         self.update_connection_status()
@@ -626,6 +1212,8 @@ class ScannerWindow(QMainWindow):
         self.capture = None
         self.latest_frame = None
         self.latest_warped = None
+        if hasattr(self, "video_label"):
+            self.video_label.set_frame_pixmap(QPixmap())
 
     def refresh_cameras(self):
         """Refresh available V4L2 nodes and restore the last usable selection."""
@@ -669,10 +1257,13 @@ class ScannerWindow(QMainWindow):
         source = str(source).strip()
         if not source:
             return False
+        self.debug_event(f"Opening camera source {source}")
         self.release_camera()
+        self.video_label.reset_view()
 
         capture = eng.open_camera(source)
         if not capture.isOpened():
+            self.debug_event(f"Camera open failed for {source}")
             capture.release()
             self.set_status(
                 f"Could not open {source}. Check that the device is a capture camera and is not in use."
@@ -690,6 +1281,7 @@ class ScannerWindow(QMainWindow):
             time.sleep(0.08)
 
         if frame is None:
+            self.debug_event(f"Camera opened but returned no frames: {source}")
             capture.release()
             self.set_status(
                 f"{source} opened but did not deliver video frames. Try another camera or refresh the list."
@@ -706,8 +1298,107 @@ class ScannerWindow(QMainWindow):
         self.latest_warped = None
         self.show_cv_frame(frame)
         self.scan_button.setEnabled(self.pending_card is None)
+        self.debug_event(f"Camera ready: {source}; first frame={frame.shape[1]}x{frame.shape[0]}")
         self.set_status(f"Camera ready: {self.camera_combo.currentText()}")
         return True
+
+    def append_debug_log(self, message):
+        """Thread-safe diagnostic callback; never touches a widget directly."""
+        self.debug_log_signal.emit(str(message or ""))
+
+    def _append_debug_log_gui(self, message):
+        """Append diagnostics only on the Qt GUI thread."""
+        timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
+        self.debug_log_view.appendPlainText(f"{timestamp}  {message}")
+
+    def copy_debug_log(self):
+        QApplication.clipboard().setText(self.debug_log_view.toPlainText())
+        self.set_status("Debug log copied to clipboard. Review it before sharing.")
+
+    def debug_event(self, message):
+        eng.debug_event(message)
+
+    def on_debug_mode_changed(self, enabled):
+        self.camera_settings.setValue("debug_mode", bool(enabled))
+        self.debug_log_view.setVisible(bool(enabled))
+        eng.set_debug_mode(bool(enabled), self.append_debug_log if enabled else None)
+        if enabled:
+            self.debug_event(
+                f"Debug mode enabled; active server={eng.SERVER_URL or 'local-only'}; "
+                f"authenticated={eng.server_authenticated()}; "
+                f"camera={self.selected_camera_source or 'not selected'}"
+            )
+        else:
+            self.debug_log_view.appendPlainText(
+                f"{datetime.now().astimezone().strftime('%H:%M:%S')}  Debug mode disabled."
+            )
+
+    def apply_server_selection(self):
+        """Switch servers without crossing login sessions or replaying another server's queue."""
+        if self.scan_busy or self.pending_card is not None or self.review_active:
+            self.set_status("Save or cancel the current card review before switching servers.")
+            return
+
+        requested = self.server_combo.currentText().strip()
+        self.debug_event(
+            f"Use Server clicked; requested URL={eng._safe_debug_url(requested) if requested else 'local-only'}"
+        )
+        self.use_server_button.setEnabled(False)
+        self.set_status("Switching CardScanner server…")
+        QApplication.processEvents()
+        try:
+            result = eng.configure_server_url(requested, restore_session=True)
+            self.debug_event(
+                f"Server selection result: active={eng._safe_debug_url(eng.SERVER_URL) if eng.SERVER_URL else 'local-only'}; "
+                f"session restored={result.get('authenticated')}; "
+                f"session restore result={result.get('session_restore', {}).get('error', 'valid')}"
+            )
+        except ValueError as exc:
+            self.set_status(f"Invalid server URL: {exc}")
+            self.use_server_button.setEnabled(True)
+            return
+        except Exception as exc:
+            traceback.print_exc()
+            self.set_status(f"Could not switch CardScanner server: {exc}")
+            self.use_server_button.setEnabled(True)
+            return
+
+        active_url = eng.SERVER_URL
+        self.camera_settings.setValue("server_url", active_url)
+        profiles = self.camera_settings.value("server_urls", [])
+        if isinstance(profiles, str):
+            profiles = [profiles]
+        if active_url:
+            profiles = [active_url] + [
+                str(value) for value in (profiles or [])
+                if str(value).strip() and str(value).strip() != active_url
+            ]
+            profiles = profiles[:10]
+            self.camera_settings.setValue("server_urls", profiles)
+        self.server_combo.blockSignals(True)
+        self.server_combo.clear()
+        for value in profiles or []:
+            self.server_combo.addItem(str(value))
+        self.server_combo.setEditText(active_url)
+        self.server_combo.blockSignals(False)
+
+        self.refresh_people()
+        self.update_connection_status()
+        if not active_url:
+            self.set_status("Local-only mode selected. Scans will stay on this computer.")
+        elif eng.server_authenticated():
+            queued = eng.flush_pending_queue()
+            self.set_status(
+                f"Connected to {active_url} as {eng.SESSION_USERNAME}. "
+                f"{queued} pending scan(s) uploaded for this server."
+            )
+            if eng.DATA_SYNC_ON_STARTUP:
+                self.sync_server_data()
+        else:
+            self.set_status(
+                f"Server selected: {active_url}. Sign in to use your account-scoped collection."
+            )
+        self.use_server_button.setEnabled(True)
 
     def authenticate_server(self):
         """Sign in/out using a normal CardScanner account, never a shared key."""
@@ -721,22 +1412,110 @@ class ScannerWindow(QMainWindow):
         if not eng.SERVER_URL:
             self.set_status("Set MTG_SERVER_URL in scanner.env.fish before signing in.")
             return
-        username, accepted = QInputDialog.getText(
-            self, "Sign in to CardScanner", "Username:"
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Sign in to CardScanner")
+        dialog.setFixedWidth(440)
+        dialog.setModal(True)
+        dialog.setStyleSheet("""
+            QDialog { background:#1a1a1a; color:#f1f1f1; }
+            QLabel { color:#f1f1f1; font-size:14px; }
+            QLineEdit {
+                min-height:40px;
+                padding:5px 10px;
+                border:1px solid #454545;
+                border-radius:6px;
+                background:#242424;
+                color:#f1f1f1;
+                font-size:15px;
+            }
+            QPushButton {
+                min-height:38px;
+                padding:0 16px;
+                border:1px solid #454545;
+                border-radius:6px;
+                background:#242424;
+                color:#f1f1f1;
+            }
+        """)
+
+        dialog_layout = QVBoxLayout(dialog)
+        dialog_layout.setContentsMargins(22, 20, 22, 18)
+        dialog_layout.setSpacing(10)
+
+        intro = QLabel("Enter your CardScanner account credentials.")
+        intro.setWordWrap(True)
+        dialog_layout.addWidget(intro)
+
+        dialog_layout.addWidget(QLabel("Username"))
+        username_edit = QLineEdit()
+        username_edit.setPlaceholderText("CardScanner username")
+        username_edit.setClearButtonEnabled(True)
+        dialog_layout.addWidget(username_edit)
+
+        dialog_layout.addWidget(QLabel("Password"))
+        password_edit = QLineEdit()
+        password_edit.setPlaceholderText("Password")
+        password_edit.setEchoMode(QLineEdit.Password)
+        password_row = QHBoxLayout()
+        password_row.setSpacing(6)
+        password_row.addWidget(password_edit, 1)
+        password_eye_button = QPushButton("👁")
+        password_eye_button.setCheckable(True)
+        password_eye_button.setFixedWidth(54)
+        password_eye_button.setToolTip("Show password")
+        password_eye_button.toggled.connect(
+            lambda visible: (
+                password_edit.setEchoMode(
+                    QLineEdit.Normal if visible else QLineEdit.Password
+                ),
+                password_eye_button.setText("🙈" if visible else "👁"),
+                password_eye_button.setToolTip(
+                    "Hide password" if visible else "Show password"
+                ),
+            )
         )
-        if not accepted or not username.strip():
-            return
-        password, accepted = QInputDialog.getText(
-            self, "Sign in to CardScanner", "Password:", QLineEdit.Password
+        password_row.addWidget(password_eye_button)
+        dialog_layout.addLayout(password_row)
+
+        dialog_buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel
         )
-        if not accepted or not password:
+        dialog_buttons.button(QDialogButtonBox.Ok).setText("Sign in")
+        dialog_buttons.accepted.connect(dialog.accept)
+        dialog_buttons.rejected.connect(dialog.reject)
+        dialog_layout.addWidget(dialog_buttons)
+
+        username_edit.returnPressed.connect(password_edit.setFocus)
+        password_edit.returnPressed.connect(dialog.accept)
+        username_edit.setFocus()
+
+        if dialog.exec() != QDialog.Accepted:
             return
 
+        username = username_edit.text().strip()
+        password = password_edit.text()
+
+        if not username or not password:
+            self.set_status("Enter both your CardScanner username and password.")
+            return
+
+        self.debug_event(
+            f"Sign-in dialog submitted; selected server={eng._safe_debug_url(eng.SERVER_URL)}"
+        )
         self.auth_button.setEnabled(False)
         self.set_status("Signing in to CardScanner…")
         QApplication.processEvents()
+        self.debug_event(
+            f"Sign-in submitted to {eng._safe_debug_url(eng.SERVER_URL)}; username value redacted"
+        )
         result = eng.login_to_server(username, password)
         password = ""
+        password_edit.clear()
+        self.debug_event(
+            f"Sign-in result: success={result.get('success')}; "
+            f"username={result.get('username', '<none>') if result.get('success') else '<not authenticated>'}; "
+            f"error={result.get('error', '')}"
+        )
         if not result.get("success"):
             self.set_status(f"Sign-in failed: {result.get('error', 'Unknown authentication error')}")
             self.auth_button.setEnabled(True)
@@ -759,14 +1538,26 @@ class ScannerWindow(QMainWindow):
             self.set_status("Save or cancel the pending card before synchronizing scanner data.")
             return
         self.sync_data_button.setEnabled(False)
-        self.set_status("Checking production data manifest and downloading any changes…")
+        self.debug_event(
+            f"Catalog sync started for {eng._safe_debug_url(eng.SERVER_URL)}"
+        )
+        self.set_status("Checking selected server data manifest and downloading any changes…")
         QApplication.processEvents()
         try:
             result = eng.sync_server_data()
+            self.debug_event(
+                f"Catalog sync finished: success={result.get('success')}; "
+                f"downloaded={result.get('downloaded', [])}; errors={result.get('errors', [])}; "
+                f"error={result.get('error', '')}"
+            )
             changed = result.get("downloaded", [])
             errors = result.get("errors", [])
             if changed:
                 loaded = eng.load_local_data()
+                self.debug_event(
+                    f"Downloaded catalog reload success={bool(loaded)}; "
+                    f"database_exists={os.path.isfile(eng.DB_NAME)}"
+                )
                 if not loaded:
                     self.set_status(
                         "Data downloaded, but the local card catalog could not be loaded. "
@@ -817,32 +1608,34 @@ class ScannerWindow(QMainWindow):
             self.update_connection_status()
 
     def refresh_people(self):
-        current_person = self.owner_combo.currentData() if hasattr(self, "owner_combo") else None
-        current_name = self.owner_combo.currentText() if hasattr(self, "owner_combo") else ""
+        """Resolve exactly the person linked to the signed-in account.
+
+        Admin/manager accounts may be offered several authorized people by the API.
+        The desktop scanner deliberately selects only the record whose account_id
+        matches the authenticated username; it never lets the operator scan for
+        another person.
+        """
         options = fetch_scanner_options()
         self.scanner_options_endpoint_ok = bool(options.get("options_endpoint_ok"))
         self.people_options = options.get("people", [])
-        self.owner_combo.blockSignals(True)
-        self.owner_combo.clear()
-        for person in self.people_options:
-            name = str(person.get("name") or "Unknown person")
-            account = str(person.get("account_name") or "").strip()
-            label = f"{name} · {account}" if account else name
-            self.owner_combo.addItem(label, person)
-        restored_index = -1
-        for index in range(self.owner_combo.count()):
-            person = self.owner_combo.itemData(index) or {}
-            if current_person and (
-                (current_person.get("id") is not None and person.get("id") == current_person.get("id"))
-                or (person.get("name") == current_person.get("name") and person.get("account_id") == current_person.get("account_id"))
-            ):
-                restored_index = index
-                break
-            if not current_person and self.owner_combo.itemText(index) == current_name:
-                restored_index = index
-        if restored_index >= 0:
-            self.owner_combo.setCurrentIndex(restored_index)
-        self.owner_combo.blockSignals(False)
+        self.current_person = None
+
+        if not eng.SERVER_URL:
+            # Local-only mode has one owner identity and no person picker.
+            self.current_person = {
+                "id": None,
+                "name": LOCAL_OWNER_FALLBACK[0],
+                "account_id": None,
+                "account_name": None,
+            }
+        elif eng.server_authenticated():
+            username = str(eng.SESSION_USERNAME or "").strip()
+            own_people = [
+                person for person in self.people_options
+                if str(person.get("account_id") or "").strip().casefold() == username.casefold()
+            ]
+            if len(own_people) == 1:
+                self.current_person = own_people[0]
 
         current_location = self.location_combo.currentData() if hasattr(self, "location_combo") else None
         current_location_name = self.location_combo.currentText() if hasattr(self, "location_combo") else ""
@@ -861,60 +1654,810 @@ class ScannerWindow(QMainWindow):
                 break
             if not current_location and self.location_combo.itemText(index) == current_location_name:
                 self.location_combo.setCurrentIndex(index)
-        # Preserve a user-entered location label even if it has not appeared in
-        # inventory before and therefore is not returned by the options endpoint.
+        # Preserve user-entered storage labels that have not appeared in inventory yet.
         if not current_location and current_location_name.strip() and current_location_name.strip().casefold() != "server default / none":
             if self.location_combo.findText(current_location_name, Qt.MatchFixedString) < 0:
                 self.location_combo.setEditText(current_location_name)
         self.location_combo.blockSignals(False)
 
-        selected = self.owner_combo.currentData() or {}
-        detail = selected.get("name") or self.owner_combo.currentText() or "no person selected"
-        if selected.get("account_name"):
-            detail += f" ({selected['account_name']})"
-        location_note = f" · {len(options.get('locations', []))} location(s)" if options.get("locations") else " · server-default location"
+        location_note = (
+            f" · {len(options.get('locations', []))} location(s)"
+            if options.get("locations") else " · server-default location"
+        )
         if options.get("requires_sign_in"):
-            self.set_status("Sign in to CardScanner to load your account collections and scan permissions.")
-        elif not options.get("options_endpoint_ok") and eng.SERVER_URL and eng.server_authenticated():
-            self.set_status("CardScanner account is signed in, but scanner options could not be loaded.")
+            self.set_status("Sign in to CardScanner to scan into your own collection.")
+        elif eng.SERVER_URL and not options.get("options_endpoint_ok"):
+            self.set_status("CardScanner account is signed in, but account scanner options could not be loaded.")
+        elif eng.SERVER_URL and self.current_person is None:
+            self.set_status(
+                f"Account '{eng.SESSION_USERNAME}' is not mapped to exactly one active person. "
+                "Ask the administrator to map your account before saving scans."
+            )
         else:
-            self.set_status(f"Scanner options refreshed — storing scans for {detail}{location_note}.")
+            detail = self.current_person.get("name") if self.current_person else "your local collection"
+            self.set_status(f"Scanner identity: {detail}{location_note}. Cards can only be saved to this collection.")
+
+        if hasattr(self, "save_button"):
+            self.update_review_save_state()
 
     def update_connection_status(self):
         if eng.SERVER_URL and eng.SESSION_AUTHENTICATED:
             self.auth_button.setText("Sign out")
             self.auth_button.setEnabled(True)
-            self.connection_label.setText(
-                f"CardScanner account: {eng.SESSION_USERNAME} · {eng.SERVER_URL} · offline queue enabled"
-            )
-            self.connection_label.setStyleSheet("color:#9ad8b8; font-size:14px;")
+            if self.current_person:
+                self.connection_light.setStyleSheet(
+                    "color:#36d399; font-size:18px; border:0;"
+                )
+                self.connection_light.setToolTip(
+                    f"Connected to {eng.SERVER_URL} as {eng.SESSION_USERNAME} · "
+                    f"collection: {self.current_person.get('name')}"
+                )
+            else:
+                self.connection_light.setStyleSheet(
+                    "color:#f2c45a; font-size:18px; border:0;"
+                )
+                self.connection_light.setToolTip(
+                    f"Signed in to {eng.SERVER_URL}, but no personal collection mapping is available."
+                )
         elif eng.SERVER_URL:
             self.auth_button.setText("Sign in to CardScanner")
             self.auth_button.setEnabled(True)
-            self.connection_label.setText(f"Not signed in: {eng.SERVER_URL}")
-            self.connection_label.setStyleSheet("color:#e5c98c; font-size:14px;")
+            self.connection_light.setStyleSheet(
+                "color:#f2c45a; font-size:18px; border:0;"
+            )
+            self.connection_light.setToolTip(
+                f"Server selected but not signed in: {eng.SERVER_URL}"
+            )
         else:
             self.auth_button.setText("Server not configured")
             self.auth_button.setEnabled(False)
-            self.connection_label.setText("Local mode: scans stay on this computer")
-            self.connection_label.setStyleSheet("color:#c4c4c4; font-size:14px;")
+            self.connection_light.setStyleSheet(
+                "color:#8291a7; font-size:18px; border:0;"
+            )
+            self.connection_light.setToolTip(
+                "Local-only mode. Scans stay on this computer."
+            )
+
+        self.update_profile_button()
+
+    def _make_profile_avatar_icon(self, username):
+        """Draw the same initial-based gradient avatar used by the web header."""
+        initial = (str(username or "").strip()[:1] or "?").upper()
+        avatar = QPixmap(64, 64)
+        avatar.fill(Qt.transparent)
+        painter = QPainter(avatar)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        gradient = QLinearGradient(0, 0, 64, 64)
+        gradient.setColorAt(0.0, QColor("#287c95"))
+        gradient.setColorAt(1.0, QColor("#31518d"))
+        painter.setBrush(gradient)
+        painter.setPen(QColor(255, 255, 255, 46))
+        painter.drawEllipse(2, 2, 60, 60)
+        painter.setPen(QColor("#f4fbff"))
+        painter.setFont(QFont("Sans Serif", 25, QFont.Weight.ExtraBold))
+        painter.drawText(avatar.rect(), Qt.AlignmentFlag.AlignCenter, initial)
+        painter.end()
+        return QIcon(avatar)
+
+    def update_profile_button(self):
+        """Keep the top-bar avatar and account menu in sync with session state."""
+        if not hasattr(self, "profile_button"):
+            return
+
+        if eng.SERVER_URL and eng.SESSION_AUTHENTICATED:
+            username = str(eng.SESSION_USERNAME or "").strip() or "CardScanner user"
+            self.profile_button.setText(username)
+            self.profile_button.setIcon(self._make_profile_avatar_icon(username))
+            self.profile_button.setToolTip(f"Signed in as {username}. Open account actions.")
+            self.profile_identity_action.setText(f"Signed in as {username}")
+            self.profile_auth_action.setText("Sign out")
+            self.profile_auth_action.setEnabled(True)
+        elif eng.SERVER_URL:
+            self.profile_button.setText("Not signed in")
+            self.profile_button.setIcon(self._make_profile_avatar_icon("?"))
+            self.profile_button.setToolTip("No CardScanner account is signed in. Open account actions.")
+            self.profile_identity_action.setText("No account signed in")
+            self.profile_auth_action.setText("Sign in to CardScanner")
+            self.profile_auth_action.setEnabled(True)
+        else:
+            self.profile_button.setText("Local only")
+            self.profile_button.setIcon(self._make_profile_avatar_icon("L"))
+            self.profile_button.setToolTip("Local-only mode. No CardScanner server account is selected.")
+            self.profile_identity_action.setText("Local-only mode")
+            self.profile_auth_action.setText("Sign in unavailable")
+            self.profile_auth_action.setEnabled(False)
 
     def set_status(self, text):
         self.status_text = str(text)
         self.status_label.setText(self.status_text)
 
+    def review_fields_match_pending(self):
+        """Only permit saving when editable identification fields still match the selected printing."""
+        if not self.pending_card:
+            return False
+        expected_name = str(self.pending_card.get("name") or "").strip().casefold()
+        expected_set = str(self.pending_card.get("set") or "").strip().upper()
+        expected_number = str(self.pending_card.get("collector_number") or "").strip().casefold()
+        return (
+            self.review_name_edit.text().strip().casefold() == expected_name
+            and self.review_set_edit.text().strip().upper() == expected_set
+            and self.review_collector_edit.text().strip().casefold() == expected_number
+        )
+
+    def update_review_save_state(self):
+        if not hasattr(self, "save_button"):
+            return
+        identity_ready = bool(self.current_person)
+        if eng.SERVER_URL:
+            identity_ready = bool(
+                identity_ready
+                and eng.server_authenticated()
+                and str((self.current_person or {}).get("account_id") or "").strip().casefold()
+                    == str(eng.SESSION_USERNAME or "").strip().casefold()
+                and (self.current_person or {}).get("id") is not None
+            )
+        fields_match = self.review_fields_match_pending()
+        self.save_button.setEnabled(bool(self.review_active and identity_ready and fields_match))
+        if self.review_active and self.pending_card and not fields_match:
+            self.review_detail_label.setText(
+                "The edited name, set, or collector number no longer matches the selected printing. "
+                "Choose the correct printing from the inline results before saving."
+            )
+        elif self.review_active and self.pending_card and not identity_ready:
+            self.review_detail_label.setText(
+                "The current CardScanner account has no unique self-collection mapping. "
+                "Saving is disabled until the account is mapped."
+            )
+
+    def on_review_fields_changed(self, _value=None):
+        if getattr(self, "review_active", False):
+            self.update_review_save_state()
+        self.schedule_review_search()
+
+    def on_review_quantity_changed(self, value):
+        self.pending_quantity = max(1, int(value))
+
+    def open_settings_dialog(self):
+        """Open server selection, account authentication, and catalog sync settings."""
+        if self.server_combo.count() == 0 and eng.SERVER_URL:
+            self.server_combo.addItem(eng.SERVER_URL)
+        self.server_combo.setEditText(eng.SERVER_URL or self.server_combo.currentText())
+        self.update_connection_status()
+        self.settings_dialog.exec()
+
+    def update_hotkey_label(self):
+        names = {
+            "scan": "Scan",
+            "save": "Save",
+            "cancel": "Cancel",
+            "finish": "Normal/Foil",
+        }
+        parts = [
+            f"{self.hotkeys.get(key, default)} = {names[key]}"
+            for key, default in (
+                ("scan", "Space"), ("save", "Y"),
+                ("cancel", "N"), ("finish", "F"),
+            )
+        ]
+        self.hotkey_label.setText(
+            "Hotkeys: " + " · ".join(parts)
+            + " · Mouse wheel = Zoom · Drag = Pan · Double-click = Reset view"
+        )
+        if hasattr(self, "scan_button"):
+            self.scan_button.setText(
+                f"Scan Card  [{self.hotkeys.get('scan', 'Space')}]"
+            )
+
+    def _sequence_for_hotkey(self, binding):
+        text = str(binding or "").strip()
+        if text.casefold() in {"space", "spacebar"}:
+            return QKeySequence(Qt.Key_Space)
+        if text.casefold() in {"enter", "return"}:
+            return QKeySequence(Qt.Key_Return)
+        if text.casefold() in {"esc", "escape"}:
+            return QKeySequence(Qt.Key_Escape)
+        return QKeySequence.fromString(text, QKeySequence.PortableText)
+
+    def _event_hotkey_text(self, event):
+        # PySide6 exposes Qt 6 keyboard modifiers as an enum with an integer
+        # .value; int(enum) is not supported by all supported PySide6 builds.
+        modifiers = event.modifiers()
+        modifier_bits = int(getattr(modifiers, "value", modifiers))
+        sequence = QKeySequence(int(event.key()) | modifier_bits)
+        return sequence.toString(QKeySequence.PortableText).casefold()
+
+    def eventFilter(self, watched, event):
+        """Handle scanner shortcuts before focused widgets receive their key events."""
+        if event.type() == QEvent.KeyRelease:
+            if self._event_hotkey_text(event) == self.hotkeys["scan"].casefold():
+                self.space_latched = False
+            return super().eventFilter(watched, event)
+
+        if event.type() != QEvent.KeyPress:
+            return super().eventFilter(watched, event)
+
+        # Dialogs and text-entry controls keep normal keyboard behavior,
+        # including native key auto-repeat while the user is typing.
+        if QApplication.activeModalWidget() is not None:
+            return super().eventFilter(watched, event)
+
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QPlainTextEdit, QKeySequenceEdit)):
+            return super().eventFilter(watched, event)
+        if isinstance(focus, QComboBox) and focus.isEditable():
+            return super().eventFilter(watched, event)
+
+        # Do not let a held scanner key repeat scans or other actions.
+        if event.isAutoRepeat():
+            return True
+
+        key_text = self._event_hotkey_text(event)
+        key = event.key()
+
+        if key_text == self.hotkeys["scan"].casefold():
+            # A single physical key press can start at most one scan.
+            if self.space_latched or self.scan_busy or self.review_active:
+                self.space_latched = True
+                return True
+            if time.monotonic() < self.scan_block_until:
+                self.space_latched = True
+                return True
+
+            self.space_latched = True
+            print("[HOTKEY] scan key handler activated", flush=True)
+            self.debug_event("Scan shortcut activated.")
+            self.scan_card()
+            return True
+
+        if (
+            key_text == self.hotkeys["save"].casefold()
+            or key in (Qt.Key_Return, Qt.Key_Enter)
+        ):
+            if self.pending_card is not None:
+                print("[HOTKEY] save key handler activated", flush=True)
+                self.debug_event("Save shortcut activated.")
+                self.save_pending()
+                return True
+
+        if key_text == self.hotkeys["cancel"].casefold():
+            if self.pending_card is not None or self.review_active:
+                print("[HOTKEY] cancel key handler activated", flush=True)
+                self.debug_event("Cancel shortcut activated.")
+                self.cancel_pending()
+                return True
+
+        if key_text == self.hotkeys["finish"].casefold():
+            if self.pending_card is None and not self.scan_busy:
+                print("[HOTKEY] finish key handler activated", flush=True)
+                self.debug_event("Normal/Foil shortcut activated.")
+                next_index = 1 if not self.is_foil_mode else 0
+                self.finish_combo.setCurrentIndex(next_index)
+                return True
+
+        return super().eventFilter(watched, event)
+
+    def open_hotkey_settings(self):
+        """Edit single-key bindings and persist them in QSettings."""
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Keyboard Shortcuts")
+        dialog.setMinimumWidth(480)
+        dialog.setStyleSheet(
+            "QDialog { background:#09111f; color:#e9f2ff; } "
+            "QLabel { color:#e9f2ff; }"
+        )
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(
+            "Click a field and press a single key. Each action must use a different key."
+        ))
+
+        labels = {
+            "scan": "Scan card",
+            "save": "Save card",
+            "cancel": "Cancel review",
+            "finish": "Toggle Normal / Foil",
+        }
+        editors = {}
+        for action, label_text in labels.items():
+            row = QHBoxLayout()
+            row.addWidget(QLabel(label_text), 1)
+            editor = QKeySequenceEdit(QKeySequence(self.hotkeys[action]))
+            editor.setMaximumSequenceLength(1)
+            editor.setMinimumWidth(180)
+            editors[action] = editor
+            row.addWidget(editor)
+            layout.addLayout(row)
+
+        def reset_defaults():
+            defaults = {"scan": "Space", "save": "Y", "cancel": "N", "finish": "F"}
+            for action, editor in editors.items():
+                editor.setKeySequence(QKeySequence(defaults[action]))
+
+        reset_button = QPushButton("Restore defaults")
+        reset_button.clicked.connect(reset_defaults)
+        layout.addWidget(reset_button)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        layout.addWidget(buttons)
+
+        def apply_shortcuts():
+            values = {
+                action: editor.keySequence().toString(QKeySequence.PortableText)
+                for action, editor in editors.items()
+            }
+            if any(not value for value in values.values()):
+                QMessageBox.warning(dialog, "Invalid shortcuts", "Every action needs a key.")
+                return
+            normalized = [value.casefold() for value in values.values()]
+            if len(set(normalized)) != len(normalized):
+                QMessageBox.warning(
+                    dialog, "Duplicate shortcuts",
+                    "Each action must have a different key. Change the duplicate binding and try again."
+                )
+                return
+            self.hotkeys = values
+            for action, value in values.items():
+                self.camera_settings.setValue(f"hotkey_{action}", value)
+            self.update_hotkey_label()
+            dialog.accept()
+
+        buttons.accepted.connect(apply_shortcuts)
+        buttons.rejected.connect(dialog.reject)
+        dialog.exec()
+
+    def open_expanded_review_image(self):
+        pixmap = getattr(self.review_image_label, "source_pixmap", QPixmap())
+        if pixmap is None or pixmap.isNull():
+            return
+        captured = getattr(self, "captured_card_pixmap", QPixmap())
+        if (
+            not captured.isNull()
+            and not pixmap.isNull()
+            and captured.cacheKey() == pixmap.cacheKey()
+        ):
+            # During OCR the review thumbnail is the captured image itself;
+            # avoid showing that same image twice until a printing is selected.
+            captured = QPixmap()
+        dialog = ExpandedCardImageDialog(pixmap, captured, self)
+        dialog.exec()
+
+    def show_review_card_image(self, card):
+        """Load the selected Scryfall printing artwork into the review panel."""
+        sid = str((card or {}).get("id") or "").strip()
+        if not sid:
+            captured = getattr(self, "captured_card_pixmap", QPixmap())
+            if not captured.isNull():
+                self.review_image_label.setText("")
+                self.review_image_label.set_source_pixmap(captured)
+            else:
+                self.review_image_label.set_source_pixmap(QPixmap())
+                self.review_image_label.setText("No matched printing yet")
+            return
+        if sid in self.review_image_cache:
+            pix = self.review_image_cache[sid]
+            self.review_image_label.setText("")
+            self.review_image_label.set_source_pixmap(pix)
+            return
+
+        image_url = (card or {}).get("image_url")
+        if not image_url:
+            try:
+                cached = eng._read_scryfall_cache()
+                for prints in cached.values():
+                    if not isinstance(prints, list):
+                        continue
+                    found = next(
+                        (item for item in prints if isinstance(item, dict) and str(item.get("id") or "") == sid),
+                        None,
+                    )
+                    if found:
+                        image_url = found.get("image_url")
+                        if image_url:
+                            break
+            except Exception:
+                image_url = None
+        if not image_url:
+            try:
+                scryfall_card = eng._request_scryfall_card(sid)
+                uris = scryfall_card.get("image_uris") or {}
+                image_url = uris.get("normal") or uris.get("large")
+            except Exception as exc:
+                print(f"[REVIEW IMAGE] Could not retrieve printing {sid}: {exc}")
+
+        if not image_url:
+            self.review_image_label.set_source_pixmap(QPixmap())
+            self.review_image_label.setText("Printing image unavailable")
+            return
+        try:
+            response = requests.get(
+                image_url,
+                headers={"User-Agent": eng.SCRYFALL_USER_AGENT},
+                timeout=eng.SCRYFALL_TIMEOUT,
+            )
+            response.raise_for_status()
+            pix = QPixmap()
+            if not pix.loadFromData(response.content):
+                raise RuntimeError("Downloaded printing image could not be decoded")
+            self.review_image_cache[sid] = pix
+            self.review_image_label.setText("")
+            self.review_image_label.set_source_pixmap(pix)
+        except Exception as exc:
+            print(f"[REVIEW IMAGE] Could not load printing image {sid}: {exc}")
+            self.review_image_label.set_source_pixmap(QPixmap())
+            self.review_image_label.setText("Printing image unavailable")
+
+    def populate_review_panel(
+        self, card=None, *, name_guess="", ocr_score=0.0,
+        use_printing_metadata=False, ocr_set_guess=None, ocr_collector_guess=None,
+    ):
+        self.review_active = True
+        if ocr_set_guess is None:
+            ocr_set_guess = str(getattr(eng, "LAST_OCR_SET_GUESS", "") or "").strip().upper()
+        else:
+            ocr_set_guess = str(ocr_set_guess or "").strip().upper()
+        if ocr_collector_guess is None:
+            ocr_collector_guess = str(getattr(eng, "LAST_OCR_COLLECTOR_GUESS", "") or "").strip()
+        else:
+            ocr_collector_guess = str(ocr_collector_guess or "").strip()
+
+        self.review_name_edit.blockSignals(True)
+        self.review_set_edit.blockSignals(True)
+        self.review_collector_edit.blockSignals(True)
+        field_name = (card or {}).get("name") if use_printing_metadata else (name_guess or (card or {}).get("name"))
+        field_set = (card or {}).get("set") if use_printing_metadata else (ocr_set_guess or (card or {}).get("set"))
+        field_collector = (
+            (card or {}).get("collector_number")
+            if use_printing_metadata
+            else (ocr_collector_guess or (card or {}).get("collector_number"))
+        )
+        self.review_name_edit.setText(str(field_name or ""))
+        self.review_set_edit.setText(str(field_set or "").upper())
+        self.review_collector_edit.setText(str(field_collector or ""))
+        self._review_initial_set_value = str(field_set or "").upper()
+        self._review_initial_collector_value = str(field_collector or "")
+        self._review_ocr_set_guess = ocr_set_guess
+        self._review_ocr_collector_guess = ocr_collector_guess
+        self.review_name_edit.blockSignals(False)
+        self.review_set_edit.blockSignals(False)
+        self.review_collector_edit.blockSignals(False)
+
+        score_text = f"{float(ocr_score):.0f}% name confidence" if ocr_score else "name confidence unavailable"
+        ocr_parts = [f"name: {name_guess or 'unreadable'}", f"set: {ocr_set_guess or 'unreadable'}",
+                     f"collector: {ocr_collector_guess or 'unreadable'}"]
+        self.review_ocr_label.setText("OCR best guesses · " + " · ".join(ocr_parts) + f" · {score_text}")
+        if card:
+            self.review_detail_label.setText(
+                f"Candidate printing: {card.get('set') or '?'} #{card.get('collector_number') or '?'} · "
+                f"{card.get('rarity') or 'Rarity unknown'}. Compare with the OCR guesses and confirm."
+            )
+        else:
+            self.review_detail_label.setText(
+                "No printing confirmed yet. Search results below are ranked against the OCR set and collector guesses."
+            )
+        self.show_review_card_image(card)
+        self.change_printing_button.setEnabled(False)
+        self.update_review_save_state()
+        self.schedule_review_search()
+
+    def schedule_review_search(self):
+        if not hasattr(self, "review_search_timer") or not hasattr(self, "review_results"):
+            return
+        self.review_search_timer.stop()
+        self.review_search_timer.start()
+
+    def review_metadata_guesses(self):
+        """Use OCR values until the operator explicitly edits the set/collector fields."""
+        current_set = self.review_set_edit.text().strip().upper()
+        current_collector = self.review_collector_edit.text().strip()
+        if not self.review_active:
+            return current_set, _compact_collector(current_collector)
+
+        initial_set = str(getattr(self, "_review_initial_set_value", "") or "").strip().upper()
+        initial_collector = str(getattr(self, "_review_initial_collector_value", "") or "").strip()
+        ocr_set = str(getattr(self, "_review_ocr_set_guess", "") or "").strip().upper()
+        ocr_collector = str(getattr(self, "_review_ocr_collector_guess", "") or "").strip()
+
+        effective_set = current_set if current_set != initial_set else ocr_set
+        effective_collector = (
+            current_collector
+            if current_collector.casefold() != initial_collector.casefold()
+            else ocr_collector
+        )
+        return effective_set, _compact_collector(effective_collector)
+
+    def update_review_search_results(self):
+        query = self.review_name_edit.text().strip()
+        self.review_results.clear()
+        self.change_printing_button.setEnabled(False)
+        if len(query) < 2:
+            item = QListWidgetItem("Enter at least two characters of the card name.")
+            item.setFlags(Qt.NoItemFlags)
+            self.review_results.addItem(item)
+            return
+
+        set_guess, collector_guess = self.review_metadata_guesses()
+
+        # OCR hints can be incomplete or truncated (for example, 438 read as
+        # 43). Search the strict OCR combination first, but progressively relax
+        # the filters and include the current recognition candidate so a bad
+        # footer read never hides a plausible printing.
+        pending_candidate = getattr(self, "pending_card", None)
+        candidate_matches_name = (
+            isinstance(pending_candidate, dict)
+            and re.sub(r"[^a-z0-9]", "", str(pending_candidate.get("name") or "").casefold())
+            == re.sub(r"[^a-z0-9]", "", query.casefold())
+        )
+        if not candidate_matches_name:
+            pending_candidate = None
+
+        candidate_set = (
+            str(pending_candidate.get("set") or "").strip().upper()
+            if pending_candidate else self.review_set_edit.text().strip().upper()
+        )
+        candidate_collector = (
+            str(pending_candidate.get("collector_number") or "").strip()
+            if pending_candidate else ""
+        )
+        search_queries = eng.build_printing_search_queries(
+            query,
+            ocr_set_code=set_guess,
+            ocr_collector_number=collector_guess,
+            candidate_set_code=candidate_set,
+            candidate_collector_number=candidate_collector,
+        )
+
+        cards_by_key = {}
+        for search_query in search_queries:
+            try:
+                found_cards = search_manual_printings(search_query, 40)
+            except Exception as exc:
+                print(f"[PRINTING SEARCH] Query failed for {search_query!r}: {exc}")
+                continue
+            for card in found_cards:
+                key = str(card.get("id") or "").strip() or (
+                    str(card.get("name") or "").casefold(),
+                    str(card.get("set") or "").casefold(),
+                    str(card.get("collector_number") or "").casefold(),
+                )
+                cards_by_key[key] = card
+
+        # Keep the auto-recognized same-name printing available even if the
+        # catalog search was narrowed by a bad OCR value or a missing export.
+        if pending_candidate:
+            candidate_key = str(pending_candidate.get("id") or "").strip() or (
+                str(pending_candidate.get("name") or "").casefold(),
+                str(pending_candidate.get("set") or "").casefold(),
+                str(pending_candidate.get("collector_number") or "").casefold(),
+            )
+            cards_by_key.setdefault(candidate_key, pending_candidate)
+
+        cards = list(cards_by_key.values())
+        image_distances = eng.score_printing_candidates(
+            getattr(self, "pending_scan_hashes", None), cards
+        )
+
+        def evidence(card):
+            set_code = str(card.get("set") or "").strip().upper()
+            collector = str(card.get("collector_number") or "").strip()
+            set_match = bool(set_guess and set_code == set_guess)
+            number_match = bool(
+                collector_guess and _compact_collector(collector) == collector_guess
+            )
+            metadata_score = 0
+            if set_guess:
+                metadata_score += 12 if set_match else -8
+            if collector_guess:
+                metadata_score += 12 if number_match else -8
+            distance = image_distances.get(str(card.get("id") or ""))
+            visual_score = max(0, 50 - (2 * distance)) if distance is not None else 0
+            return metadata_score + visual_score, metadata_score, distance, set_match, number_match
+
+        candidate_id = str((pending_candidate or {}).get("id") or "").strip()
+
+        def is_recognition_candidate(card):
+            if candidate_id:
+                return str(card.get("id") or "").strip() == candidate_id
+            if not pending_candidate:
+                return False
+            return (
+                str(card.get("name") or "").casefold()
+                == str(pending_candidate.get("name") or "").casefold()
+                and str(card.get("set") or "").casefold()
+                == str(pending_candidate.get("set") or "").casefold()
+                and str(card.get("collector_number") or "").casefold()
+                == str(pending_candidate.get("collector_number") or "").casefold()
+            )
+
+        def sort_key(card):
+            total, metadata, distance, _set_match, _number_match = evidence(card)
+            exact_metadata_match = bool(
+                set_guess and collector_guess and _set_match and _number_match
+            )
+            recognition_candidate = is_recognition_candidate(card)
+            return (
+                0 if exact_metadata_match else 1,
+                0 if recognition_candidate else 1,
+                -total,
+                distance if distance is not None else 65,
+                -metadata,
+                str(card.get("name") or "").casefold(),
+                str(card.get("set") or ""),
+                str(card.get("collector_number") or ""),
+            )
+
+        cards.sort(key=sort_key)
+        if len(cards) > 40:
+            visible_cards = cards[:40]
+            if pending_candidate:
+                candidate_id = str(pending_candidate.get("id") or "").strip()
+                if candidate_id and not any(
+                    str(card.get("id") or "").strip() == candidate_id
+                    for card in visible_cards
+                ):
+                    visible_cards[-1] = pending_candidate
+                    visible_cards.sort(key=sort_key)
+            cards = visible_cards
+        if not cards:
+            item = QListWidgetItem(
+                "No printing matches. Try correcting the name or searching again."
+            )
+            item.setFlags(Qt.NoItemFlags)
+            self.review_results.addItem(item)
+            return
+
+        self.review_result_scores = {}
+        for card in cards:
+            total, _metadata, distance, set_match, number_match = evidence(card)
+            set_code = str(card.get("set") or "?").upper()
+            collector = str(card.get("collector_number") or "?")
+            if set_guess and collector_guess and set_match and number_match:
+                comparison_label = "SET + NUMBER MATCH"
+            elif is_recognition_candidate(card):
+                comparison_label = "SCAN CANDIDATE · CHECK OCR"
+            elif set_match:
+                comparison_label = "SET MATCH"
+            elif number_match:
+                comparison_label = "NUMBER MATCH"
+            elif set_guess or collector_guess:
+                comparison_label = "METADATA DIFFERS"
+            else:
+                comparison_label = "NO SET/NUMBER GUESS"
+
+            if distance is None:
+                art_label = "ART HASH N/A"
+                art_strength = "unavailable"
+            elif distance <= 12:
+                art_label = f"ART {distance}/64 · STRONG"
+                art_strength = "strong visual match"
+            elif distance <= 18:
+                art_label = f"ART {distance}/64 · POSSIBLE"
+                art_strength = "possible visual match"
+            else:
+                art_label = f"ART {distance}/64 · WEAK"
+                art_strength = "weak visual match"
+
+            label = (
+                f"{card.get('name', 'Unknown')}\n"
+                f"{set_code} #{collector}  ·  {art_label}  ·  {comparison_label}  ·  SCORE {total}"
+            )
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, card)
+            item.setToolTip(
+                f"{card.get('name', 'Unknown')} · {set_code} #{collector}\n"
+                f"{art_strength}; {comparison_label.lower()}; combined ranking score {total}. "
+                "Hash distance is a ranking aid, not proof of the printing."
+            )
+            self.review_results.addItem(item)
+            self.review_result_scores[str(card.get("id") or "")] = {
+                "score": total, "distance": distance, "art_strength": art_strength,
+                "set_match": set_match, "number_match": number_match,
+            }
+
+        self.review_results.setCurrentRow(0)
+
+    def on_review_search_selection_changed(self, current, _previous):
+        card = current.data(Qt.UserRole) if current else None
+        self.change_printing_button.setEnabled(isinstance(card, dict))
+        if not isinstance(card, dict):
+            return
+        set_code = str(card.get("set") or "?").upper()
+        collector = str(card.get("collector_number") or "?")
+        evidence = getattr(self, "review_result_scores", {}).get(str(card.get("id") or ""), {})
+        distance = evidence.get("distance")
+        art_text = (
+            f"pHash distance {distance}/64 ({evidence.get('art_strength')})"
+            if distance is not None else "no local artwork hash available"
+        )
+        metadata_text = []
+        set_guess, collector_guess = self.review_metadata_guesses()
+        if set_guess:
+            metadata_text.append("set agrees" if evidence.get("set_match") else "set differs")
+        if collector_guess:
+            metadata_text.append("collector agrees" if evidence.get("number_match") else "collector differs")
+        if not metadata_text:
+            metadata_text.append("no OCR set/collector guess")
+        self.review_detail_label.setText(
+            f"Search candidate: {card.get('name')} · {set_code} #{collector}. "
+            f"{'; '.join(metadata_text)}; {art_text}. Use Selected Printing to confirm."
+        )
+        self.show_review_card_image(card)
+
+    def apply_selected_review_printing(self):
+        item = self.review_results.currentItem()
+        selected = item.data(Qt.UserRole) if item else None
+        if not isinstance(selected, dict):
+            return
+
+        manual_entry = not self.review_active
+        selected = dict(selected)
+        quantity = max(1, int(self.review_quantity_spin.value()))
+        finish = str(getattr(self, "pending_finish", "normal") or "normal").lower()
+        finishes = {str(value).lower() for value in selected.get("finishes", [])}
+        if finish == "normal" and finishes and "nonfoil" not in finishes:
+            if "foil" in finishes or "etched" in finishes:
+                finish = "foil"
+
+        self.set_status(f"Looking up price for {selected.get('name', 'card')}…")
+        QApplication.processEvents()
+        tcg_id = selected.get("tcg_id")
+        prices = eng.get_remote_prices(str(tcg_id)) if tcg_id else None
+        pricing = eng.get_remote_card_pricing(selected) if (
+            selected.get("id") and eng.SERVER_URL and eng.server_authenticated()
+        ) else None
+        if pricing:
+            selected["server_finishes"] = pricing.get("finishes") or selected.get("finishes") or []
+            if prices is None:
+                prices = {
+                    "normal": pricing.get("normal"),
+                    "foil": pricing.get("foil"),
+                }
+            tcg_id = pricing.get("tcgplayer_id") or tcg_id
+        if prices is None:
+            prices = eng.tcg_prices.get(str(tcg_id), {}) if tcg_id else {}
+
+        chosen = prices.get(finish) if prices else None
+        if chosen is None and prices:
+            chosen = prices.get("normal") if finish == "foil" else prices.get("foil")
+        price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
+
+        self.pending_card = selected
+        self.pending_finish = finish
+        self.pending_quantity = quantity
+        self.pending_price = price
+        ocr_name = str(getattr(eng, "LAST_OCR_NAME_GUESS", "") or "").strip()
+        ocr_score = float(getattr(eng, "LAST_OCR_NAME_SCORE", 0.0) or 0.0)
+        self.populate_review_panel(
+            selected,
+            name_guess=(selected.get("name") if manual_entry else (ocr_name or selected.get("name"))),
+            ocr_score=(0.0 if manual_entry else ocr_score),
+            use_printing_metadata=True,
+            ocr_set_guess=("" if manual_entry else None),
+            ocr_collector_guess=("" if manual_entry else None),
+        )
+        self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
+        self.review_quantity_spin.setValue(quantity)
+        self.update_review_save_state()
+        self.cancel_button.setEnabled(True)
+        if manual_entry:
+            self.review_ocr_label.setText(
+                "Manual entry: printing selected from the local catalog / Scryfall. No camera OCR used."
+            )
+
+        collector = selected.get("collector_number") or "?"
+        price_text = f"${price}" if price != "N/A" else "Price unavailable"
+        label = "Manual printing selected" if manual_entry else "Printing confirmed"
+        self.set_status(
+            f"{label}: {selected.get('name')} · {finish.title()} · "
+            f"{selected.get('set')} #{collector} · Qty {quantity} · {price_text}. "
+            "Review and save when correct."
+        )
+
     def on_finish_changed(self):
         self.is_foil_mode = bool(self.finish_combo.currentData())
-        if self.pending_card is None:
+        self.pending_finish = eng.normalized_finish(self.is_foil_mode)
+        if self.pending_card is None and not self.review_active:
             self.set_status("Finish: Foil." if self.is_foil_mode else "Finish: Normal.")
-
-    def on_zoom_changed(self, value):
-        self.preview_zoom = float(value)
-        self.zoom_label.setText(f"{self.preview_zoom:.1f}×")
-
-    def change_zoom(self, delta):
-        value = max(1.0, min(3.0, self.preview_zoom + float(delta)))
-        self.zoom_spin.setValue(round(value, 1))
+        elif self.review_active:
+            self.update_review_save_state()
 
     def update_frame(self):
         if self.capture is None or not self.capture.isOpened():
@@ -926,363 +2469,430 @@ class ScannerWindow(QMainWindow):
                 self.set_status("Camera frame unavailable. Check the selected camera connection.")
                 self.camera_frame_error_shown = True
             return
+
         self.camera_frame_error_shown = False
         self.latest_frame = frame.copy()
         display = frame.copy()
-        warped, corners = self.detect_card(display)
-        self.latest_warped = warped
+        now = time.monotonic()
+
+        # Keep the display at capture rate, but run contour analysis at 10 Hz.
+        # A short hold over intermittent misses prevents the green outline from
+        # flashing as lighting/reflections change around white card faces.
+        if now - self.last_detection_run >= self.detection_interval:
+            self.last_detection_run = now
+            warped, corners = self.detect_card(frame)
+            if warped is not None and corners is not None:
+                self.last_good_warped = warped.copy()
+                self.last_good_corners = np.asarray(corners, dtype=np.float32).copy()
+                self.last_good_detection_at = now
+
+        detection_fresh = (
+            self.last_good_warped is not None
+            and now - self.last_good_detection_at <= self.detection_grace_seconds
+        )
+        if detection_fresh:
+            self.latest_warped = self.last_good_warped.copy()
+            corners = self.last_good_corners
+        else:
+            self.latest_warped = None
+            corners = None
+
+        if detection_fresh != self.last_detection_state:
+            self.last_detection_state = detection_fresh
+            self.debug_event(
+                "Card detection stable; "
+                + str(getattr(self, "last_detector_diagnostic", "valid portrait card geometry"))
+                if detection_fresh else
+                "Card detection lost after grace period; "
+                + str(getattr(self, "last_detector_diagnostic", "no valid card geometry"))
+            )
+
         if corners is not None and self.pending_card is None:
             cv2.polylines(display, [np.int32(corners)], True, (80, 210, 150), 4)
         if self.pending_card is not None:
-            cv2.rectangle(display, (10, 10), (display.shape[1]-10, display.shape[0]-10), (70, 180, 230), 5)
-        display = self.apply_preview_zoom(display)
+            cv2.rectangle(
+                display,
+                (10, 10),
+                (display.shape[1] - 10, display.shape[0] - 10),
+                (70, 180, 230),
+                5,
+            )
         self.show_cv_frame(display)
 
-    def apply_preview_zoom(self, frame):
-        z = float(self.preview_zoom)
-        if z <= 1.01:
-            return frame
-        h, w = frame.shape[:2]
-        crop_w = max(2, int(w / z))
-        crop_h = max(2, int(h / z))
-        x1 = max(0, (w - crop_w) // 2)
-        y1 = max(0, (h - crop_h) // 2)
-        cropped = frame[y1:y1+crop_h, x1:x1+crop_w]
-        return cv2.resize(cropped, (w, h), interpolation=cv2.INTER_LINEAR)
-
     def detect_card(self, frame):
-        """Detect the actual card rectangle instead of the surrounding tray/foam.
+        """Detect a portrait card on a reduced-resolution, contrast-normalized frame.
 
-        The old detector chose the largest external contour after heavy morphology.
-        In this physical setup that often connected the card, sleeve shadow, and foam
-        into one large blob. This detector looks for real 4-corner quadrilaterals from
-        Canny/threshold edges, scores rectangularity + MTG aspect ratio + center position,
-        and prefers a strong inner card candidate over a larger enclosing contour.
+        Detection uses a resized copy for speed, but perspective rectification
+        always samples the untouched camera frame so OCR keeps maximum detail.
+        The rotated-rectangle approach is tolerant of rounded sleeves and white
+        card faces while aspect/edge/size scoring rejects tray boundaries.
         """
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        # Light denoise only; large morphology made the tray become one contour.
-        blur = cv2.GaussianBlur(gray, (5, 5), 0)
-        edges = cv2.Canny(blur, 45, 135)
-        edges = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
-
-        # A modest adaptive threshold is a fallback for dark/sleeved borders.
-        thresh = cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                                       cv2.THRESH_BINARY_INV, 31, 7)
-        mask = cv2.bitwise_or(edges, thresh)
-
-        contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-        h, w = frame.shape[:2]
-        frame_area = float(h * w)
-        frame_center = np.array([w / 2.0, h / 2.0], dtype=np.float32)
-        frame_diag = max(1.0, float(np.hypot(w, h)))
-        target_aspect = 63.0 / 88.0  # width / height for a normal MTG card
-        candidates = []
-
-        def angle_cos(a, b, c):
-            ba = a - b
-            bc = c - b
-            den = max(1e-6, float(np.linalg.norm(ba) * np.linalg.norm(bc)))
-            return abs(float(np.dot(ba, bc)) / den)
-
-        for contour in contours:
-            area = float(cv2.contourArea(contour))
-            if area < frame_area * 0.06 or area > frame_area * 0.75:
-                continue
-            peri = cv2.arcLength(contour, True)
-            if peri <= 0:
-                continue
-            approx = cv2.approxPolyDP(contour, 0.018 * peri, True)
-            if len(approx) != 4 or not cv2.isContourConvex(approx):
-                # A second approximation is useful on slightly rounded card sleeves.
-                approx = cv2.approxPolyDP(contour, 0.028 * peri, True)
-            if len(approx) != 4 or not cv2.isContourConvex(approx):
-                continue
-
-            pts = eng.order_points(approx.reshape(4, 2).astype(np.float32))
-            tl, tr, br, bl = pts
-            width_top = float(np.linalg.norm(tr - tl))
-            width_bottom = float(np.linalg.norm(br - bl))
-            height_left = float(np.linalg.norm(bl - tl))
-            height_right = float(np.linalg.norm(br - tr))
-            card_w = (width_top + width_bottom) / 2.0
-            card_h = (height_left + height_right) / 2.0
-            if card_w <= 10 or card_h <= 10:
-                continue
-            aspect = min(card_w, card_h) / max(card_w, card_h)
-            # Expected width/height ratio is 0.716; accept a little perspective.
-            if aspect < 0.63 or aspect > 0.80:
-                continue
-            if card_w >= card_h:
-                # Landscape candidate is not our target phone orientation.
-                continue
-
-            polygon_area = float(cv2.contourArea(pts.astype(np.float32)))
-            box_area = max(1.0, card_w * card_h)
-            rectangularity = min(1.0, polygon_area / box_area)
-            if rectangularity < 0.72:
-                continue
-
-            angles = [angle_cos(pts[(i - 1) % 4], pts[i], pts[(i + 1) % 4]) for i in range(4)]
-            right_angle_score = max(0.0, 1.0 - (sum(angles) / 4.0) / 0.30)
-            center = pts.mean(axis=0)
-            center_score = max(0.0, 1.0 - float(np.linalg.norm(center - frame_center)) / frame_diag * 2.2)
-            area_ratio = area / frame_area
-            # Prefer realistic card sizes, but do not hard-code one camera resolution.
-            size_score = 1.0 if 0.12 <= area_ratio <= 0.48 else max(0.0, 1.0 - abs(area_ratio - 0.30) / 0.45)
-            aspect_score = max(0.0, 1.0 - abs((card_w / card_h) - target_aspect) / 0.18)
-
-            # Strong edges around the card perimeter beat soft tray/foam boundaries.
-            edge_band = cv2.Canny(gray, 60, 160)
-            edge_vals = []
-            for a, b in zip(pts, np.roll(pts, -1, axis=0)):
-                steps = max(20, int(np.linalg.norm(b - a)))
-                xs = np.linspace(a[0], b[0], steps).astype(np.int32)
-                ys = np.linspace(a[1], b[1], steps).astype(np.int32)
-                valid = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
-                if np.any(valid):
-                    edge_vals.append(float(edge_band[ys[valid], xs[valid]].mean()) / 255.0)
-            edge_score = min(1.0, (sum(edge_vals) / len(edge_vals)) * 2.2) if edge_vals else 0.0
-
-            score = (
-                rectangularity * 0.27
-                + right_angle_score * 0.17
-                + aspect_score * 0.19
-                + edge_score * 0.19
-                + center_score * 0.10
-                + size_score * 0.08
+        raw_h, raw_w = frame.shape[:2]
+        detector_scale = min(1.0, 1440.0 / max(raw_h, raw_w))
+        if detector_scale < 1.0:
+            detector_frame = cv2.resize(
+                frame,
+                (
+                    max(2, int(round(raw_w * detector_scale))),
+                    max(2, int(round(raw_h * detector_scale))),
+                ),
+                interpolation=cv2.INTER_AREA,
             )
+        else:
+            detector_frame = frame
+
+        work_h, work_w = detector_frame.shape[:2]
+        frame_area = float(work_h * work_w)
+        frame_center = np.array([work_w / 2.0, work_h / 2.0], dtype=np.float32)
+        frame_diag = max(1.0, float(np.hypot(work_w, work_h)))
+        target_aspect = 63.0 / 88.0
+
+        gray = cv2.cvtColor(detector_frame, cv2.COLOR_BGR2GRAY)
+        # CLAHE strengthens the dark edge of a white card against a bright
+        # tray; this is detection-only and never changes the OCR source image.
+        gray = cv2.createCLAHE(
+            clipLimit=2.0, tileGridSize=(8, 8)
+        ).apply(gray)
+        blur = cv2.GaussianBlur(gray, (5, 5), 0)
+        edges = cv2.Canny(blur, 35, 120)
+        edges = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
+        threshold = cv2.adaptiveThreshold(
+            blur,
+            255,
+            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY_INV,
+            31,
+            5,
+        )
+        mask = cv2.bitwise_or(edges, threshold)
+        contours, _hierarchy = cv2.findContours(
+            mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE
+        )
+        edge_support = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
+
+        candidates = []
+        for contour in contours:
+            contour_area = float(cv2.contourArea(contour))
+            if contour_area < frame_area * 0.0008 or contour_area > frame_area * 0.82:
+                continue
+
+            rect = cv2.minAreaRect(contour)
+            (cx, cy), (rw, rh), _angle = rect
+            if rw <= 1 or rh <= 1:
+                continue
+            card_w, card_h = (rw, rh) if rw < rh else (rh, rw)
+            aspect = float(card_w) / max(float(card_h), 1.0)
+            if not (0.55 <= aspect <= 0.88):
+                continue
+
+            rect_area = float(card_w * card_h)
+            area_ratio = rect_area / frame_area
+            if not (0.018 <= area_ratio <= 0.72):
+                continue
+            if card_w < work_w * 0.075 or card_h < work_h * 0.07:
+                continue
+
+            center = np.array([cx, cy], dtype=np.float32)
+            center_distance = float(np.linalg.norm(center - frame_center)) / frame_diag
+            center_score = max(0.0, 1.0 - center_distance * 2.0)
+            aspect_score = max(
+                0.0, 1.0 - abs(aspect - target_aspect) / 0.22
+            )
+            size_score = (
+                1.0 if 0.035 <= area_ratio <= 0.48
+                else max(0.0, 1.0 - abs(area_ratio - 0.22) / 0.55)
+            )
+
+            # Support from the actual rectangle edges prevents a smooth patch
+            # of white foam/background from winning based on aspect ratio alone.
+            pts = eng.order_points(cv2.boxPoints(rect).astype(np.float32))
+            edge_samples = []
+            for first, second in zip(pts, np.roll(pts, -1, axis=0)):
+                steps = max(24, int(np.linalg.norm(second - first) / 4))
+                xs = np.linspace(first[0], second[0], steps).astype(np.int32)
+                ys = np.linspace(first[1], second[1], steps).astype(np.int32)
+                valid = (
+                    (xs >= 1) & (xs < work_w - 1)
+                    & (ys >= 1) & (ys < work_h - 1)
+                )
+                if np.any(valid):
+                    edge_samples.extend(
+                        edge_support[ys[valid], xs[valid]].astype(np.float32) / 255.0
+                    )
+            edge_score = float(np.mean(edge_samples)) if edge_samples else 0.0
+
+            fill_ratio = contour_area / max(rect_area, 1.0)
+            fill_score = min(1.0, fill_ratio / 0.22)
+            score = (
+                aspect_score * 0.38
+                + center_score * 0.18
+                + size_score * 0.14
+                + edge_score * 0.22
+                + fill_score * 0.08
+            )
+            if score < 0.43:
+                continue
+
             candidates.append({
                 "score": score,
-                "area": area,
+                "area": rect_area,
                 "pts": pts,
                 "center": center,
-                "rectangularity": rectangularity,
+                "aspect": aspect,
+                "edge_score": edge_score,
             })
 
         if not candidates:
-            # Last-resort fallback: use a tighter morphology pass, but still score
-            # quadrilaterals rather than blindly taking the external contour.
-            kernel = np.ones((5, 5), np.uint8)
-            fallback = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2)
-            fallback_contours, _ = cv2.findContours(fallback, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-            for contour in fallback_contours:
-                area = float(cv2.contourArea(contour))
-                if area < frame_area * 0.08 or area > frame_area * 0.70:
-                    continue
-                peri = cv2.arcLength(contour, True)
-                approx = cv2.approxPolyDP(contour, 0.02 * peri, True)
-                if len(approx) != 4:
-                    continue
-                pts = eng.order_points(approx.reshape(4, 2).astype(np.float32))
-                tl, tr, br, bl = pts
-                cw = (np.linalg.norm(tr-tl) + np.linalg.norm(br-bl)) / 2
-                ch = (np.linalg.norm(bl-tl) + np.linalg.norm(br-tr)) / 2
-                if ch <= cw * 1.25:
-                    continue
-                aspect_score = max(0.0, 1.0 - abs((cw/ch) - target_aspect) / 0.20)
-                candidates.append({
-                    "score": aspect_score * 0.65 + (area / frame_area) * 0.25,
-                    "area": area,
-                    "pts": pts,
-                    "center": pts.mean(axis=0),
-                    "rectangularity": 0.75,
-                })
-
-        if not candidates:
-            # Rounded-corner/sleeved-card fallback: a real card contour may not simplify
-            # cleanly to four points. Use a rotated rectangle ONLY as a last resort,
-            # and only for candidates with plausible MTG-card geometry and center position.
-            for contour in contours:
-                area = float(cv2.contourArea(contour))
-                area_ratio = area / frame_area
-                if area_ratio < 0.10 or area_ratio > 0.58:
-                    continue
-                rect = cv2.minAreaRect(contour)
-                (cx, cy), (rw, rh), _ = rect
-                if rw <= 0 or rh <= 0:
-                    continue
-                cw, ch = (rw, rh) if rw < rh else (rh, rw)
-                ar = cw / max(ch, 1.0)
-                if not (0.62 <= ar <= 0.82):
-                    continue
-                center = np.array([cx, cy], dtype=np.float32)
-                center_score = max(0.0, 1.0 - float(np.linalg.norm(center - frame_center)) / frame_diag * 2.0)
-                aspect_score = max(0.0, 1.0 - abs(ar - target_aspect) / 0.18)
-                size_score = 1.0 if 0.14 <= area_ratio <= 0.52 else max(0.0, 1.0 - abs(area_ratio - 0.32) / 0.40)
-                pts = eng.order_points(cv2.boxPoints(rect).astype(np.float32))
-                candidates.append({
-                    "score": aspect_score * 0.45 + center_score * 0.30 + size_score * 0.25,
-                    "area": area,
-                    "pts": pts,
-                    "center": center,
-                    "rectangularity": 0.70,
-                })
-                # Keep only a few fallback candidates; normal contour detection is preferred.
-                if len(candidates) >= 5:
-                    break
-
-        if not candidates:
+            largest_area = max(
+                (float(cv2.contourArea(contour)) for contour in contours),
+                default=0.0,
+            )
+            self.last_detector_diagnostic = (
+                f"raw_frame={raw_w}x{raw_h}; detect_frame={work_w}x{work_h}; "
+                f"contours={len(contours)}; largest_contour={largest_area / frame_area:.3%}; "
+                "no card candidate passed aspect/edge/size scoring"
+            )
             return None, None
 
-        candidates.sort(key=lambda c: c["score"], reverse=True)
+        candidates.sort(
+            key=lambda item: (
+                item["score"],
+                -float(np.linalg.norm(item["center"] - frame_center)),
+            ),
+            reverse=True,
+        )
         best = candidates[0]
 
-        # If the top candidate is a large enclosing shape and a good smaller
-        # quadrilateral sits inside it, prefer the inner candidate.
-        for alt in candidates[1:8]:
-            if alt["area"] >= best["area"] * 0.45:
-                continue
-            inside = cv2.pointPolygonTest(best["pts"].astype(np.float32), tuple(alt["center"]), False) >= 0
-            if inside and alt["score"] >= best["score"] - 0.06:
-                best = alt
-                break
+        # Convert the detected corners back into the raw camera frame.
+        best_pts = best["pts"].astype(np.float32) / max(detector_scale, 1e-6)
+        top_width = float(np.linalg.norm(best_pts[1] - best_pts[0]))
+        bottom_width = float(np.linalg.norm(best_pts[2] - best_pts[3]))
+        left_height = float(np.linalg.norm(best_pts[3] - best_pts[0]))
+        right_height = float(np.linalg.norm(best_pts[2] - best_pts[1]))
+        crop_width = max(2.0, (top_width + bottom_width) / 2.0)
+        crop_height = max(2.0, (left_height + right_height) / 2.0)
+        crop_aspect = crop_width / crop_height
 
-        best_pts = best["pts"]
-        width = max(2, int(round((np.linalg.norm(best_pts[1]-best_pts[0]) + np.linalg.norm(best_pts[2]-best_pts[3])) / 2.0)))
-        height = max(2, int(round((np.linalg.norm(best_pts[3]-best_pts[0]) + np.linalg.norm(best_pts[2]-best_pts[1])) / 2.0)))
-        # Normalize every card to a consistent portrait size for OCR/hash matching.
-        target_w = 720
-        target_h = max(960, int(round(target_w * height / max(width, 1))))
-        dst = np.float32([[0,0],[target_w-1,0],[target_w-1,target_h-1],[0,target_h-1]])
-        matrix = cv2.getPerspectiveTransform(best_pts, dst)
-        warped = cv2.warpPerspective(frame, matrix, (target_w, target_h), flags=cv2.INTER_CUBIC)
+        # This final guard prevents malformed/tall strips from ever reaching OCR.
+        if not (0.55 <= crop_aspect <= 0.86):
+            self.last_detector_diagnostic = (
+                f"raw_frame={raw_w}x{raw_h}; selected_aspect={crop_aspect:.3f}; "
+                "rejected invalid rectified card geometry"
+            )
+            return None, None
+
+        target_width = 720
+        target_height = int(round(target_width / crop_aspect))
+        if not (840 <= target_height <= 1310):
+            self.last_detector_diagnostic = (
+                f"raw_frame={raw_w}x{raw_h}; proposed_crop={target_width}x{target_height}; "
+                "rejected implausible crop dimensions"
+            )
+            return None, None
+
+        destination = np.float32([
+            [0, 0],
+            [target_width - 1, 0],
+            [target_width - 1, target_height - 1],
+            [0, target_height - 1],
+        ])
+        transform = cv2.getPerspectiveTransform(best_pts, destination)
+        warped = cv2.warpPerspective(
+            frame, transform, (target_width, target_height), flags=cv2.INTER_CUBIC
+        )
+        self.last_detector_diagnostic = (
+            f"raw_frame={raw_w}x{raw_h}; detect_frame={work_w}x{work_h}; "
+            f"contours={len(contours)}; candidates={len(candidates)}; "
+            f"crop={target_width}x{target_height}; aspect={crop_aspect:.3f}; "
+            f"score={best['score']:.3f}; edge={best['edge_score']:.3f}"
+        )
         return warped, best_pts
 
     def show_cv_frame(self, frame):
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         h, w = rgb.shape[:2]
-        qimg = QImage(rgb.data, w, h, 3*w, QImage.Format_RGB888)
+        qimg = QImage(rgb.data, w, h, 3*w, QImage.Format_RGB888).copy()
         pixmap = QPixmap.fromImage(qimg)
-        self.video_label.setPixmap(pixmap.scaled(self.video_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.video_label.set_frame_pixmap(pixmap)
+
+    def show_captured_card_preview(self, scan_crop):
+        """Show the immutable card crop while recognition runs in the background."""
+        rgb = cv2.cvtColor(scan_crop, cv2.COLOR_BGR2RGB)
+        height, width = rgb.shape[:2]
+        qimg = QImage(rgb.data, width, height, 3 * width, QImage.Format_RGB888).copy()
+        pixmap = QPixmap.fromImage(qimg)
+        self.captured_card_pixmap = pixmap
+        self.review_image_label.setText("")
+        self.review_image_label.set_source_pixmap(pixmap)
+        self.review_ocr_label.setText("Captured card · recognition in progress…")
+        self.review_detail_label.setText(
+            "This thumbnail is the fixed camera capture being analyzed. "
+            "The live camera preview continues independently."
+        )
+        self.video_label.set_capture_message("CAPTURED CARD · RECOGNIZING")
 
     def scan_card(self):
-        if self.scan_busy or self.pending_card is not None:
+        if self.scan_busy or self.review_active:
+            return
+        if self.scan_worker is not None and self.scan_worker.isRunning():
             return
         if time.monotonic() < self.scan_block_until:
             return
         if self.capture is None or self.latest_frame is None:
             self.set_status("No active camera. Select a camera source or refresh the camera list.")
             return
-        self.scan_block_until = time.monotonic() + 0.65
         if self.latest_warped is None or not hasattr(self.latest_warped, "shape"):
-            self.set_status("No card detected. Place a single card inside the frame.")
+            self.set_status("No card detected. Center the whole card in the camera and wait for the green outline.")
             return
+
+        # Freeze exactly the rectified crop detected on this frame. OCR and
+        # printing matching use this copy while the camera UI keeps updating.
+        scan_crop = self.latest_warped.copy()
+        self.scan_block_until = time.monotonic() + 0.65
+        self.debug_event(
+            f"Captured card frame; camera={self.selected_camera_source or 'unknown'}; "
+            f"crop={scan_crop.shape[1]}x{scan_crop.shape[0]}"
+        )
+
         self.scan_busy = True
-        self.space_latched = True
         self.scan_button.blockSignals(True)
         self.scan_button.setEnabled(False)
-        self.set_status("Analyzing card…")
-        QApplication.processEvents()
-        try:
-            match = eng.identify_card_hybrid(self.latest_warped, self.is_foil_mode)
-            if not match:
-                self.set_status("No match found. Adjust the card and try again, or use Manual Add.")
-                return
-            tcg_raw = match.get("tcg_id")
-            tcg_id = None
-            if tcg_raw:
-                try:
-                    tcg_id = str(int(float(tcg_raw)))
-                except (TypeError, ValueError):
-                    pass
-            print(f"[CARD] {match.get('name')} · {match.get('set')} #{match.get('collector_number','?')} · TCGplayer ID={tcg_id or 'MISSING'}")
-            prices = eng.get_remote_prices(tcg_id) if tcg_id else None
-            card_pricing = None
-            if prices is None and match.get("id"):
-                card_pricing = eng.get_remote_card_pricing(match)
-                if card_pricing:
-                    prices = {"normal": card_pricing.get("normal"), "foil": card_pricing.get("foil")}
-                    tcg_id = card_pricing.get("tcgplayer_id") or tcg_id
-            if prices is None:
-                prices = eng.tcg_prices.get(tcg_id, {}) if tcg_id else {}
+        self.set_status("Card captured. Recognizing in the background; live preview remains active…")
+        self.show_captured_card_preview(scan_crop)
 
-            finish = eng.normalized_finish(self.is_foil_mode)
-            finishes = set(str(f).lower() for f in (card_pricing or {}).get("finishes", []))
-            # Some exact printings are foil-only (for example etched commander printings).
-            # Treat an explicit foil-only Scryfall printing as foil so it cannot be stored as normal.
-            if finish == "normal" and finishes and "nonfoil" not in finishes and ("foil" in finishes or "etched" in finishes):
-                finish = "foil"
-                self.set_status("Foil-only printing detected; using Foil price and inventory bucket.")
-                QApplication.processEvents()
+        worker = ScanRecognitionWorker(scan_crop, self.is_foil_mode)
+        self.scan_worker = worker
+        worker.result_ready.connect(self.on_scan_recognition_result)
+        worker.error_ready.connect(self.on_scan_recognition_error)
+        worker.finished.connect(self.on_scan_worker_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
-            chosen = prices.get(finish)
-            if chosen is None:
-                chosen = prices.get("normal") if finish == "foil" else prices.get("foil")
-            price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
-            self.pending_card = match
-            self.pending_price = price
-            cn = f" #{match.get('collector_number')}" if match.get('collector_number') else ""
-            self.set_status(f"Found {match['name']} · {finish.title()} · {match['set']}{cn} · ${price}.\nConfirm with Save Card or Cancel.")
-            self.save_button.setEnabled(True)
-            self.cancel_button.setEnabled(True)
-        except Exception as exc:
-            print("[SCAN ERROR]", exc)
-            traceback.print_exc()
-            self.set_status(f"Scanner error: {exc}. Press Space to try again.")
-        finally:
-            self.scan_busy = False
-            # Keep Space latched until the physical key-release event arrives.
-            # This prevents queued keypresses generated during OCR from starting
-            # another recognition pass.
-            # Do not allow keypresses that accumulated while EasyOCR was
-            # running to trigger another scan immediately after completion.
-            # The UI thread is blocked during recognition, so a held Space can
-            # otherwise be delivered after scan_busy becomes False.
-            self.scan_block_until = time.monotonic() + 1.10
-            if self.pending_card is None:
-                self.scan_button.setEnabled(True)
-                self.scan_button.blockSignals(False)
+    def on_scan_recognition_result(self, result):
+        """Apply worker results to the UI; this slot always runs on the GUI thread."""
+        self.pending_scan_hashes = result.get("hashes")
+        self.pending_quantity = 1
+        self.review_quantity_spin.setValue(1)
+        match = result.get("match")
+        ocr_guess = str(result.get("ocr_name") or "").strip()
+        ocr_score = float(result.get("ocr_score") or 0.0)
+        ocr_set = str(result.get("ocr_set") or "").strip().upper()
+        ocr_collector = str(result.get("ocr_collector") or "").strip()
 
-    def manual_add_card(self):
-        if self.pending_card is not None:
-            QMessageBox.information(self, "Pending card", "Save or cancel the current pending card before manually adding another card.")
-            return
-        dialog = ManualAddDialog(self)
-        if dialog.exec() != QDialog.Accepted:
-            return
-        card, finish, quantity = dialog.values()
-        if not card:
-            return
-
-        self.scan_busy = True
-        try:
-            self.set_status(f"Looking up price for {card.get('name', 'card')}…")
-            QApplication.processEvents()
-            price_data = eng.get_remote_card_pricing(card) if eng.SERVER_URL and eng.server_authenticated() else None
-            if price_data is None:
-                tcg_id = card.get("tcg_id")
-                price_data = eng.get_remote_prices(str(tcg_id)) if tcg_id else None
-            if price_data is None:
-                tcg_id = card.get("tcg_id")
-                price_data = eng.tcg_prices.get(str(tcg_id), {}) if tcg_id else {}
-
-            chosen = price_data.get(finish) if price_data else None
-            if chosen is None and price_data:
-                chosen = price_data.get("normal") if finish == "foil" else price_data.get("foil")
-            price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
-            self.pending_card = card
-            self.pending_price = price
-            self.pending_finish = finish
-            self.pending_quantity = quantity
-            cn = f" #{card.get('collector_number')}" if card.get('collector_number') else ""
-            price_text = f"${price}" if price != "N/A" else "Price unavailable"
-            self.set_status(
-                f"Manual card: {card.get('name')} · {finish.title()} · {card.get('set')}{cn} · Qty {quantity} · {price_text}.\n"
-                "Confirm with Save Card or Cancel."
+        if not match:
+            self.debug_event(
+                f"No printing auto-match; OCR name available={bool(ocr_guess)}; "
+                f"set guess available={bool(ocr_set)}; "
+                f"collector guess available={bool(ocr_collector)}"
             )
-            self.save_button.setEnabled(True)
+            self.pending_card = None
+            self.pending_price = "N/A"
+            self.pending_finish = "normal"
+            self.pending_quantity = 1
+            self.video_label.set_capture_message("CAPTURED CARD · NO PRINTING MATCH")
+
+            if not ocr_guess:
+                self.review_ocr_label.setText(
+                    "No readable card name. The captured card is preserved above for review."
+                )
+                self.review_detail_label.setText(
+                    "The card was detected and captured, but OCR/catalog matching could not identify it. "
+                    "Adjust the physical card and scan again, or enter its name manually."
+                )
+                self.set_status(
+                    "Card captured, but no name or printing could be identified. "
+                    "Try again or enter the card name manually."
+                )
+                return
+
+            self.populate_review_panel(
+                name_guess=ocr_guess,
+                ocr_score=ocr_score,
+                ocr_set_guess=ocr_set,
+                ocr_collector_guess=ocr_collector,
+            )
+            self.save_button.setEnabled(False)
             self.cancel_button.setEnabled(True)
-        except Exception as exc:
-            traceback.print_exc()
-            self.set_status(f"Manual add error: {exc}")
-        finally:
-            self.scan_busy = False
+            self.set_status(
+                f"OCR best guess: {ocr_guess}. Review the inline printing matches "
+                "and confirm the correct printing before saving."
+            )
+            self.video_label.set_capture_message("CAPTURED CARD · REVIEW")
+            return
+
+        match = dict(match)
+        self.debug_event(
+            f"Printing candidate selected: {match.get('name')} · {match.get('set')} "
+            f"#{match.get('collector_number', '?')}"
+        )
+        finish = str(result.get("finish") or "normal")
+        price = str(result.get("price") or "N/A")
+
+        self.pending_card = match
+        self.pending_finish = finish
+        self.pending_quantity = 1
+        self.pending_price = price
+        self.populate_review_panel(
+            match,
+            name_guess=ocr_guess or str(match.get("name") or ""),
+            ocr_score=ocr_score,
+            ocr_set_guess=ocr_set,
+            ocr_collector_guess=ocr_collector,
+        )
+        self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
+        self.update_review_save_state()
+        self.cancel_button.setEnabled(True)
+        self.video_label.set_capture_message("CAPTURED CARD · REVIEW")
+
+        collector = f" #{match.get('collector_number')}" if match.get("collector_number") else ""
+        self.set_status(
+            f"OCR guess: {ocr_guess or match.get('name')} · candidate: {match['name']} · "
+            f"{match.get('set')}{collector}. Review the captured card and confirm the printing."
+        )
+
+    def on_scan_recognition_error(self, message, details):
+        print("[SCAN ERROR]", message)
+        print(details)
+        self.debug_event(f"Background recognition failed: {message}")
+        self.set_status(
+            f"Recognition failed: {message}. The captured card remains available; press Scan Card to retry."
+        )
+        self.video_label.set_capture_message("CAPTURED CARD · RECOGNITION ERROR")
+
+    def on_scan_worker_finished(self):
+        self.scan_busy = False
+        self.scan_block_until = time.monotonic() + 1.10
+        if not self.review_active:
+            self.scan_button.setEnabled(True)
+            self.scan_button.blockSignals(False)
+        self.scan_worker = None
 
     def save_pending(self):
-        if not self.pending_card:
+        if not self.pending_card or not self.review_active:
             return
-        person = self.owner_combo.currentData() or {}
-        owner = str(person.get("name") or self.owner_combo.currentText()).strip() or "Me"
+        if not self.review_fields_match_pending():
+            self.save_button.setEnabled(False)
+            self.set_status(
+                "Not saved: the edited card name, set, or collector number does not match the selected printing. "
+                "Choose the correct printing from the inline results before saving."
+            )
+            return
+
+        person = self.current_person or {}
+        if eng.SERVER_URL:
+            expected_account = str(eng.SESSION_USERNAME or "").strip().casefold()
+            mapped_account = str(person.get("account_id") or "").strip().casefold()
+            if not eng.server_authenticated():
+                self.set_status("Not saved: sign in to your CardScanner account first.")
+                return
+            if not person.get("id") or not expected_account or mapped_account != expected_account:
+                self.set_status(
+                    "Not saved: this account is not mapped to exactly one personal collection. "
+                    "Ask the administrator to map your account."
+                )
+                return
+
+        owner = str(person.get("name") or "Me").strip() or "Me"
         finish = getattr(self, "pending_finish", eng.normalized_finish(self.is_foil_mode))
         quantity = max(1, int(getattr(self, "pending_quantity", 1)))
         location_data = self.location_combo.currentData()
@@ -1293,9 +2903,7 @@ class ScannerWindow(QMainWindow):
             if entered_location and entered_location.casefold() != "server default / none":
                 location_name = entered_location[:120]
         is_vending = self.vending_checkbox.isChecked()
-        if eng.SERVER_URL and not eng.server_authenticated():
-            self.set_status("Not saved: sign in to your CardScanner account first.")
-            return
+
         result = eng.save_scan(
             self.pending_card, self.pending_price, owner, finish, quantity=quantity,
             person_id=person.get("id"), account_id=person.get("account_id"),
@@ -1304,20 +2912,27 @@ class ScannerWindow(QMainWindow):
         self.update_connection_status()
         if result.get("mode") == "rejected" or not result.get("success", True):
             error = result.get("error") or "The server rejected this scan."
-            self.set_status(f"Not saved: {error}. Change the location/vending/person settings and retry.")
-            # Keep the pending card and Save button available so users can fix
-            # validation problems (especially deck/vending conflicts) and retry.
+            self.set_status(f"Not saved: {error}. Check the storage location and vending selection, then retry.")
             return
 
         where = f" · {location_name}" if location_name else ""
         vending_note = " · VENDING" if is_vending else ""
         account_note = f" · {person.get('account_name')}" if person.get("account_name") else ""
         if result.get("mode") == "server":
-            self.set_status(f"Saved to server · {self.pending_card['name']} · {finish.title()} · {owner}{account_note}{where}{vending_note} · +{quantity} (total {result.get('quantity','?')})")
+            self.set_status(
+                f"Saved to server · {self.pending_card['name']} · {finish.title()} · "
+                f"{owner}{account_note}{where}{vending_note} · +{quantity} (total {result.get('quantity','?')})"
+            )
         elif result.get("mode") == "queued":
-            self.set_status(f"Server unavailable — queued locally. {self.pending_card['name']} · {owner}{where}{vending_note} · +{quantity}")
+            self.set_status(
+                f"Server unavailable — queued locally. {self.pending_card['name']} · "
+                f"{owner}{where}{vending_note} · +{quantity}"
+            )
         else:
-            self.set_status(f"Saved locally · {self.pending_card['name']} · {finish.title()} · {owner}{account_note}{where}{vending_note} · +{quantity}")
+            self.set_status(
+                f"Saved locally · {self.pending_card['name']} · {finish.title()} · "
+                f"{owner}{account_note}{where}{vending_note} · +{quantity}"
+            )
         self.clear_pending()
 
     def cancel_pending(self):
@@ -1326,72 +2941,39 @@ class ScannerWindow(QMainWindow):
 
     def clear_pending(self):
         self.pending_card = None
+        self.pending_scan_hashes = None
         self.pending_price = None
         self.pending_finish = eng.normalized_finish(self.is_foil_mode)
         self.pending_quantity = 1
+        self.review_quantity_spin.setValue(1)
+        self.review_active = False
+        self.review_name_edit.blockSignals(True)
+        self.review_set_edit.blockSignals(True)
+        self.review_collector_edit.blockSignals(True)
+        self.review_name_edit.clear()
+        self.review_set_edit.clear()
+        self.review_collector_edit.clear()
+        self.review_name_edit.blockSignals(False)
+        self.review_set_edit.blockSignals(False)
+        self.review_collector_edit.blockSignals(False)
+        self.review_image_label.set_source_pixmap(QPixmap())
+        self.captured_card_pixmap = QPixmap()
+        self.review_image_label.setText("Scan a card to preview its printing")
+        self.video_label.set_capture_message("")
+        self.review_ocr_label.setText("OCR name guess will appear here.")
+        self.review_detail_label.setText("No printing selected. Scan a card to begin.")
+        if hasattr(self, "review_search_timer"):
+            self.review_search_timer.stop()
+        self.review_results.clear()
         self.save_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
+        self.change_printing_button.setEnabled(False)
         self.scan_button.blockSignals(False)
         self.scan_button.setEnabled(True)
 
-    def eventFilter(self, obj, event):
-        if event.type() == QEvent.KeyRelease:
-            if event.key() == Qt.Key_Space:
-                self.space_latched = False
-            return super().eventFilter(obj, event)
-        if event.type() == QEvent.KeyPress:
-            if event.isAutoRepeat():
-                return True
-            # Never let the scanner's global hotkeys interfere with a modal
-            # dialog. This is important for Manual Add: spaces, y/n/f, etc.
-            # must behave as normal text while typing in the search field.
-            active_modal = QApplication.activeModalWidget()
-            if active_modal is not None:
-                return super().eventFilter(obj, event)
-
-            # Also protect text-entry widgets in the main window.
-            if isinstance(obj, QLineEdit):
-                return super().eventFilter(obj, event)
-
-            key = event.key()
-            modifiers = event.modifiers()
-            # Ignore modified shortcuts (Ctrl/Alt/Meta) so standard desktop
-            # shortcuts remain available. Shift is harmless for these keys.
-            if not (modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)):
-                if key == Qt.Key_Space:
-                    # Latch Space for the entire recognition operation. Key events
-                    # can queue while EasyOCR blocks the Qt event loop; without this,
-                    # one physical press can become several scans when the loop wakes.
-                    if self.space_latched or self.scan_busy or time.monotonic() < self.scan_block_until:
-                        self.space_latched = True
-                        return True
-                    self.space_latched = True
-                    self.scan_card()
-                    return True
-                if key in (Qt.Key_Y, Qt.Key_Return, Qt.Key_Enter):
-                    if self.pending_card is not None:
-                        self.save_pending()
-                        return True
-                if key == Qt.Key_N:
-                    if self.pending_card is not None:
-                        self.cancel_pending()
-                        return True
-                if key == Qt.Key_F:
-                    if self.pending_card is None and not self.scan_busy:
-                        next_index = 1 if not self.is_foil_mode else 0
-                        self.finish_combo.setCurrentIndex(next_index)
-                        return True
-                if key in (Qt.Key_Plus, Qt.Key_Equal):
-                    if not self.scan_busy:
-                        self.change_zoom(0.1)
-                        return True
-                if key in (Qt.Key_Minus, Qt.Key_Underscore):
-                    if not self.scan_busy:
-                        self.change_zoom(-0.1)
-                        return True
-        return super().eventFilter(obj, event)
-
     def closeEvent(self, event):
+        if self.scan_worker is not None and self.scan_worker.isRunning():
+            self.scan_worker.wait()
         self.release_camera()
         event.accept()
 
@@ -1406,6 +2988,7 @@ def main():
         return 1
     window.show()
     return app.exec()
+
 
 
 if __name__ == "__main__":

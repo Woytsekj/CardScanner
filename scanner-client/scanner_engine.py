@@ -5,6 +5,7 @@ import imagehash
 from PIL import Image
 import sqlite3
 import json
+import html
 import os
 import easyocr
 import re
@@ -18,13 +19,29 @@ except Exception:
     torch = None
 from datetime import datetime, timezone
 from io import BytesIO
+from urllib.parse import urlsplit
 from thefuzz import process, fuzz
 
 # ----------------- Configuration -----------------
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_NAME = os.path.join(SCRIPT_DIR, "mtg_art_hashes.db")
-INV_DB_NAME = os.path.join(SCRIPT_DIR, "mtg_inventory.db")
-PRICE_FILE = os.path.join(SCRIPT_DIR, "tcg_prices.json")
+# Source checkouts keep their historic data files beside scanner_engine.py.
+# Packaged launchers (including the AppImage) can override this with a writable
+# per-user directory so mutable data is never written into a read-only mount.
+DATA_DIR = os.path.abspath(os.path.expanduser(
+    os.environ.get("MTG_SCANNER_DATA_DIR", SCRIPT_DIR)
+))
+os.makedirs(DATA_DIR, exist_ok=True)
+
+
+def _scanner_data_path(env_name: str, default_name: str) -> str:
+    """Resolve a mutable scanner file below DATA_DIR unless explicitly absolute."""
+    value = os.path.expanduser(str(os.environ.get(env_name, default_name) or default_name))
+    return value if os.path.isabs(value) else os.path.join(DATA_DIR, value)
+
+
+DB_NAME = os.path.join(DATA_DIR, "mtg_art_hashes.db")
+INV_DB_NAME = os.path.join(DATA_DIR, "mtg_inventory.db")
+PRICE_FILE = os.path.join(DATA_DIR, "tcg_prices.json")
 VIDEO_SOURCE_RAW = os.environ.get("MTG_VIDEO_SOURCE", os.environ.get("VIDEO_SOURCE", "0"))
 VIDEO_SOURCE = VIDEO_SOURCE_RAW.strip()
 if VIDEO_SOURCE.isdigit():
@@ -33,8 +50,10 @@ SERVER_URL = os.environ.get("MTG_SERVER_URL", "").rstrip("/")
 CF_ACCESS_CLIENT_ID = os.environ.get("MTG_CF_ACCESS_CLIENT_ID", "")
 CF_ACCESS_CLIENT_SECRET = os.environ.get("MTG_CF_ACCESS_CLIENT_SECRET", "")
 SCANNER_DEVICE = os.environ.get("MTG_SCANNER_DEVICE", "main-computer")
-QUEUE_FILE = os.path.join(SCRIPT_DIR, os.environ.get("MTG_SCAN_QUEUE", "scan_queue.jsonl"))
-REJECTED_QUEUE_FILE = os.path.join(SCRIPT_DIR, os.environ.get("MTG_SCAN_REJECTED_QUEUE", "scan_queue_rejected.jsonl"))
+QUEUE_FILE = _scanner_data_path("MTG_SCAN_QUEUE", "scan_queue.jsonl")
+REJECTED_QUEUE_FILE = _scanner_data_path(
+    "MTG_SCAN_REJECTED_QUEUE", "scan_queue_rejected.jsonl"
+)
 REQUEST_TIMEOUT = float(os.environ.get("MTG_SCAN_TIMEOUT", "8"))
 DATA_SYNC_ON_STARTUP = os.environ.get("MTG_SCANNER_SYNC_ON_STARTUP", "1").strip().lower() not in {"0", "false", "no", "off"}
 DATA_SYNC_TIMEOUT = max(15, int(os.environ.get("MTG_SCANNER_SYNC_TIMEOUT", "120")))
@@ -43,16 +62,120 @@ _DATA_SYNC_LOCK = threading.Lock()
 # Desktop account sessions reuse CardScanner's normal account/collection checks.
 # The password is never persisted; only the signed Flask cookie and CSRF token
 # are stored in a private local file.
-SESSION_FILE = os.path.expanduser(
+SESSION_BASE_FILE = os.path.expanduser(
     os.environ.get(
         "MTG_SCANNER_SESSION_FILE",
         "~/.local/share/cardscanner-desktop/scanner_session.json",
     )
 )
+
+
+def _normalize_server_url(value: str) -> str:
+    """Validate and normalize a CardScanner server root URL."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    parts = urlsplit(raw)
+    if (
+        parts.scheme.lower() not in {"http", "https"}
+        or not parts.netloc
+        or parts.username
+        or parts.password
+        or parts.query
+        or parts.fragment
+    ):
+        raise ValueError("Enter a full http:// or https:// CardScanner server URL without credentials or query parameters.")
+    path = parts.path.rstrip("/")
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}"
+
+
+def _session_file_for_server(server_url: str) -> str:
+    """Keep each server's login cookie in a distinct private file."""
+    if not server_url:
+        return SESSION_BASE_FILE
+    suffix = hashlib.sha256(server_url.encode("utf-8")).hexdigest()[:20]
+    root, extension = os.path.splitext(SESSION_BASE_FILE)
+    return f"{root}.{suffix}{extension or '.json'}"
+
+
+SESSION_FILE = _session_file_for_server(SERVER_URL)
 SERVER_SESSION = requests.Session()
 SESSION_USERNAME = ""
 SESSION_CSRF_TOKEN = ""
 SESSION_AUTHENTICATED = False
+DEBUG_MODE = os.environ.get("MTG_SCANNER_DEBUG", "0").strip().lower() in {"1", "true", "yes", "on"}
+_DEBUG_CALLBACK = None
+_DEBUG_HISTORY = []
+
+
+def set_debug_mode(enabled: bool, callback=None) -> None:
+    """Enable safe diagnostic events and optionally forward them to the UI."""
+    global DEBUG_MODE, _DEBUG_CALLBACK
+    DEBUG_MODE = bool(enabled)
+    _DEBUG_CALLBACK = callback
+
+
+def get_debug_history() -> list[str]:
+    """Return a copy of recent redacted diagnostics for UI initialization."""
+    return list(_DEBUG_HISTORY)
+
+
+def _safe_debug_url(value: str) -> str:
+    """Return URL origin/path only; never include query strings or credentials."""
+    try:
+        parsed = urlsplit(str(value or ""))
+        host = parsed.hostname or ""
+        if parsed.port:
+            host = f"{host}:{parsed.port}"
+        return f"{parsed.scheme}://{host}{parsed.path}"
+    except Exception:
+        return "<unavailable>"
+
+
+def debug_event(message: str) -> None:
+    """Write opt-in diagnostic details without secrets or authentication values."""
+    if not DEBUG_MODE:
+        return
+    safe_message = str(message or "").replace("\\n", " ").strip()
+    line = f"[DEBUG] {safe_message}"
+    _DEBUG_HISTORY.append(safe_message)
+    if len(_DEBUG_HISTORY) > 500:
+        del _DEBUG_HISTORY[:-500]
+    print(line, flush=True)
+    callback = _DEBUG_CALLBACK
+    if callback is not None:
+        try:
+            callback(safe_message)
+        except Exception:
+            pass
+
+
+def _debug_response(stage: str, response) -> None:
+    if not DEBUG_MODE:
+        return
+    history = getattr(response, "history", []) or []
+    redirects = []
+    for item in history:
+        redirects.append(
+            f"{getattr(item, 'status_code', '?')}->{_safe_debug_url(getattr(item, 'url', ''))}"
+        )
+    final_url = _safe_debug_url(getattr(response, "url", ""))
+    cookie_names = sorted({cookie.name for cookie in SERVER_SESSION.cookies if cookie.name})
+    response_detail = ""
+    if int(getattr(response, "status_code", 0) or 0) >= 400:
+        try:
+            payload = response.json()
+            if isinstance(payload, dict):
+                detail = payload.get("error") or payload.get("message")
+                if detail:
+                    response_detail = f"; server_error={str(detail)[:240]}"
+        except Exception:
+            pass
+    debug_event(
+        f"{stage}: HTTP {getattr(response, 'status_code', '?')}; "
+        f"final={final_url}; redirects={redirects or 'none'}; "
+        f"cookie_names={cookie_names or 'none'}{response_detail}"
+    )
 
 
 def _access_headers():
@@ -65,6 +188,7 @@ def _access_headers():
 
 def _persist_server_session():
     data = {
+        "server_url": SERVER_URL,
         "username": SESSION_USERNAME,
         "csrf_token": SESSION_CSRF_TOKEN,
         "cookies": [
@@ -100,7 +224,12 @@ def _load_saved_server_session():
     try:
         with open(SESSION_FILE, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-        if not isinstance(data, dict) or not isinstance(data.get("cookies"), list):
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("cookies"), list)
+            or str(data.get("server_url") or "") != SERVER_URL
+        ):
+            SERVER_SESSION.cookies.clear()
             return False
         SERVER_SESSION.cookies.clear()
         for item in data["cookies"]:
@@ -163,62 +292,152 @@ def server_request(method: str, path: str, **kwargs):
         if not SESSION_CSRF_TOKEN:
             raise RuntimeError("CardScanner session has no CSRF token; sign in again")
         headers["X-CSRFToken"] = SESSION_CSRF_TOKEN
-    response = SERVER_SESSION.request(
-        method.upper(), f"{SERVER_URL}{path}", headers=headers,
-        timeout=timeout, **kwargs
-    )
+    debug_event(f"API request start: {method.upper()} {_safe_debug_url(SERVER_URL + path)}")
+    try:
+        response = SERVER_SESSION.request(
+            method.upper(), f"{SERVER_URL}{path}", headers=headers,
+            timeout=timeout, **kwargs
+        )
+        _debug_response(f"API {method.upper()} {path}", response)
+    except Exception as exc:
+        debug_event(f"API {method.upper()} {path} raised {type(exc).__name__}: {exc}")
+        raise
     if response.status_code == 401:
         clear_server_session()
     return response
+
+
+def _login_page_error(response) -> str:
+    """Extract a human-readable Flask login message without exposing form values."""
+    messages = re.findall(
+        r'<div class=["\']status error-text["\']>(.*?)</div>',
+        str(getattr(response, "text", "") or ""),
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    cleaned = []
+    for message in messages:
+        message = re.sub(r"<[^>]+>", " ", message)
+        message = re.sub(r"\s+", " ", html.unescape(message)).strip()
+        if message:
+            cleaned.append(message)
+    return "; ".join(cleaned)
 
 
 def login_to_server(username: str, password: str) -> dict:
     """Authenticate with the normal CardScanner login; never persist the password."""
     global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
     if not SERVER_URL:
-        return {"success": False, "error": "Configure MTG_SERVER_URL before signing in."}
+        return {"success": False, "error": "Choose a CardScanner server before signing in."}
     username = str(username or "").strip()
     if not username or not password:
         return {"success": False, "error": "Enter both your CardScanner username and password."}
+
     SERVER_SESSION.cookies.clear()
+    SESSION_USERNAME = ""
+    SESSION_CSRF_TOKEN = ""
+    SESSION_AUTHENTICATED = False
     headers = _access_headers()
+    debug_event(f"Login started for selected server {_safe_debug_url(SERVER_URL)}")
     csrf_pattern = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
     try:
-        page = SERVER_SESSION.get(f"{SERVER_URL}/login", headers=headers, timeout=REQUEST_TIMEOUT)
-        page.raise_for_status()
-        match = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
+        login_page = SERVER_SESSION.get(
+            f"{SERVER_URL}/login", headers=headers, timeout=REQUEST_TIMEOUT
+        )
+        login_page.raise_for_status()
+        _debug_response("GET /login", login_page)
+        if urlsplit(login_page.url).path.rstrip("/") != "/login":
+            raise RuntimeError(
+                f"Expected the CardScanner login page at {SERVER_URL}, "
+                f"but the server redirected to {login_page.url}."
+            )
+        match = re.search(csrf_pattern, login_page.text, flags=re.IGNORECASE)
+        debug_event(f"Login page CSRF marker present={bool(match)}; token value redacted")
         if not match:
-            raise RuntimeError("The server login page did not provide a CSRF token.")
+            raise RuntimeError(
+                "The server login page did not provide its CSRF token. "
+                "Check that this URL points directly to CardScanner, not a proxy landing page."
+            )
+
+        # Send the user to the scanner page after login. Flask accepts this next
+        # destination for normal member accounts as well as administrators.
         login = SERVER_SESSION.post(
             f"{SERVER_URL}/login",
-            data={"username": username, "password": password, "csrf_token": match.group(1), "next": "/"},
-            headers=headers, timeout=REQUEST_TIMEOUT, allow_redirects=True,
+            data={
+                "username": username,
+                "password": password,
+                "csrf_token": match.group(1),
+                "next": "/scanner/mobile/",
+            },
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+            allow_redirects=True,
         )
         login.raise_for_status()
-        page = SERVER_SESSION.get(f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT)
-        page.raise_for_status()
-        csrf = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
-        if not csrf:
-            raise RuntimeError("Signed in, but the scanner page did not provide a CSRF token.")
-        SESSION_USERNAME = username
-        SESSION_CSRF_TOKEN = csrf.group(1)
-        SESSION_AUTHENTICATED = True
-        response = SERVER_SESSION.get(
-            f"{SERVER_URL}/api/scanner/mobile/options", headers=headers, timeout=REQUEST_TIMEOUT
+        _debug_response("POST /login", login)
+        if urlsplit(login.url).path.rstrip("/") == "/login":
+            detail = _login_page_error(login)
+            if not detail:
+                detail = "The server returned to its login page; the credentials were not accepted."
+            raise RuntimeError(detail)
+
+        scanner_page = SERVER_SESSION.get(
+            f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT
         )
+        scanner_page.raise_for_status()
+        _debug_response("GET /scanner/mobile/", scanner_page)
+        if urlsplit(scanner_page.url).path.rstrip("/") == "/login":
+            detail = _login_page_error(scanner_page)
+            raise RuntimeError(
+                detail or "The server did not keep the login session when opening the scanner page."
+            )
+        csrf = re.search(csrf_pattern, scanner_page.text, flags=re.IGNORECASE)
+        if not csrf:
+            raise RuntimeError(
+                "The server opened the scanner page but did not provide its session CSRF token."
+            )
+
+        # Verify the authenticated scanner API before marking or persisting the
+        # desktop session. A login-page CSRF token alone is not proof of login.
+        debug_event("Checking authenticated scanner options endpoint")
+        response = SERVER_SESSION.get(
+            f"{SERVER_URL}/api/scanner/mobile/options",
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+        )
+        _debug_response("GET /api/scanner/mobile/options", response)
+        if response.status_code == 401:
+            raise RuntimeError(
+                "CardScanner rejected the login session (HTTP 401). "
+                "The username/password may be incorrect, the account may be inactive, "
+                "or a proxy may be dropping the session cookie."
+            )
+        if response.status_code == 403:
+            try:
+                detail = response.json().get("error") or "This account is not permitted to use the scanner."
+            except Exception:
+                detail = "This account is not permitted to use the scanner."
+            raise RuntimeError(detail)
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict) or data.get("success") is not True:
-            raise RuntimeError((data.get("error") if isinstance(data, dict) else None)
-                               or "The account is not authorized to use the card scanner.")
-        # Keep the exact CardScanner login username as the queue ownership key.
-        # Account/person IDs are authorization metadata, not a queue identity.
+            raise RuntimeError(
+                (data.get("error") if isinstance(data, dict) else None)
+                or "The account is not authorized to use the card scanner."
+            )
+
         SESSION_USERNAME = username
+        SESSION_CSRF_TOKEN = csrf.group(1)
+        SESSION_AUTHENTICATED = True
         _persist_server_session()
-        return {"success": True, "username": SESSION_USERNAME,
-                "people": data.get("people") or [],
-                "locations": data.get("locations", data.get("storage_locations", [])) or []}
+        debug_event("Login successful; per-server session saved with owner-only permissions")
+        return {
+            "success": True,
+            "username": SESSION_USERNAME,
+            "people": data.get("people") or [],
+            "locations": data.get("locations", data.get("storage_locations", [])) or [],
+        }
     except Exception as exc:
+        debug_event(f"Login failed: {type(exc).__name__}: {exc}")
         clear_server_session()
         return {"success": False, "error": str(exc)}
 
@@ -226,13 +445,17 @@ def login_to_server(username: str, password: str) -> dict:
 def restore_server_session() -> dict:
     """Validate a previously saved session before allowing access to server data."""
     global SESSION_AUTHENTICATED, SESSION_CSRF_TOKEN, SESSION_USERNAME
+    debug_event(f"Checking saved session for {_safe_debug_url(SERVER_URL)}")
     if not _load_saved_server_session() or not SERVER_URL:
+        debug_event("No usable saved session cookie was found for this server")
         return {"success": False, "error": "No saved CardScanner account session."}
+    debug_event("Saved session cookie loaded; validating it against the server")
     headers = _access_headers()
     csrf_pattern = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
     try:
         page = SERVER_SESSION.get(f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT)
         page.raise_for_status()
+        _debug_response("GET /scanner/mobile/ (restore session)", page)
         csrf = re.search(csrf_pattern, page.text, flags=re.IGNORECASE)
         if not csrf:
             raise RuntimeError("Saved session has expired; please sign in again.")
@@ -240,6 +463,7 @@ def restore_server_session() -> dict:
         response = SERVER_SESSION.get(
             f"{SERVER_URL}/api/scanner/mobile/options", headers=headers, timeout=REQUEST_TIMEOUT
         )
+        _debug_response("GET /api/scanner/mobile/options (restore session)", response)
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict) or data.get("success") is not True:
@@ -249,8 +473,36 @@ def restore_server_session() -> dict:
         _persist_server_session()
         return {"success": True, "username": SESSION_USERNAME}
     except Exception as exc:
+        debug_event(f"Saved session validation failed: {type(exc).__name__}: {exc}")
         clear_server_session()
         return {"success": False, "error": str(exc)}
+
+
+def configure_server_url(value: str, *, restore_session: bool = True) -> dict:
+    """Switch the active server without reusing another server's login cookie."""
+    global SERVER_URL, SESSION_FILE, SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
+    normalized = _normalize_server_url(value)
+    changed = normalized != SERVER_URL
+    debug_event(f"Server selection requested: {_safe_debug_url(normalized) if normalized else 'local-only'}")
+    if changed:
+        SERVER_URL = normalized
+        SESSION_FILE = _session_file_for_server(SERVER_URL)
+        SERVER_SESSION.cookies.clear()
+        SESSION_USERNAME = ""
+        SESSION_CSRF_TOKEN = ""
+        SESSION_AUTHENTICATED = False
+
+    restored = {"success": False, "error": "Local-only mode has no server session."}
+    if restore_session and SERVER_URL:
+        restored = restore_server_session()
+    return {
+        "success": True,
+        "changed": changed,
+        "server_url": SERVER_URL,
+        "authenticated": bool(SESSION_AUTHENTICATED),
+        "username": SESSION_USERNAME,
+        "session_restore": restored,
+    }
 
 
 _load_saved_server_session()
@@ -275,7 +527,7 @@ if torch is not None:
 else:
     print("[OCR] PyTorch is unavailable; EasyOCR will use CPU.")
 SCRYFALL_USER_AGENT = os.environ.get("MTG_SCRYFALL_USER_AGENT", f"MTGScannerClient/2.0 ({SCANNER_DEVICE})")
-SCRYFALL_CACHE_FILE = os.path.join(SCRIPT_DIR, "scryfall_print_cache.json")
+SCRYFALL_CACHE_FILE = os.path.join(DATA_DIR, "scryfall_print_cache.json")
 SCRYFALL_LOOKUP_ENABLED = os.environ.get("MTG_SCRYFALL_LOOKUP_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
 SCRYFALL_TIMEOUT = float(os.environ.get("MTG_SCRYFALL_TIMEOUT", "8"))
 
@@ -283,6 +535,8 @@ cards_by_name = {}
 all_card_names = []
 all_hashes_flat = []
 tcg_prices = {}
+LAST_OCR_NAME_GUESS = ""
+LAST_OCR_NAME_SCORE = 0.0
 
 print(f"Initializing EasyOCR reader (GPU={OCR_GPU})...")
 try:
@@ -370,7 +624,7 @@ def _validate_downloaded_prices(path: str, _manifest_entry: dict | None = None) 
 
 
 def sync_server_data() -> dict:
-    """Download changed production art hashes and TCGCSV prices safely.
+    """Download changed the selected server's art hashes and TCGCSV prices safely.
 
     Files are written to temporary siblings, SHA256-checked, validated, and
     atomically replaced. A failed download never overwrites a working local copy.
@@ -564,39 +818,111 @@ def _normalize_collector_number(value: str) -> str:
 
 
 def parse_collector_number(words, raw_text=""):
-    """Extract the *printed* collector number, including forms like 219/281.
+    """Extract a plausible printed collector number from footer OCR.
 
-    OCR frequently separates the slash and denominator into three tokens
-    (``219``, ``/``, ``281``), so we inspect both the original OCR text and
-    the token list.  The numerator is the collector number; the denominator
-    is the set's total card count and is intentionally ignored.
+    Modern collector numbers often appear as 207/281. Power/toughness also
+    appears as a fraction (for example 1/1 or 10/10), so small fractions must
+    not be mistaken for collector numbers. A single-digit standalone value
+    is also too ambiguous to trust as OCR metadata.
     """
     text = str(raw_text or "")
     compact = re.sub(r"[^0-9a-z/ -]", " ", text.lower())
 
-    # Most reliable: OCR kept the fraction together or with spaces around '/'.
-    m = re.search(r"\b(\d{1,4})\s*/\s*\d{1,4}\b", compact)
-    if m:
-        return _normalize_collector_number(m.group(1))
+    # A collector-number fraction normally has a meaningful set-size
+    # denominator. Small fractions are much more likely to be power/toughness.
+    for match in re.finditer(r"\b(\d{1,4})\s*/\s*(\d{1,4})\b", compact):
+        numerator, denominator = match.groups()
+        if int(denominator) >= 50:
+            return _normalize_collector_number(numerator)
 
-    # Next: OCR separated slash into a token: 219 / 281.
-    toks = [re.sub(r"[^0-9a-z/]", "", str(w).lower()) for w in words]
-    toks = [t for t in toks if t]
-    for i in range(len(toks) - 2):
-        if re.fullmatch(r"\d{1,4}", toks[i]) and toks[i+1] == "/" and re.fullmatch(r"\d{1,4}", toks[i+2]):
-            return _normalize_collector_number(toks[i])
+    # OCR may separate the slash into three tokens: 207 / 281. Exclude the
+    # components of every fraction from the standalone-number fallback so
+    # values such as 1 / 1 and 10 / 10 cannot leak back in as candidates.
+    toks = [re.sub(r"[^0-9a-z/]", "", str(word).lower()) for word in words]
+    toks = [token for token in toks if token]
+    fraction_components = set()
+    for index in range(len(toks) - 2):
+        if (
+            re.fullmatch(r"\d{1,4}", toks[index])
+            and toks[index + 1] == "/"
+            and re.fullmatch(r"\d{1,4}", toks[index + 2])
+        ):
+            fraction_components.update((index, index + 1, index + 2))
+            denominator = int(toks[index + 2])
+            if denominator >= 50:
+                return _normalize_collector_number(toks[index])
 
-    # Finally accept a standalone number. Prefer 3-4 digit values because
-    # those are much more likely to be a collector number than mana/text OCR.
-    candidates = []
-    for token in toks:
-        if re.fullmatch(r"\d{1,4}[a-z]?", token):
-            candidates.append(token)
+    # Do not guess single-digit numbers: they are too easily confused with
+    # power/toughness, mana values, or other footer text. The operator can
+    # still select the printing manually when the printed number is #1.
+    candidates = [
+        token
+        for index, token in enumerate(toks)
+        if index not in fraction_components
+        and re.fullmatch(r"\d{2,4}[a-z]?", token)
+    ]
     if not candidates:
         return None
-    candidates.sort(key=lambda x: (len(re.sub(r"[^0-9]", "", x)) >= 3,
-                                   len(x)), reverse=True)
+    candidates.sort(
+        key=lambda value: (
+            len(re.sub(r"[^0-9]", "", value)) >= 3,
+            len(value),
+        ),
+        reverse=True,
+    )
     return _normalize_collector_number(candidates[0])
+
+def build_printing_search_queries(
+    name: str,
+    *,
+    ocr_set_code: str = "",
+    ocr_collector_number: str = "",
+    candidate_set_code: str = "",
+    candidate_collector_number: str = "",
+) -> list[str]:
+    """Build progressively broader printing searches.
+
+    OCR metadata is useful evidence, but it is not authoritative. Search the
+    exact OCR combination first, then the current recognition candidate, then
+    progressively relax the set/number constraints so a truncated OCR value
+    cannot hide an otherwise valid printing.
+    """
+    name = " ".join(str(name or "").split())
+    if len(name) < 2:
+        return []
+
+    ocr_set = str(ocr_set_code or "").strip().upper()
+    ocr_number = str(ocr_collector_number or "").strip()
+    candidate_set = str(candidate_set_code or "").strip().upper()
+    candidate_number = str(candidate_collector_number or "").strip()
+
+    queries = []
+    seen = set()
+
+    def add(*parts):
+        query = " ".join(str(part or "").strip() for part in parts if str(part or "").strip())
+        key = query.casefold()
+        if query and key not in seen:
+            seen.add(key)
+            queries.append(query)
+
+    # Most specific evidence first.
+    add(name, ocr_set, ocr_number)
+    add(name, candidate_set, candidate_number)
+
+    # Only add a set-only search when that set hint exists. An empty set would
+    # collapse to a name-only query and run before the candidate-set fallback.
+    if ocr_set:
+        add(name, ocr_set)
+    if candidate_set:
+        add(name, candidate_set)
+
+    # A collector number can still be useful when the set symbol was unreadable.
+    add(name, ocr_number)
+
+    # Final fallback: search all printings by name and rank with available evidence.
+    add(name)
+    return queries
 
 
 def _collector_match_rank(stored: str, target: str) -> int:
@@ -713,6 +1039,7 @@ def save_to_local_inventory(
 # ----------------- Remote Scanner API -----------------
 def queue_scan(payload, account_username=None):
     record = {
+        "server_url": SERVER_URL or None,
         "account_username": str(account_username or SESSION_USERNAME or "").strip() or None,
         "payload": payload,
     }
@@ -932,6 +1259,14 @@ def post_remote_scan(payload):
     data = response.json()
     if not data.get("success"):
         raise ScannerAPIRejected(data.get("error") or data.get("message") or "Server rejected scan")
+    debug_event(
+        "Server confirmed scan save: "
+        f"inventory_id={data.get('id', '?')}; "
+        f"name={data.get('name') or payload.get('name') or '?'}; "
+        f"owner={data.get('owner') or payload.get('owner') or '?'}; "
+        f"quantity={data.get('quantity', payload.get('quantity', '?'))}; "
+        f"duplicate={bool(data.get('duplicate', False))}"
+    )
     return data
 
 
@@ -964,14 +1299,28 @@ def flush_pending_queue():
     for idx, line in enumerate(lines):
         payload = {}
         queued_account = ""
+        queued_server = ""
         try:
             record = json.loads(line)
             if isinstance(record, dict) and isinstance(record.get("payload"), dict):
                 payload = record["payload"]
                 queued_account = str(record.get("account_username") or "").strip()
+                queued_server = str(record.get("server_url") or "").strip().rstrip("/")
             else:
-                # Pre-account queue lines have no safe collection identity.
+                # Pre-account queue lines have no safe server or collection identity.
                 queued_account = ""
+                queued_server = ""
+
+            if not queued_server:
+                _record_rejected_queued_scan(
+                    {"queued_record": record},
+                    "This offline scan has no originating CardScanner server. Review it and re-save it from the intended server.",
+                )
+                rejected += 1
+                continue
+            if queued_server != SERVER_URL:
+                remaining.append(line)
+                continue
 
             if not queued_account:
                 _record_rejected_queued_scan(
@@ -1225,6 +1574,46 @@ def load_local_data():
     return True
 
 
+def build_printing_scan_hashes(bgr_card_crop):
+    """Build a few whole-card pHashes compatible with the catalog's stored hashes.
+
+    The captured frame has already been perspective-corrected by the desktop
+    card detector. Small insets tolerate a narrow border/sleeve margin without
+    turning every possible crop into another chance match.
+    """
+    if bgr_card_crop is None or not getattr(bgr_card_crop, "size", 0):
+        return []
+    height, width = bgr_card_crop.shape[:2]
+    if height < 2 or width < 2:
+        return []
+    hashes = []
+    for inset in (0.0, 0.02, 0.04):
+        dy = int(height * inset)
+        dx = int(width * inset)
+        region = bgr_card_crop[dy:height - dy, dx:width - dx]
+        if region.size == 0:
+            continue
+        rgb = cv2.cvtColor(region, cv2.COLOR_BGR2RGB)
+        hashes.append(imagehash.phash(Image.fromarray(rgb)))
+    return hashes
+
+
+def score_printing_candidates(scan_hashes, cards):
+    """Return the best whole-card pHash Hamming distance for each local printing."""
+    if not scan_hashes or not cards:
+        return {}
+    scores = {}
+    for card in cards:
+        if not isinstance(card, dict) or not card.get("id") or card.get("hash") is None:
+            continue
+        try:
+            distance = min(int(scan_hash - card["hash"]) for scan_hash in scan_hashes)
+        except Exception:
+            continue
+        scores[str(card["id"])] = max(0, min(64, distance))
+    return scores
+
+
 # ----------------- Hybrid Identification -----------------
 def draw_wrapped_text(frame, text, origin, font_scale, color, thickness=3, max_width=None, line_gap=1.25):
     """Draw readable status text, wrapping long messages instead of shrinking the font."""
@@ -1331,14 +1720,37 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
     cached = cache.get(key)
     if isinstance(cached, list):
         return cached
+
     headers = {"User-Agent": SCRYFALL_USER_AGENT, "Accept": "application/json"}
-    try:
-        response = requests.get(
+
+    def search_printings(card_name):
+        return requests.get(
             "https://api.scryfall.com/cards/search",
-            params={"q": f'name:"{key}"', "unique": "prints", "order": "released"},
+            params={"q": f'name:"{card_name}"', "unique": "prints", "order": "released"},
             headers=headers,
             timeout=SCRYFALL_TIMEOUT,
         )
+
+    try:
+        response = search_printings(key)
+        if response.status_code == 404:
+            # OCR punctuation can differ from Scryfall's canonical card name.
+            fuzzy = requests.get(
+                "https://api.scryfall.com/cards/named",
+                params={"fuzzy": key},
+                headers=headers,
+                timeout=SCRYFALL_TIMEOUT,
+            )
+            fuzzy.raise_for_status()
+            canonical_name = fuzzy.json().get("name")
+            if not canonical_name:
+                raise RuntimeError("Scryfall fuzzy lookup returned no card name.")
+            print(
+                f"[SCRYFALL] Exact lookup missed '{key}'; "
+                f"fuzzy match resolved to '{canonical_name}'."
+            )
+            response = search_printings(canonical_name)
+
         response.raise_for_status()
         data = response.json()
         prints = []
@@ -1351,6 +1763,7 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
                 "tcg_id": card.get("tcgplayer_id"),
                 "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
                 "image_url": ((card.get("image_uris") or {}).get("normal") if isinstance(card.get("image_uris"), dict) else None),
+                "rarity": str(card.get("rarity") or "?").capitalize(),
             })
         cache[key] = prints
         _write_scryfall_cache(cache)
@@ -1358,6 +1771,64 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
     except Exception as exc:
         print(f"[SCRYFALL] Name lookup failed for '{name}': {exc}")
         return []
+
+
+
+def _scryfall_exact_set_collector_print(set_code: str, collector_number: str, expected_name: str = ""):
+    """Fetch one exact Scryfall printing by its set code and collector number.
+
+    This avoids name-search pagination for common cards such as basic lands.
+    The OCR name is checked before returning the result so a bad set/number
+    guess cannot silently select a different card.
+    """
+    if not SCRYFALL_LOOKUP_ENABLED or not set_code or not collector_number:
+        return None
+
+    from urllib.parse import quote
+
+    code = str(set_code or "").strip().lower()
+    number = str(collector_number or "").strip()
+    if not re.fullmatch(r"[a-z0-9]{2,5}", code) or not re.fullmatch(r"[0-9a-zA-Z][0-9a-zA-Z./-]*", number):
+        return None
+
+    url = (
+        "https://api.scryfall.com/cards/"
+        f"{quote(code, safe='')}/{quote(number, safe='')}"
+    )
+    headers = {"User-Agent": SCRYFALL_USER_AGENT, "Accept": "application/json"}
+    try:
+        response = requests.get(url, headers=headers, timeout=SCRYFALL_TIMEOUT)
+        response.raise_for_status()
+        card = response.json()
+        card_name = str(card.get("name") or "").strip()
+
+        def compact_name(value):
+            return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
+
+        if expected_name and compact_name(card_name) != compact_name(expected_name):
+            print(
+                f"[SCRYFALL] Exact {code.upper()} #{number} is '{card_name}', "
+                f"not OCR name '{expected_name}'; rejecting printing."
+            )
+            return None
+
+        image_uris = card.get("image_uris") or {}
+        if not image_uris and isinstance(card.get("card_faces"), list) and card["card_faces"]:
+            image_uris = card["card_faces"][0].get("image_uris") or {}
+
+        return {
+            "id": card.get("id"),
+            "name": card_name,
+            "set": str(card.get("set") or code).upper(),
+            "collector_number": str(card.get("collector_number") or number),
+            "tcg_id": card.get("tcgplayer_id"),
+            "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
+            "image_url": image_uris.get("normal") if isinstance(image_uris, dict) else None,
+            "rarity": str(card.get("rarity") or "?").capitalize(),
+        }
+    except Exception as exc:
+        print(f"[SCRYFALL] Exact set/collector lookup failed for {code.upper()} #{number}: {exc}")
+        return None
 
 
 def _scryfall_image_hash(url: str):
@@ -1568,8 +2039,19 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
     title_score = 0.0
     candidate_printings = []
     scanned_name = ""
+    global LAST_OCR_NAME_GUESS, LAST_OCR_NAME_SCORE
+    global LAST_OCR_SET_GUESS, LAST_OCR_COLLECTOR_GUESS
+    LAST_OCR_SET_GUESS = ""
+    LAST_OCR_COLLECTOR_GUESS = ""
     best_name, title_score, best_ocr = _read_best_title(bgr_card_crop)
     scanned_name = best_ocr or _normalize_ocr_text(best_name)
+    best_printings = cards_by_name.get(str(best_name or "").strip().lower(), [])
+    canonical_guess = (
+        str(best_printings[0].get("name") or "").strip()
+        if best_printings else ""
+    )
+    LAST_OCR_NAME_GUESS = canonical_guess or str(best_ocr or best_name or "").strip().title()
+    LAST_OCR_NAME_SCORE = float(title_score or 0.0)
     if scanned_name:
         if best_ocr and best_ocr != scanned_name and title_score >= 90:
             scanned_name = best_ocr
@@ -1588,10 +2070,10 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
         else:
             print(f"[OCR] '{scanned_name}' best candidate '{best_name}' only ({title_score:.1f}%), using broader matching.")
 
-    # Read the lower edge for set / rarity / collector information only when
-    # the title could refer to multiple printings. This removes a full EasyOCR
-    # pass for uniquely named cards while preserving the metadata needed for
-    # common names such as Forest, Island, Plains, etc.
+    # Read the lower edge on every scan so the review UI can show the OCR's
+    # best set and collector guesses even when the card name is unique. The
+    # footer is a small targeted crop; these guesses are evidence for review,
+    # not proof of a printing.
     raw_bottom_text = ""
     clean_bottom_text = ""
     words = []
@@ -1600,7 +2082,7 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
     detected_artist = None
     unique_sets = {str(c["set"]).lower() for c in all_hashes_flat}
 
-    if len(candidate_printings) > 1 or title_score < 93.0:
+    if h > 0 and w > 0:
         bottom_y1, bottom_y2 = int(h * 0.87), int(h * 0.998)
         bottom_x1, bottom_x2 = int(w * 0.01), int(w * 0.99)
         bottom_crop = bgr_card_crop[bottom_y1:bottom_y2, bottom_x1:bottom_x2]
@@ -1610,7 +2092,11 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
             big_bottom = cv2.resize(bottom_crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         else:
             big_bottom = bottom_crop
-        bottom_results = reader.readtext(big_bottom, detail=0)
+        try:
+            bottom_results = reader.readtext(big_bottom, detail=0)
+        except Exception as exc:
+            print(f"[OCR META] footer OCR failed; continuing with title/image matching: {exc}")
+            bottom_results = []
         raw_bottom_text = " ".join(bottom_results).lower()
         clean_bottom_text = re.sub(r"[^a-z0-9/ -]", " ", raw_bottom_text)
         clean_bottom_text = re.sub(r"\s+", " ", clean_bottom_text).strip()
@@ -1638,6 +2124,11 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
                 for word in words:
                     if word in unique_sets and word not in detected_sets:
                         detected_sets.append(word)
+
+        # Export the best OCR-only guesses for the desktop review panel. These
+        # are kept separate from any printing selected by image/catalog matching.
+        LAST_OCR_SET_GUESS = str(detected_sets[0]).upper() if detected_sets else ""
+        LAST_OCR_COLLECTOR_GUESS = str(detected_collector_num or "").strip()
 
         if detected_artist:
             print(f"[*] Detected artist: '{detected_artist}'")

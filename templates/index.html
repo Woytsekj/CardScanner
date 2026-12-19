@@ -33,7 +33,6 @@
           </div>
         </details>
         {% endif %}
-        {% if not postgres_mode %}
         <details class="inventory-transfer-menu">
           <summary class="button secondary">Scanner tools <span aria-hidden="true">▾</span></summary>
           <div class="inventory-transfer-dropdown">
@@ -41,7 +40,6 @@
             <a href="{{ url_for('scanner_desktop_download') }}">Desktop scanner</a>
           </div>
         </details>
-        {% endif %}
       </div>
     </section>
 

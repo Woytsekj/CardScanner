@@ -42,6 +42,7 @@ class ScannerMetadataTests(unittest.TestCase):
         self.eng.INV_DB_NAME = str(root / "inventory.sqlite3")
         self.eng.QUEUE_FILE = str(root / "scan_queue.jsonl")
         self.eng.REJECTED_QUEUE_FILE = str(root / "scan_queue_rejected.jsonl")
+        self.eng.SESSION_FILE = str(root / "scanner_session.json")
         self.eng.SERVER_URL = "https://scanner-test.invalid"
         self.eng.SESSION_USERNAME = "alice"
         self.eng.SESSION_CSRF_TOKEN = "test-session-csrf"
@@ -53,6 +54,92 @@ class ScannerMetadataTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def test_login_rejects_a_redirect_back_to_login_and_reports_server_message(self):
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = (
+            b'<meta name="csrf-token" content="initial-csrf">'
+            b'<form><input name="username"></form>'
+        )
+
+        rejected_login = self.eng.requests.Response()
+        rejected_login.status_code = 200
+        rejected_login.url = f"{self.eng.SERVER_URL}/login?next=%2Fscanner%2Fmobile%2F"
+        rejected_login._content = (
+            b'<div class="status error-text">Invalid username or password.</div>'
+            b'<meta name="csrf-token" content="login-page-csrf">'
+        )
+
+        with patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=rejected_login):
+            result = self.eng.login_to_server("alice", "not-the-password")
+
+        self.assertFalse(result["success"])
+        self.assertIn("Invalid username or password.", result["error"])
+        self.assertFalse(self.eng.SESSION_AUTHENTICATED)
+        self.assertEqual(self.eng.SESSION_USERNAME, "")
+
+    def test_debug_login_trace_excludes_password_and_csrf_values(self):
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = b'<meta name="csrf-token" content="SECRET-CSRF-TOKEN">'
+
+        rejected_login = self.eng.requests.Response()
+        rejected_login.status_code = 200
+        rejected_login.url = f"{self.eng.SERVER_URL}/login"
+        rejected_login._content = (
+            b'<div class="status error-text">Invalid username or password.</div>'
+        )
+
+        old_debug = self.eng.DEBUG_MODE
+        old_callback = self.eng._DEBUG_CALLBACK
+        try:
+            self.eng.set_debug_mode(True)
+            with patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page), \
+                 patch.object(self.eng.SERVER_SESSION, "post", return_value=rejected_login):
+                self.eng.login_to_server("alice", "SUPER-SECRET-PASSWORD")
+
+            trace = "\\n".join(self.eng.get_debug_history())
+            self.assertIn("GET /login", trace)
+            self.assertIn("POST /login", trace)
+            self.assertNotIn("SUPER-SECRET-PASSWORD", trace)
+            self.assertNotIn("SECRET-CSRF-TOKEN", trace)
+        finally:
+            self.eng.set_debug_mode(old_debug, old_callback)
+
+    def test_login_marks_session_authenticated_only_after_scanner_api_accepts_it(self):
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = b'<meta name="csrf-token" content="initial-csrf">'
+
+        login_redirect = self.eng.requests.Response()
+        login_redirect.status_code = 200
+        login_redirect.url = f"{self.eng.SERVER_URL}/scanner/mobile/"
+        login_redirect._content = b'<meta name="csrf-token" content="authenticated-csrf">'
+
+        scanner_page = self.eng.requests.Response()
+        scanner_page.status_code = 200
+        scanner_page.url = f"{self.eng.SERVER_URL}/scanner/mobile/"
+        scanner_page._content = b'<meta name="csrf-token" content="authenticated-csrf">'
+
+        options = self.eng.requests.Response()
+        options.status_code = 200
+        options.url = f"{self.eng.SERVER_URL}/api/scanner/mobile/options"
+        options._content = b'{"success":true,"people":[{"id":5,"name":"Alice","account_id":"alice"}],"locations":[]}'
+
+        with patch.object(self.eng.SERVER_SESSION, "get", side_effect=[login_page, scanner_page, options]), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=login_redirect):
+            result = self.eng.login_to_server("alice", "valid-password")
+
+        self.assertTrue(result["success"])
+        self.assertTrue(self.eng.SESSION_AUTHENTICATED)
+        self.assertEqual(self.eng.SESSION_USERNAME, "alice")
+        self.assertEqual(self.eng.SESSION_CSRF_TOKEN, "authenticated-csrf")
+        self.assertEqual(result["people"][0]["name"], "Alice")
 
     def test_person_account_and_location_normalization(self):
         people = self.eng._normalize_person_options([
@@ -172,9 +259,9 @@ class ScannerMetadataTests(unittest.TestCase):
         self.eng.SESSION_CSRF_TOKEN = "csrf"
         self.eng.SESSION_AUTHENTICATED = True
         records = [
-            {"account_username": "alice", "payload": {"scan_id": "alice-1"}},
-            {"account_username": "bob", "payload": {"scan_id": "bob-1"}},
-            {"account_username": None, "payload": {"scan_id": "unscoped-1"}},
+            {"server_url": self.eng.SERVER_URL, "account_username": "alice", "payload": {"scan_id": "alice-1"}},
+            {"server_url": self.eng.SERVER_URL, "account_username": "bob", "payload": {"scan_id": "bob-1"}},
+            {"server_url": self.eng.SERVER_URL, "account_username": None, "payload": {"scan_id": "unscoped-1"}},
         ]
         Path(self.eng.QUEUE_FILE).write_text(
             "".join(json.dumps(item) + "\n" for item in records), encoding="utf-8"
@@ -196,7 +283,7 @@ class ScannerMetadataTests(unittest.TestCase):
         self.eng.SESSION_USERNAME = "alice"
         self.eng.SESSION_CSRF_TOKEN = "csrf"
         self.eng.SESSION_AUTHENTICATED = True
-        record = {"account_username": "alice", "payload": {"scan_id": "pending-1"}}
+        record = {"server_url": self.eng.SERVER_URL, "account_username": "alice", "payload": {"scan_id": "pending-1"}}
         Path(self.eng.QUEUE_FILE).write_text(json.dumps(record) + "\n", encoding="utf-8")
         response = self.eng.requests.Response()
         response.status_code = 401
@@ -207,9 +294,59 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertEqual(remaining, [record])
         self.assertFalse(Path(self.eng.REJECTED_QUEUE_FILE).exists())
 
+    def test_server_url_normalization_and_session_paths_are_isolated(self):
+        self.assertEqual(
+            self.eng._normalize_server_url(" HTTPS://Scanner-Test.Invalid/ "),
+            "https://scanner-test.invalid",
+        )
+        dev_file = self.eng._session_file_for_server("http://192.168.4.27:5052")
+        prod_file = self.eng._session_file_for_server("https://cards.stinkywar.com")
+        self.assertNotEqual(dev_file, prod_file)
+        self.assertTrue(dev_file.endswith(".json"))
+        with self.assertRaises(ValueError):
+            self.eng._normalize_server_url("ftp://scanner-test.invalid")
+
+    def test_queue_records_the_originating_server(self):
+        self.eng.queue_scan({"scan_id": "server-scoped-1"}, account_username="alice")
+        record = json.loads(Path(self.eng.QUEUE_FILE).read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(record["server_url"], self.eng.SERVER_URL)
+        self.assertEqual(record["account_username"], "alice")
+
+    def test_pending_queue_from_another_server_is_never_replayed(self):
+        record = {
+            "server_url": "https://other-server.invalid",
+            "account_username": "alice",
+            "payload": {"scan_id": "other-server-1"},
+        }
+        Path(self.eng.QUEUE_FILE).write_text(json.dumps(record) + "\n", encoding="utf-8")
+        with patch.object(self.eng, "post_remote_scan", side_effect=AssertionError("must not cross server boundaries")):
+            self.assertEqual(self.eng.flush_pending_queue(), 0)
+        remaining = [
+            json.loads(line)
+            for line in Path(self.eng.QUEUE_FILE).read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(remaining, [record])
+
+    def test_printing_image_hash_scoring_uses_best_inset_distance(self):
+        class FakeHash:
+            def __init__(self, value):
+                self.value = value
+
+            def __sub__(self, other):
+                return abs(self.value - other.value)
+
+        hashes = [FakeHash(10), FakeHash(19), FakeHash(28)]
+        cards = [
+            {"id": "best", "hash": FakeHash(12)},
+            {"id": "weaker", "hash": FakeHash(35)},
+            {"id": "remote-only", "hash": None},
+        ]
+        scores = self.eng.score_printing_candidates(hashes, cards)
+        self.assertEqual(scores, {"best": 2, "weaker": 7})
+        
     def test_queued_validation_rejection_is_preserved_and_does_not_block_queue(self):
         payload = {"name": "Sol Ring", "is_vending": True}
-        queued = {"account_username": "alice", "payload": payload}
+        queued = {"server_url": self.eng.SERVER_URL, "account_username": "alice", "payload": payload}
         Path(self.eng.QUEUE_FILE).write_text(json.dumps(queued) + "\n", encoding="utf-8")
         with patch.object(self.eng, "post_remote_scan", side_effect=self.eng.ScannerAPIRejected("Deck conflict")):
             self.eng.flush_pending_queue()
@@ -220,6 +357,64 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertIn("Deck conflict", record["error"])
         self.assertFalse(Path(self.eng.QUEUE_FILE).exists())
 
+
+    def test_collector_parser_ignores_power_toughness_fractions(self):
+        self.assertIsNone(self.eng.parse_collector_number(["1", "/", "1"], "1/1"))
+        self.assertIsNone(self.eng.parse_collector_number(["10", "/", "10"], "10/10"))
+        self.assertIsNone(self.eng.parse_collector_number(["1/1"], "Moopsy 1/1"))
+
+    def test_collector_parser_accepts_real_set_number_fractions(self):
+        self.assertEqual(
+            self.eng.parse_collector_number(["207/281"], "207/281"),
+            "207",
+        )
+        self.assertEqual(
+            self.eng.parse_collector_number(["1", "/", "281"], "1 / 281"),
+            "1",
+        )
+
+    def test_collector_parser_prefers_valid_number_over_power_toughness(self):
+        self.assertEqual(
+            self.eng.parse_collector_number(["Moopsy", "207", "1/1"], "Moopsy 207 1/1"),
+            "207",
+        )
+        self.assertIsNone(self.eng.parse_collector_number(["1"], "1"))
+
+    def test_printing_search_queries_relax_truncated_ocr_collector(self):
+        queries = self.eng.build_printing_search_queries(
+            "Temple of the False God",
+            ocr_set_code="",
+            ocr_collector_number="43",
+            candidate_set_code="FIC",
+            candidate_collector_number="438",
+        )
+        self.assertEqual(
+            queries,
+            [
+                "Temple of the False God 43",
+                "Temple of the False God FIC 438",
+                "Temple of the False God FIC",
+                "Temple of the False God",
+            ],
+        )
+
+    def test_printing_search_queries_keep_exact_ocr_first_and_dedupe(self):
+        queries = self.eng.build_printing_search_queries(
+            "Forest",
+            ocr_set_code="FDN",
+            ocr_collector_number="290",
+            candidate_set_code="FDN",
+            candidate_collector_number="290",
+        )
+        self.assertEqual(
+            queries,
+            [
+                "Forest FDN 290",
+                "Forest FDN",
+                "Forest 290",
+                "Forest",
+            ],
+        )
 
 if __name__ == "__main__":
     unittest.main()

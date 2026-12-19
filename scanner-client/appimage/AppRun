@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+
+APPDIR="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)}"
+SCANNER_DIR="$APPDIR/usr/share/cardscanner/scanner-client"
+
+XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+CONFIG_DIR="$XDG_CONFIG_HOME/cardscanner-desktop"
+DATA_DIR="$XDG_DATA_HOME/cardscanner-desktop"
+STATE_DIR="$XDG_STATE_HOME/cardscanner-desktop"
+CONFIG_FILE="$CONFIG_DIR/scanner.env.fish"
+LOG_FILE="$STATE_DIR/scanner.log"
+
+mkdir -p "$CONFIG_DIR" "$DATA_DIR" "$STATE_DIR"
+
+# Create a private, editable Fish config on first launch. The AppImage itself
+# remains read-only and can be moved or replaced without losing user settings.
+if [ ! -f "$CONFIG_FILE" ]; then
+    cp "$SCANNER_DIR/scanner.env.fish.example" "$CONFIG_FILE"
+    chmod 600 "$CONFIG_FILE"
+fi
+
+export XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+export MTG_SCANNER_APPIMAGE=1
+export MTG_SCANNER_DATA_DIR="$DATA_DIR"
+export MTG_SCANNER_SESSION_FILE="$DATA_DIR/scanner_session.json"
+export PYTHONUNBUFFERED=1
+
+if ! command -v fish >/dev/null 2>&1; then
+    MESSAGE="CardScanner AppImage requires the Fish shell. Install fish with your Linux distribution's package manager."
+    if command -v zenity >/dev/null 2>&1; then
+        zenity --error --title="CardScanner" --text="$MESSAGE" || true
+    elif command -v kdialog >/dev/null 2>&1; then
+        kdialog --error "$MESSAGE" --title "CardScanner" || true
+    else
+        echo "$MESSAGE" >&2
+    fi
+    exit 1
+fi
+
+if [ -t 1 ] && [ -t 2 ]; then
+    exec fish "$SCANNER_DIR/start_scanner.fish" "$@"
+else
+    exec fish "$SCANNER_DIR/start_scanner.fish" "$@" >>"$LOG_FILE" 2>&1
+fi
