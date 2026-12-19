@@ -1082,6 +1082,9 @@ class ScannerWindow(QMainWindow):
         self.debug_mode_checkbox.setChecked(
             self.camera_settings.value("debug_mode", False, type=bool)
         )
+        # This checkbox is mouse-operated; letting it retain keyboard focus
+        # makes Space toggle Debug instead of invoking the configured Scan key.
+        self.debug_mode_checkbox.setFocusPolicy(Qt.NoFocus)
         self.debug_mode_checkbox.toggled.connect(self.on_debug_mode_changed)
         debug_controls.addWidget(self.debug_mode_checkbox)
         debug_controls.addStretch(1)
@@ -1766,7 +1769,11 @@ class ScannerWindow(QMainWindow):
             shortcut = self._hotkey_shortcuts.get(action)
             if shortcut is None:
                 shortcut = QShortcut(sequence, self)
-                shortcut.setContext(Qt.WindowShortcut)
+                # Application context intercepts scanner shortcuts before a
+                # focused non-text control (notably QCheckBox) consumes Space.
+                # Focus-change handling below disables them in text editors
+                # and modal dialogs.
+                shortcut.setContext(Qt.ApplicationShortcut)
                 shortcut.setAutoRepeat(False)
                 shortcut.activated.connect(
                     lambda name=action: self._run_hotkey_action(name)
