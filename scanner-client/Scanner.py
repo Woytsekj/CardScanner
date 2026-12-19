@@ -1759,9 +1759,6 @@ class ScannerWindow(QMainWindow):
         # and never trigger while this application is not the active window.
         if QApplication.activeModalWidget() is not None:
             return False
-        if not self.isActiveWindow():
-            return False
-
         if not isinstance(watched, QWidget):
             return False
         try:
