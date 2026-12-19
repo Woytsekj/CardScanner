@@ -1756,7 +1756,11 @@ class ScannerWindow(QMainWindow):
         return QKeySequence.fromString(text, QKeySequence.PortableText)
 
     def _event_hotkey_text(self, event):
-        sequence = QKeySequence(int(event.key()) | int(event.modifiers()))
+        # PySide6 exposes Qt 6 keyboard modifiers as an enum with an integer
+        # .value; int(enum) is not supported by all supported PySide6 builds.
+        modifiers = event.modifiers()
+        modifier_bits = int(getattr(modifiers, "value", modifiers))
+        sequence = QKeySequence(int(event.key()) | modifier_bits)
         return sequence.toString(QKeySequence.PortableText).casefold()
 
     def eventFilter(self, watched, event):
