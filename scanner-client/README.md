@@ -61,7 +61,7 @@ If your system's Fish activation script is unavailable, activate the environment
 
 ## AppImage (Linux x86_64)
 
-The **Desktop Scanner AppImage** workflow builds `CardScanner-Desktop-x86_64.AppImage` for pull requests and updates to `main`. Download it from the workflow run's Artifacts section.
+The **Desktop Scanner AppImage** workflow builds `CardScanner-Desktop-x86_64.AppImage` for pull requests and updates to `main`. Every successful build on `main` is published as the latest GitHub Release asset, and the website's **Scanner tools → Download Desktop App (Linux AppImage)** link always points to that latest release. Pull-request builds remain available from the workflow run's Artifacts section for testing.
 
 This AppImage packages the desktop scanner, icon, and click-to-launch wrapper. It intentionally reuses the host's Fish shell and Python environment rather than bundling PyTorch/ROCm. AMD ROCm libraries and PyTorch must match the installed host driver/runtime, so a single generic AppImage cannot safely bundle them. On CachyOS, the launcher automatically checks `~/.venvs/cardscanner-rocm/bin/python`; for another environment, set `MTG_SCANNER_PYTHON` in the AppImage config file.
 
