@@ -245,7 +245,7 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
             return conn.execute(
                 """
                 SELECT id, game_id, name, owner, person_id, quantity,
-                       finish, location, deck_id, for_vending
+                       finish, rarity, location, deck_id, for_vending
                 FROM app.inventory
                 WHERE id = ?
                 """,
@@ -270,6 +270,28 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
         row = self.fetch_inventory(item_id)
         self.assertEqual(row["location"], "Deck Alpha")
         self.assertIsNone(row["deck_id"])
+
+    def test_rarity_can_be_updated(self):
+        item_id = self.add_inventory()
+
+        response = self.post_update(item_id, "rarity", "mythic")
+
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertEqual(self.fetch_inventory(item_id)["rarity"], "mythic")
+
+    def test_rarity_can_be_cleared(self):
+        item_id = self.add_inventory()
+        conn = connect_app_database(expected_database="cardscanner_dev")
+        try:
+            conn.execute("UPDATE app.inventory SET rarity = ? WHERE id = ?", ("rare", item_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+        response = self.post_update(item_id, "rarity", "")
+
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertIsNone(self.fetch_inventory(item_id)["rarity"])
 
     def test_owner_change_updates_owner_and_person_link(self):
         item_id = self.add_inventory()
