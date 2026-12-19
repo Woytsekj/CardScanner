@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CardScanner
+Comment=Desktop MTG card scanner
+Exec=AppRun
+Icon=cardscanner
+Categories=Utility;Office;
+Terminal=false
+StartupNotify=true
+X-AppImage-Name=CardScanner
+X-AppImage-Arch=x86_64
