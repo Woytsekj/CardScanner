@@ -1769,11 +1769,8 @@ class ScannerWindow(QMainWindow):
         if event.type() != QEvent.KeyPress:
             return super().eventFilter(watched, event)
 
-        # Do not let a held key repeat scans or other actions.
-        if event.isAutoRepeat():
-            return True
-
-        # Dialogs and text-entry controls keep normal keyboard behavior.
+        # Dialogs and text-entry controls keep normal keyboard behavior,
+        # including native key auto-repeat while the user is typing.
         if QApplication.activeModalWidget() is not None:
             return super().eventFilter(watched, event)
 
@@ -1782,6 +1779,10 @@ class ScannerWindow(QMainWindow):
             return super().eventFilter(watched, event)
         if isinstance(focus, QComboBox) and focus.isEditable():
             return super().eventFilter(watched, event)
+
+        # Do not let a held scanner key repeat scans or other actions.
+        if event.isAutoRepeat():
+            return True
 
         key_text = self._event_hotkey_text(event)
         key = event.key()
@@ -1827,27 +1828,6 @@ class ScannerWindow(QMainWindow):
                 return True
 
         return super().eventFilter(watched, event)
-
-    def _run_hotkey_action(self, action):
-        """Run one scanner action after QApplication has intercepted its key."""
-        print(f"[HOTKEY] {action} key handler activated", flush=True)
-        self.debug_event(f"{action.capitalize()} shortcut activated.")
-        if action == "scan":
-            if not self.scan_busy and not self.review_active:
-                self.scan_card()
-            return
-        if action == "save":
-            if self.pending_card is not None:
-                self.save_pending()
-            return
-        if action == "cancel":
-            if self.pending_card is not None or self.review_active:
-                self.cancel_pending()
-            return
-        if action == "finish":
-            if self.pending_card is None and not self.scan_busy:
-                next_index = 1 if not self.is_foil_mode else 0
-                self.finish_combo.setCurrentIndex(next_index)
 
     def open_hotkey_settings(self):
         """Edit single-key bindings and persist them in QSettings."""
