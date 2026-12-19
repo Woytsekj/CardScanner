@@ -1784,22 +1784,37 @@ class ScannerWindow(QMainWindow):
         """Handle configured keys from QApplication.notify before widget dispatch."""
         if event.type() != QEvent.KeyPress or not isinstance(event, QKeyEvent):
             return False
-        if not self._keyboard_hotkeys_allowed(receiver):
-            return False
 
         pressed = QKeySequence(int(event.key()) | int(event.modifiers()))
-        for action in ("scan", "save", "cancel", "finish"):
-            configured = self._sequence_for_hotkey(self.hotkeys.get(action, ""))
-            if configured.count() != 1 or configured != pressed:
-                continue
+        action = None
+        for candidate_action in ("scan", "save", "cancel", "finish"):
+            configured = self._sequence_for_hotkey(self.hotkeys.get(candidate_action, ""))
+            if configured.count() == 1 and configured == pressed:
+                action = candidate_action
+                break
+        if action is None:
+            return False
 
-            # Consume auto-repeat too, so holding a key cannot repeat an action
-            # or pass Space through to a focused checkbox/button.
-            if not event.isAutoRepeat():
-                self._run_hotkey_action(action)
-            return True
+        focus = QApplication.focusWidget()
+        receiver_name = type(receiver).__name__
+        focus_name = type(focus).__name__ if focus is not None else "None"
+        allowed = self._keyboard_hotkeys_allowed(receiver)
+        if not event.isAutoRepeat():
+            trace = (
+                f"Shortcut key received: {action}; receiver={receiver_name}; "
+                f"focus={focus_name}; allowed={allowed}"
+            )
+            print(f"[HOTKEY EVENT] {trace}", flush=True)
+            self.debug_event(trace)
 
-        return False
+        if not allowed:
+            return False
+
+        # Consume auto-repeat too, so holding a key cannot repeat an action
+        # or pass Space through to a focused checkbox/button.
+        if not event.isAutoRepeat():
+            self._run_hotkey_action(action)
+        return True
 
     def _run_hotkey_action(self, action):
         """Run one scanner action after QApplication has intercepted its key."""
