@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt, QTimer, QEvent, QSettings, QPointF, QThread, Signal
 from PySide6.QtGui import (
-    QImage, QPixmap, QFont, QKeyEvent, QIcon, QPainter, QColor, QKeySequence, QShortcut
+    QImage, QPixmap, QFont, QKeyEvent, QIcon, QPainter, QColor, QKeySequence
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout,
@@ -1739,15 +1739,11 @@ class ScannerWindow(QMainWindow):
             "Hotkeys: " + " · ".join(parts)
             + " · Mouse wheel = Zoom · Drag = Pan · Double-click = Reset view"
         )
-        self._refresh_keyboard_shortcuts()
-        app = QApplication.instance()
-        if app is not None and not getattr(self, "_shortcut_focus_signal_connected", False):
-            try:
-                app.focusChanged.connect(self._on_keyboard_focus_changed)
-                self._shortcut_focus_signal_connected = True
-            except (AttributeError, RuntimeError):
-                pass
-        self._on_keyboard_focus_changed(None, QApplication.focusWidget())
+        if hasattr(self, "scan_button"):
+            self.scan_button.setText(
+                f"Scan Card  [{self.hotkeys.get('scan', 'Space')}]"
+            )
+        self._install_hotkey_event_filter()
 
     def _sequence_for_hotkey(self, binding):
         text = str(binding or "").strip()
@@ -1759,64 +1755,71 @@ class ScannerWindow(QMainWindow):
             return QKeySequence(Qt.Key_Escape)
         return QKeySequence.fromString(text, QKeySequence.PortableText)
 
-    def _refresh_keyboard_shortcuts(self):
-        """Create/update native Qt shortcuts; no global event-filter parsing."""
-        if not hasattr(self, "_hotkey_shortcuts"):
-            self._hotkey_shortcuts = {}
+    def _install_hotkey_event_filter(self):
+        """Install one app-level filter so shortcuts are handled before child widgets."""
+        app = QApplication.instance()
+        if app is None or getattr(self, "_hotkey_event_filter_installed", False):
+            return
+        app.installEventFilter(self)
+        self._hotkey_event_filter_installed = True
 
-        for action in ("scan", "save", "cancel", "finish"):
-            sequence = self._sequence_for_hotkey(self.hotkeys.get(action, ""))
-            shortcut = self._hotkey_shortcuts.get(action)
-            if shortcut is None:
-                shortcut = QShortcut(sequence, self)
-                # Application context intercepts scanner shortcuts before a
-                # focused non-text control (notably QCheckBox) consumes Space.
-                # Focus-change handling below disables them in text editors
-                # and modal dialogs.
-                shortcut.setContext(Qt.ApplicationShortcut)
-                shortcut.setAutoRepeat(False)
-                shortcut.activated.connect(
-                    lambda name=action: self._run_hotkey_action(name)
-                )
-                self._hotkey_shortcuts[action] = shortcut
-            else:
-                shortcut.setKey(sequence)
-
-        self._update_keyboard_shortcut_enabled_state(QApplication.focusWidget())
-
-    def _keyboard_shortcuts_allowed_for_focus(self, widget):
+    def _keyboard_hotkeys_allowed(self, watched):
+        # Never steal keystrokes from a dialog (including the shortcut editor),
+        # and never trigger while this application is not the active window.
         if QApplication.activeModalWidget() is not None:
             return False
-        if widget is None:
-            return True
+        if QApplication.activeWindow() is not self:
+            return False
+
+        if not isinstance(watched, QWidget):
+            return False
         try:
-            if widget is not self and not self.isAncestorOf(widget):
+            if watched is not self and not self.isAncestorOf(watched):
                 return False
         except RuntimeError:
             return False
-        if isinstance(widget, (QLineEdit, QPlainTextEdit, QKeySequenceEdit)):
+
+        focus = QApplication.focusWidget()
+        if focus is not None:
+            try:
+                if focus is not self and not self.isAncestorOf(focus):
+                    return False
+            except RuntimeError:
+                return False
+        # Keep ordinary typing and editable controls completely untouched.
+        if isinstance(focus, (QLineEdit, QPlainTextEdit, QKeySequenceEdit)):
             return False
-        if isinstance(widget, QComboBox) and widget.isEditable():
+        if isinstance(focus, QComboBox) and focus.isEditable():
             return False
         return True
 
-    def _update_keyboard_shortcut_enabled_state(self, widget):
-        allowed = self._keyboard_shortcuts_allowed_for_focus(widget)
-        for shortcut in getattr(self, "_hotkey_shortcuts", {}).values():
-            shortcut.setEnabled(allowed)
+    def eventFilter(self, watched, event):
+        """Dispatch configured scanner keys before buttons/checkboxes consume them."""
+        if event.type() != QEvent.KeyPress or not isinstance(event, QKeyEvent):
+            return super().eventFilter(watched, event)
+        if not self._keyboard_hotkeys_allowed(watched):
+            return super().eventFilter(watched, event)
 
-    def _on_keyboard_focus_changed(self, _old, new):
-        self._update_keyboard_shortcut_enabled_state(new)
+        pressed = QKeySequence(int(event.key()) | int(event.modifiers()))
+        for action in ("scan", "save", "cancel", "finish"):
+            configured = self._sequence_for_hotkey(self.hotkeys.get(action, ""))
+            if configured.count() != 1 or configured != pressed:
+                continue
+
+            # Consume auto-repeat as well, so a held Space never toggles a
+            # checkbox or repeats a scan after the initial key-down.
+            if not event.isAutoRepeat():
+                self._run_hotkey_action(action)
+            return True
+
+        return super().eventFilter(watched, event)
 
     def _run_hotkey_action(self, action):
-        """Dispatch a native QShortcut after guarding text fields and modal dialogs."""
-        if not self._keyboard_shortcuts_allowed_for_focus(QApplication.focusWidget()):
-            return
-
-        print(f"[HOTKEY] {action} shortcut activated", flush=True)
+        """Run the action after the app-level event filter has validated focus."""
+        print(f"[HOTKEY] {action} key handler activated", flush=True)
         if action == "scan":
-            if not self.scan_busy and time.monotonic() >= self.scan_block_until:
-                self.debug_event("Scan QShortcut activated.")
+            if not self.scan_busy and not self.review_active:
+                self.debug_event("Scan key handler activated.")
                 self.scan_card()
             return
         if action == "save":
