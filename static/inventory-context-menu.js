@@ -11,6 +11,7 @@
   const status = document.getElementById("inventoryQuickEditStatus");
   const submitButton = form.querySelector('button[type="submit"]');
   let activeTile = null;
+  let editingTile = null;
 
   const fields = {
     quantity: document.getElementById("inventoryQuickEditQuantity"),
@@ -48,6 +49,7 @@
 
   function openEditor(tile, focusField) {
     if (!tile || tile.dataset.inventoryEditable !== "1") return;
+    editingTile = tile;
     hideMenu();
     document.getElementById("inventoryQuickEditCardName").textContent =
       tile.dataset.cardName || "Inventory card";
@@ -124,6 +126,7 @@
   window.addEventListener("scroll", hideMenu, true);
   window.addEventListener("resize", hideMenu);
 
+  dialog.addEventListener("close", () => { editingTile = null; });
   document.getElementById("inventoryQuickEditClose")?.addEventListener("click", () => dialog.close());
   document.getElementById("inventoryQuickEditCancel")?.addEventListener("click", () => dialog.close());
   fields.deck_id.addEventListener("change", () => {
@@ -132,7 +135,7 @@
   });
 
   function changed(field, value) {
-    const oldValue = activeTile.dataset[{
+    const oldValue = editingTile.dataset[{
       quantity: "cardQuantity",
       rarity: "cardRarity",
       finish: "cardFinish",
@@ -163,7 +166,7 @@
 
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (!activeTile) return;
+    if (!editingTile) return;
 
     const quantity = Number(fields.quantity.value);
     if (!Number.isSafeInteger(quantity) || quantity < 1) {
@@ -189,7 +192,7 @@
       return;
     }
 
-    const tile = activeTile;
+    const tile = editingTile;
     const changedFields = ["owner", "quantity", "rarity", "finish", "location", "deck_id", "for_vending"]
       .filter(field => changed(field, values[field]));
     if (!changedFields.length) {
