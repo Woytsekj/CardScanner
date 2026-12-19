@@ -29,7 +29,7 @@ jobs:
       - name: Install desktop packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes fish desktop-file-utils
+          sudo apt-get install --yes fish desktop-file-utils librsvg2-bin
 
       - name: Validate launchers and desktop entry
         run: |
@@ -37,6 +37,7 @@ jobs:
           bash -n scanner-client/appimage/build_appimage.sh
           fish --no-config --no-execute scanner-client/start_scanner.fish
           desktop-file-validate scanner-client/appimage/cardscanner.desktop
+          python3 -m py_compile scanner-client/Scanner.py scanner-client/scanner_engine.py scanner-client/camera_probe.py
 
       - name: Build AppImage
         run: bash scanner-client/appimage/build_appimage.sh
