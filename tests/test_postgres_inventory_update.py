@@ -173,12 +173,13 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
             row = conn.execute(
                 """
                 INSERT INTO app.decklists (
-                    game_id, name, source, created_at, updated_at, tags_json
+                    game_id, name, source, created_at, updated_at, tags_json,
+                    person_name
                 )
-                VALUES ('mtg', ?, 'manual', now(), now(), '[]'::jsonb)
+                VALUES ('mtg', ?, 'manual', now(), now(), '[]'::jsonb, ?)
                 RETURNING id
                 """,
-                (name or f"PG Inventory Update Deck {self.token}",),
+                (name or f"PG Inventory Update Deck {self.token}", self.owner_name),
             ).fetchone()
             conn.commit()
             deck_id = int(row["id"])
