@@ -25,6 +25,7 @@ def update_inventory_field(
         "quantity": "quantity",
         "finish": "finish",
         "location": "location",
+        "rarity": "rarity",
     }
 
     if field not in {"owner", "deck_id", "for_vending", *columns}:
