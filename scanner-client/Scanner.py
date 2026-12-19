@@ -1755,8 +1755,7 @@ class ScannerWindow(QMainWindow):
         return QKeySequence.fromString(text, QKeySequence.PortableText)
 
     def _keyboard_hotkeys_allowed(self, watched):
-        # Never steal keystrokes from a dialog (including the shortcut editor),
-        # and never trigger while this application is not the active window.
+        # Never steal keystrokes from a dialog (including the shortcut editor).
         if QApplication.activeModalWidget() is not None:
             return False
         if not isinstance(watched, QWidget):
