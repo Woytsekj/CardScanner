@@ -2454,3 +2454,84 @@ body[data-vending-mode] .deck-card-inspector.oracle-dialog:not([hidden])[data-di
 /* Sign-in screen background (#65) */
 body.login-screen { background:var(--bg) url("login-background.svg") center / 100% 100% no-repeat fixed; }
 .login-screen .auth-card { background:rgba(22,22,26,.92); box-shadow:0 18px 50px rgba(0,0,0,.55); }
+
+
+/* Grid-card right-click actions and the compact single-card editor. */
+.inventory-card-context-menu {
+  position: fixed;
+  z-index: 1400;
+  display: grid;
+  gap: 3px;
+  min-width: 218px;
+  max-width: min(280px, calc(100vw - 20px));
+  padding: 6px;
+  border: 1px solid #40536d;
+  border-radius: 9px;
+  background: #101b2c;
+  color: #edf4ff;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, .5);
+}
+.inventory-card-context-menu[hidden] { display: none; }
+.inventory-card-context-menu button {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font-size: 13px;
+}
+.inventory-card-context-menu button:hover,
+.inventory-card-context-menu button:focus-visible {
+  outline: none;
+  background: #263a56;
+}
+.inventory-card-context-menu button:disabled {
+  color: #718096;
+  cursor: not-allowed;
+}
+.inventory-card-context-menu .context-menu-divider {
+  height: 1px;
+  margin: 3px 2px;
+  background: #34445b;
+}
+.inventory-quick-edit-dialog { width: min(600px, calc(100vw - 28px)); }
+.inventory-quick-edit-form { display: grid; gap: 12px; }
+.inventory-quick-edit-form h2 { margin: 0; }
+.inventory-quick-edit-form .quick-edit-subtitle { margin: -6px 0 0; color: var(--muted); font-size: 13px; }
+.inventory-quick-edit-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 11px;
+}
+.inventory-quick-edit-fields label { min-width: 0; }
+.inventory-quick-edit-fields input:not([type=checkbox]),
+.inventory-quick-edit-fields select {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid #43536b;
+  border-radius: 5px;
+  background: #172337;
+  color: #f3f6fb;
+}
+.inventory-quick-edit-fields .quick-edit-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  align-self: end;
+  gap: 8px;
+  min-height: 40px;
+  color: #d7e0ee;
+}
+.inventory-quick-edit-fields .quick-edit-check input { width: 17px; height: 17px; }
+.inventory-quick-edit-form .quick-edit-status { min-height: 20px; color: #9fe2ba; font-size: 13px; }
+.inventory-quick-edit-form .quick-edit-status.error { color: #ff9b9b; }
+@media (max-width: 520px) {
+  .inventory-quick-edit-fields { grid-template-columns: 1fr; }
+}
