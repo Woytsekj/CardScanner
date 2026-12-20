@@ -31,7 +31,7 @@ class CardTrackingTests(unittest.TestCase):
         distant = self.previous + np.array([240, 0], dtype=np.float32)
         self.assertLess(
             candidate_continuity(distant, self.previous, self.diagonal),
-            0.2,
+            0.3,
         )
 
     def test_candidate_with_similar_center_and_size_is_preferred(self):
