@@ -2929,7 +2929,8 @@ def insert_or_increment_scan(payload: dict[str, Any]) -> dict[str, Any]:
 def login():
     user = current_user()
     if user:
-        if int(user["is_admin"]) or str(user["role"]).lower() == "admin":
+        role = str(user["role"] or "").lower()
+        if is_admin_user(user) or role in {"user", "member"}:
             return redirect(url_for("index"))
         return redirect(url_for("vending_view"))
     return render_template("login.html", next_url=safe_next_url(request.args.get("next", "")), error=request.args.get("error", ""))
@@ -2995,10 +2996,14 @@ def login_post():
     session["is_admin"] = bool(int(user["is_admin"]) or int(user["is_superadmin"]) or str(user["role"]).lower() in {"admin", "superadmin"})
     session["is_superadmin"] = bool(int(user["is_superadmin"]) or str(user["role"]).lower() == "superadmin")
     session["csrf_token"] = token_urlsafe(32)
-    if int(user["is_admin"]) or int(user["is_superadmin"]) or str(user["role"]).lower() in {"admin", "superadmin"}:
+    role = str(user["role"] or "").lower()
+    if is_admin_user(user):
         return redirect(next_url if next_url else url_for("index"))
-    allowed_member_next = next_url.startswith("/vending") or next_url == "/scanner/mobile" or next_url.startswith("/scanner/mobile/")
-    return redirect(next_url if next_url and allowed_member_next else url_for("vending_view"))
+    if role in {"user", "member"}:
+        allowed_member_next = next_url == url_for("index") or next_url == "/scanner/mobile" or next_url.startswith("/scanner/mobile/")
+        return redirect(next_url if next_url and allowed_member_next else url_for("index"))
+    allowed_vendor_next = next_url.startswith("/vending")
+    return redirect(next_url if next_url and allowed_vendor_next else url_for("vending_view"))
 
 
 @app.post("/logout")
@@ -5014,7 +5019,7 @@ def update_inventory():
         return jsonify({"success": False, "error": "Inventory row not found."}), 404
     if not _can_manage_inventory_row(item_id):
         return jsonify({"success": False, "error": "You can only edit cards in collections you manage."}), 403
-    if field not in {"quantity", "owner", "finish", "location", "for_vending", "deck_id"}:
+    if field not in {"quantity", "owner", "finish", "rarity", "location", "for_vending", "deck_id"}:
         return jsonify({"success": False, "error": "Invalid field"}), 400
     if field == "quantity":
         value = parse_qty(value)
@@ -5035,6 +5040,8 @@ def update_inventory():
             return jsonify({"success": False, "error": "You cannot move cards into a collection you do not manage."}), 403
     elif field == "finish":
         value = normalize_finish(value)
+    elif field == "rarity":
+        value = str(value or "").strip()[:40] or None
     elif field == "location":
         value = str(value or "Free").strip()[:120] or "Free"
     elif field == "for_vending":
@@ -5052,6 +5059,18 @@ def update_inventory():
                 value = int(value)
             except (TypeError, ValueError):
                 return jsonify({"success": False, "error": "Invalid deck."}), 400
+            if not _can_manage_deck(value):
+                deck_conn = _account_connection()
+                try:
+                    game_filter = " AND game_id='mtg'" if DATABASE_BACKEND == "postgres" else ""
+                    deck_exists = deck_conn.execute(
+                        f"SELECT 1 FROM {_account_table('decklists')} WHERE id=?{game_filter} LIMIT 1",
+                        (value,),
+                    ).fetchone()
+                finally:
+                    deck_conn.close()
+                if deck_exists:
+                    return jsonify({"success": False, "error": "You cannot assign cards to a deck you do not manage."}), 403
 
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_inventory_update import update_inventory_field

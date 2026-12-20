@@ -30,6 +30,7 @@ jobs:
           node --check static/multi-select.js
           node --check static/price-history.js
           node --check static/analytics.js
+          node --check static/inventory-context-menu.js
 
       - name: Set up Python for regression tests
         uses: actions/setup-python@v5

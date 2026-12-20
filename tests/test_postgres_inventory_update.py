@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
 import unittest
 from uuid import uuid4
+
+from werkzeug.security import generate_password_hash
 
 from postgres.postgres_app_db import connect_app_database
 from postgres.postgres_db import close_pool, open_pool, run_migrations
@@ -39,6 +42,8 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
         self.target_name = f"PG Inventory Update Target {self.token}"
         self.inactive_name = f"PG Inventory Update Inactive {self.token}"
         self.admin_username = f"pg-invupdate-admin-{self.token}"
+        self.member_username = f"pg-invupdate-managed-{self.token}"
+        self.member_password = "test-member-password-12345"
         self.vendor_username = f"pg-invupdate-vendor-{self.token}"
         self.csrf = f"csrf-invupdate-{self.token}"
         self.card_name = f"Inventory Update Card {self.token}"
@@ -83,8 +88,8 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
                 VALUES (?, ?, FALSE, 'user', FALSE, TRUE, ?, ?)
                 """,
                 (
-                    f"pg-invupdate-managed-{self.token}",
-                    "unused-inventory-update-managed-hash",
+                    self.member_username,
+                    generate_password_hash(self.member_password),
                     self.target_person_id,
                     self.admin_username,
                 ),
@@ -107,10 +112,15 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
             conn.close()
 
         self.admin_client = self.app_module.app.test_client()
+        self.member_client = self.app_module.app.test_client()
         self.vendor_client = self.app_module.app.test_client()
 
         with self.admin_client.session_transaction() as session:
             session["username"] = self.admin_username
+            session["csrf_token"] = self.csrf
+
+        with self.member_client.session_transaction() as session:
+            session["username"] = self.member_username
             session["csrf_token"] = self.csrf
 
         with self.vendor_client.session_transaction() as session:
@@ -139,7 +149,7 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
                 (
                     self.admin_username,
                     self.vendor_username,
-                    f"pg-invupdate-managed-{self.token}",
+                    self.member_username,
                 ),
             )
             conn.execute(
@@ -163,12 +173,13 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
             row = conn.execute(
                 """
                 INSERT INTO app.decklists (
-                    game_id, name, source, created_at, updated_at, tags_json
+                    game_id, name, source, created_at, updated_at, tags_json,
+                    person_name
                 )
-                VALUES ('mtg', ?, 'manual', now(), now(), '[]'::jsonb)
+                VALUES ('mtg', ?, 'manual', now(), now(), '[]'::jsonb, ?)
                 RETURNING id
                 """,
-                (name or f"PG Inventory Update Deck {self.token}",),
+                (name or f"PG Inventory Update Deck {self.token}", self.owner_name),
             ).fetchone()
             conn.commit()
             deck_id = int(row["id"])
@@ -229,13 +240,14 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
         *,
         client=None,
         csrf=True,
+        csrf_token: str | None = None,
     ):
         kwargs = {
             "json": {"id": item_id, "field": field, "value": value},
             "base_url": "http://localhost",
         }
         if csrf:
-            kwargs["headers"] = {"X-CSRFToken": self.csrf}
+            kwargs["headers"] = {"X-CSRFToken": csrf_token or self.csrf}
 
         return (client or self.admin_client).post("/update", **kwargs)
 
@@ -245,7 +257,7 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
             return conn.execute(
                 """
                 SELECT id, game_id, name, owner, person_id, quantity,
-                       finish, location, deck_id, for_vending
+                       finish, rarity, location, deck_id, for_vending
                 FROM app.inventory
                 WHERE id = ?
                 """,
@@ -270,6 +282,90 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
         row = self.fetch_inventory(item_id)
         self.assertEqual(row["location"], "Deck Alpha")
         self.assertIsNone(row["deck_id"])
+
+    def test_personal_collection_owner_can_edit_own_cards(self):
+        own_item_id = self.add_inventory(
+            owner=self.target_name,
+            person_id=self.target_person_id,
+        )
+        admin_item_id = self.add_inventory()
+
+        login_client = self.app_module.app.test_client()
+        login_page = login_client.get("/login")
+        self.assertEqual(login_page.status_code, 200)
+        html = login_page.get_data(as_text=True)
+        csrf_match = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
+        self.assertIsNotNone(csrf_match, "Login page should include a CSRF token")
+
+        login_response = login_client.post(
+            "/login",
+            data={
+                "username": self.member_username,
+                "password": self.member_password,
+                "csrf_token": csrf_match.group(1),
+            },
+        )
+        self.assertEqual(login_response.status_code, 302)
+        self.assertEqual(login_response.headers["Location"], "/")
+
+        inventory_page = login_client.get("/?view=grid")
+        self.assertEqual(inventory_page.status_code, 200)
+        inventory_html = inventory_page.get_data(as_text=True)
+        member_csrf_match = re.search(r'<meta name="csrf-token" content="([^"]+)"', inventory_html)
+        self.assertIsNotNone(member_csrf_match, "Inventory page should include the signed-in account CSRF token")
+        member_csrf = member_csrf_match.group(1)
+        self.assertIn(f'data-inventory-item-id="{own_item_id}"', inventory_html)
+        self.assertIn('data-inventory-editable="1"', inventory_html)
+        self.assertIn("Change quantity", inventory_html)
+        self.assertNotIn(f'data-inventory-item-id="{admin_item_id}"', inventory_html)
+
+        own_update = self.post_update(
+            own_item_id,
+            "quantity",
+            "7",
+            client=login_client,
+            csrf_token=member_csrf,
+        )
+        self.assertEqual(own_update.status_code, 200, own_update.get_data(as_text=True))
+        self.assertEqual(self.fetch_inventory(own_item_id)["quantity"], 7)
+
+        other_update = self.post_update(
+            admin_item_id,
+            "quantity",
+            "9",
+            client=login_client,
+            csrf_token=member_csrf,
+        )
+        self.assertEqual(other_update.status_code, 403)
+        self.assertEqual(self.fetch_inventory(admin_item_id)["quantity"], 2)
+
+        # An already signed-in collection owner who revisits /login should also
+        # be sent to their own Inventory, not to the Vending-only area.
+        login_again = login_client.get("/login")
+        self.assertEqual(login_again.status_code, 302)
+        self.assertEqual(login_again.headers["Location"], "/")
+
+    def test_rarity_can_be_updated(self):
+        item_id = self.add_inventory()
+
+        response = self.post_update(item_id, "rarity", "mythic")
+
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertEqual(self.fetch_inventory(item_id)["rarity"], "mythic")
+
+    def test_rarity_can_be_cleared(self):
+        item_id = self.add_inventory()
+        conn = connect_app_database(expected_database="cardscanner_dev")
+        try:
+            conn.execute("UPDATE app.inventory SET rarity = ? WHERE id = ?", ("rare", item_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+        response = self.post_update(item_id, "rarity", "")
+
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertIsNone(self.fetch_inventory(item_id)["rarity"])
 
     def test_owner_change_updates_owner_and_person_link(self):
         item_id = self.add_inventory()

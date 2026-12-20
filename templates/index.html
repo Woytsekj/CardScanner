@@ -5,7 +5,8 @@
 <meta name="csrf-token" content="{{ csrf_token }}">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MTG Scanner Inventory</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.27.0') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.28.0') }}">
+  <script src="{{ url_for('static', filename='inventory-context-menu.js', v='39.28.0') }}" defer></script>
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
 <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
 <script src="{{ url_for('static', filename='price-history.js', v='39.27.0') }}" defer></script>
@@ -230,7 +231,18 @@
       {% for item in inventory %}
       {% set item_editable = item.owner in editable_owners %}
       {% set item_public_only = include_public_cards and not item_editable %}
-      <article class="card-tile" id="tile-{{ item.id }}">
+      <article class="card-tile" id="tile-{{ item.id }}"
+        data-inventory-item-id="{{ item.id }}"
+        data-inventory-editable="{{ '1' if admin_user and item_editable else '0' }}"
+        data-card-name="{{ item.name|e }}"
+        data-scryfall-id="{{ item.scryfall_id or '' }}"
+        data-card-rarity="{{ item.rarity or '' }}"
+        data-card-finish="{{ item.finish }}"
+        data-card-quantity="{{ item.quantity }}"
+        data-card-owner="{{ item.owner|e }}"
+        data-card-location="{{ item.location|e }}"
+        data-card-vending="{{ '1' if item.for_vending else '0' }}"
+        data-card-deck-id="{{ item.deck_id or '' }}">
         {% if admin_user and item_editable %}<label class="inventory-select-label"><input class="inventory-select" type="checkbox" value="{{ item.id }}" aria-label="Select {{ item.name }} for bulk editing"> Select</label>{% endif %}
         <button type="button" class="card-art-trigger" title="{{ item.name|e }} · {{ item.set_code or '—' }} #{{ item.collector_number or '—' }}" aria-label="View details and price history for {{ item.name|e }}"
           data-scryfall="{{ item.scryfall_id or '' }}" data-tcg="{{ item.tcgplayer_id or '' }}" data-image="{{ item.image_url or '' }}" data-name="{{ item.name|e }}"
@@ -265,6 +277,7 @@
               <button class="button secondary counts-button" data-scryfall="{{ item.scryfall_id }}" data-owner="{{ item.owner|e }}" data-name="{{ item.name|e }}" data-normal="{{ item.owner_normal_qty }}" data-foil="{{ item.owner_foil_qty }}">Edit counts</button>
               <button class="button secondary move-button" data-id="{{ item.id }}" data-name="{{ item.name|e }}" data-qty="{{ item.quantity }}" data-location="{{ '' if item_public_only else item.location|e }}">Move</button>
               <label>Finish<select class="finish-input" data-id="{{ item.id }}" data-field="finish"><option value="normal" {% if item.finish == 'normal' %}selected{% endif %}>Normal</option><option value="foil" {% if item.finish == 'foil' %}selected{% endif %}>Foil</option></select></label>
+              <label>Rarity<input class="inline-input rarity-input" type="text" maxlength="40" data-id="{{ item.id }}" data-field="rarity" value="{{ item.rarity or '' }}" aria-label="Rarity for {{ item.name }}"></label>
               <label>Quantity<input class="qty-input" type="number" min="1" step="1" data-id="{{ item.id }}" data-field="quantity" value="{{ item.quantity }}" aria-label="Quantity for {{ item.name }}"></label>
               <label>Location<input class="location-input" type="text" data-id="{{ item.id }}" data-field="location" value="{{ item.location|e }}" aria-label="Location for {{ item.name }}"></label>
               <label>Owner<select class="inline-input owner-input" data-id="{{ item.id }}" data-field="owner" aria-label="Owner for {{ item.name }}">{% for owner in editable_owners %}<option value="{{ owner }}" {% if owner == item.owner %}selected{% endif %}>{{ owner }}</option>{% endfor %}</select></label>
@@ -539,6 +552,43 @@
     <img id="largeCardImage" src="" alt="">
     <div id="largeCardCaption" class="image-caption"></div>
   </dialog>
+
+  <dialog id="inventoryQuickEditDialog" class="inventory-quick-edit-dialog">
+    <form id="inventoryQuickEditForm" class="inventory-quick-edit-form" method="dialog">
+      <div class="dialog-heading-row">
+        <div><p class="panel-eyebrow">Inventory</p><h2>Edit card</h2><p id="inventoryQuickEditCardName" class="quick-edit-subtitle"></p></div>
+        <button class="dialog-close" type="button" id="inventoryQuickEditClose" aria-label="Close edit dialog">×</button>
+      </div>
+      <div class="inventory-quick-edit-fields">
+        <label>Quantity<input id="inventoryQuickEditQuantity" type="number" min="1" step="1" required></label>
+        <label>Rarity<input id="inventoryQuickEditRarity" type="text" maxlength="40" list="inventoryRarityOptions" placeholder="Common, Uncommon, Rare, Mythic"></label>
+        <label>Finish<select id="inventoryQuickEditFinish"><option value="normal">Normal</option><option value="foil">Foil</option></select></label>
+        <label>Owner<select id="inventoryQuickEditOwner">{% for owner in editable_owners %}<option value="{{ owner }}">{{ owner }}</option>{% endfor %}</select></label>
+        <label>Storage location<input id="inventoryQuickEditLocation" type="text" maxlength="120" list="location-options"></label>
+        <label>Deck assignment<select id="inventoryQuickEditDeck"><option value="">Unassigned</option>{% for deck in decks %}{% if deck.id in editable_deck_ids %}<option value="{{ deck.id }}">{{ deck.name }}</option>{% endif %}{% endfor %}</select></label>
+        <label class="quick-edit-check"><input id="inventoryQuickEditVending" type="checkbox"> For vending</label>
+      </div>
+      <datalist id="inventoryRarityOptions"><option value="common"><option value="uncommon"><option value="rare"><option value="mythic"><option value="special"><option value="bonus"></datalist>
+      <div id="inventoryQuickEditStatus" class="quick-edit-status" role="status" aria-live="polite"></div>
+      <div class="dialog-actions">
+        <button class="button secondary" type="button" id="inventoryQuickEditCancel">Cancel</button>
+        <button class="button" type="submit">Save changes</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="inventoryCardContextMenu" class="inventory-card-context-menu" role="menu" aria-label="Card actions" hidden
+       data-update-url="{{ url_for('update_inventory') }}">
+    <button type="button" role="menuitem" data-context-action="edit">Edit card details…</button>
+    <button type="button" role="menuitem" data-context-action="quantity">Change quantity…</button>
+    <button type="button" role="menuitem" data-context-action="rarity">Change rarity…</button>
+    <div class="context-menu-divider" role="separator"></div>
+    <button type="button" role="menuitem" data-context-action="counts">Edit normal / foil counts…</button>
+    <button type="button" role="menuitem" data-context-action="move">Move copies…</button>
+    <button type="button" role="menuitem" data-context-action="vending">Mark for vending</button>
+    <div class="context-menu-divider" role="separator"></div>
+    <button type="button" role="menuitem" data-context-action="delete">Delete inventory row…</button>
+  </div>
 
   <dialog id="moveDialog">
     <form id="moveForm" method="dialog">
