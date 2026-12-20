@@ -85,3 +85,114 @@ def smooth_corners(
 
     blend = min(1.0, max(0.0, float(alpha)))
     return previous * (1.0 - blend) + current * blend
+
+
+def select_outer_card_candidate(
+    candidates,
+    inner_candidate,
+    frame_diagonal,
+    *,
+    min_scale=1.04,
+    max_scale=1.38,
+    expected_scale=1.17,
+    max_center_distance=0.025,
+    max_score_drop=0.36,
+):
+    """Find a physical card boundary just outside an attractive inner border.
+
+    Card art frames and text panels can form strong, card-shaped inner
+    rectangles. Prefer a nearby, slightly larger rectangle that fully contains
+    that candidate, while rejecting much larger scanner/tray boundaries.
+    """
+    if not isinstance(inner_candidate, dict):
+        return None
+
+    inner = np.asarray(inner_candidate.get("pts"), dtype=np.float32)
+    if inner.shape != (4, 2) or not np.isfinite(inner).all():
+        return None
+
+    inner_min = inner.min(axis=0)
+    inner_max = inner.max(axis=0)
+    inner_size = inner_max - inner_min
+    if np.any(inner_size <= 1.0):
+        return None
+
+    inner_center = (inner_min + inner_max) * 0.5
+    inner_area = float(inner_size[0] * inner_size[1])
+    inner_aspect = float(inner_size[0] / inner_size[1])
+    diagonal = max(1.0, float(frame_diagonal))
+
+    possible = []
+    for candidate in candidates or []:
+        if candidate is inner_candidate:
+            continue
+        outer = np.asarray(candidate.get("pts"), dtype=np.float32)
+        if outer.shape != (4, 2) or not np.isfinite(outer).all():
+            continue
+
+        outer_min = outer.min(axis=0)
+        outer_max = outer.max(axis=0)
+        outer_size = outer_max - outer_min
+        if np.any(outer_size <= 1.0):
+            continue
+
+        scale_x = float(outer_size[0] / inner_size[0])
+        scale_y = float(outer_size[1] / inner_size[1])
+        if not (min_scale <= scale_x <= max_scale):
+            continue
+        if not (min_scale <= scale_y <= max_scale):
+            continue
+
+        # The larger rectangle must actually surround all four corners of the
+        # inner card-like rectangle, not merely share a similar center.
+        if np.any(outer_min > inner_min + 1.0) or np.any(outer_max < inner_max - 1.0):
+            continue
+
+        outer_center = (outer_min + outer_max) * 0.5
+        center_distance = float(
+            np.linalg.norm(outer_center - inner_center)
+        ) / diagonal
+        if center_distance > max_center_distance:
+            continue
+
+        outer_area = float(outer_size[0] * outer_size[1])
+        area_ratio = outer_area / max(inner_area, 1.0)
+        if not (1.10 <= area_ratio <= max_scale * max_scale):
+            continue
+
+        outer_aspect = float(outer_size[0] / outer_size[1])
+        if abs(outer_aspect - inner_aspect) > 0.075:
+            continue
+
+        inner_score = float(inner_candidate.get("score", 0.0))
+        outer_score = float(candidate.get("score", 0.0))
+        if outer_score < inner_score - max_score_drop:
+            continue
+
+        scale_penalty = (
+            abs(math.log(scale_x / expected_scale))
+            + abs(math.log(scale_y / expected_scale))
+        )
+        center_penalty = center_distance / max(max_center_distance, 1e-6)
+        # Prefer the expected physical-card expansion, then use actual edge
+        # evidence to distinguish candidates with similar geometry.
+        quality = (
+            1.0
+            - min(1.0, scale_penalty / 0.55) * 0.65
+            - min(1.0, center_penalty) * 0.20
+            + max(0.0, min(1.0, outer_score)) * 0.15
+        )
+        possible.append((quality, candidate, scale_x, scale_y, area_ratio))
+
+    if not possible:
+        return None
+
+    _quality, selected, scale_x, scale_y, area_ratio = max(
+        possible, key=lambda item: item[0]
+    )
+    result = dict(selected)
+    result["boundary_expanded"] = True
+    result["boundary_scale_x"] = scale_x
+    result["boundary_scale_y"] = scale_y
+    result["boundary_area_ratio"] = area_ratio
+    return result
