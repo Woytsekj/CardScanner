@@ -196,3 +196,43 @@ def select_outer_card_candidate(
     result["boundary_scale_y"] = scale_y
     result["boundary_area_ratio"] = area_ratio
     return result
+
+
+def order_portrait_quad(points):
+    """Order a near-upright card quadrilateral as TL, TR, BR, BL.
+
+    The common sum/difference ordering can swap a side edge with a top edge
+    when a contour is slightly skewed. CardScanner's input is portrait, so
+    identify the top and bottom pairs by vertical position, then order each
+    pair left-to-right. Reject geometry that is not plausibly portrait.
+    """
+    pts = np.asarray(points, dtype=np.float32).reshape(-1, 2)
+    if pts.shape != (4, 2) or not np.isfinite(pts).all():
+        return None
+
+    # The two upper vertices form the short top edge; the remaining two form
+    # the bottom edge. This remains stable for the small rotations used by the
+    # card feeder and does not depend on OpenCV's minAreaRect angle convention.
+    by_y = np.argsort(pts[:, 1], kind="stable")
+    top = pts[by_y[:2]]
+    bottom = pts[by_y[2:]]
+    top = top[np.argsort(top[:, 0], kind="stable")]
+    bottom = bottom[np.argsort(bottom[:, 0], kind="stable")]
+
+    ordered = np.asarray(
+        [top[0], top[1], bottom[1], bottom[0]], dtype=np.float32
+    )
+    top_width = float(np.linalg.norm(ordered[1] - ordered[0]))
+    bottom_width = float(np.linalg.norm(ordered[2] - ordered[3]))
+    left_height = float(np.linalg.norm(ordered[3] - ordered[0]))
+    right_height = float(np.linalg.norm(ordered[2] - ordered[1]))
+    width = (top_width + bottom_width) * 0.5
+    height = (left_height + right_height) * 0.5
+    aspect = width / max(height, 1.0)
+
+    # A normal MTG card has a portrait aspect near 0.716. Keep a generous
+    # range for perspective distortion, but never allow a 90-degree flip.
+    if not (0.52 <= aspect <= 0.92):
+        return None
+
+    return ordered
