@@ -30,7 +30,11 @@ from PySide6.QtWidgets import (
 )
 
 import scanner_engine as eng
-from scanner_tracking import candidate_continuity, smooth_corners
+from scanner_tracking import (
+    candidate_continuity,
+    select_outer_card_candidate,
+    smooth_corners,
+)
 
 
 def _read_packaged_text(filename, fallback):
@@ -2612,6 +2616,7 @@ class ScannerWindow(QMainWindow):
         edge_support = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
 
         candidates = []
+        outer_candidates = []
         rejected = {
             "contour_area": 0,
             "aspect": 0,
@@ -2683,14 +2688,14 @@ class ScannerWindow(QMainWindow):
                 + edge_score * 0.22
                 + fill_score * 0.08
             )
-            if score < 0.43:
+            if score < 0.30:
                 rejected["score"] += 1
                 continue
 
             continuity = candidate_continuity(
                 pts, previous_detector_corners, frame_diag
             )
-            candidates.append({
+            candidate_item = {
                 "score": score,
                 "selection_score": score + continuity * 0.22,
                 "continuity": continuity,
@@ -2699,7 +2704,12 @@ class ScannerWindow(QMainWindow):
                 "center": center,
                 "aspect": aspect,
                 "edge_score": edge_score,
-            })
+            }
+            # Keep weaker but plausible boundaries available as possible
+            # physical-card outlines around a stronger inner art-frame edge.
+            outer_candidates.append(candidate_item)
+            if score >= 0.43:
+                candidates.append(candidate_item)
 
         if not candidates:
             largest_area = max(
@@ -2722,6 +2732,12 @@ class ScannerWindow(QMainWindow):
             reverse=True,
         )
         best = candidates[0]
+        inner_best = best
+        expanded_boundary = select_outer_card_candidate(
+            outer_candidates, inner_best, frame_diag
+        )
+        if expanded_boundary is not None:
+            best = expanded_boundary
 
         # Convert the detected corners back into the raw camera frame, then
         # damp small frame-to-frame contour changes without resisting a real
@@ -2771,7 +2787,12 @@ class ScannerWindow(QMainWindow):
             f"contours={len(contours)}; candidates={len(candidates)}; "
             f"crop={target_width}x{target_height}; aspect={crop_aspect:.3f}; "
             f"score={best['score']:.3f}; track={best['continuity']:.3f}; "
-            f"edge={best['edge_score']:.3f}"
+            f"edge={best['edge_score']:.3f}; "
+            + (
+                f"boundary=expanded({best['boundary_scale_x']:.2f}x,"
+                f"{best['boundary_scale_y']:.2f}y)"
+                if best.get("boundary_expanded") else "boundary=primary"
+            )
         )
         return warped, best_pts
 
