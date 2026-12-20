@@ -55,7 +55,7 @@
       tile.dataset.cardName || "Inventory card";
     fields.quantity.value = tile.dataset.cardQuantity || "1";
     fields.rarity.value = tile.dataset.cardRarity || "";
-    fields.finish.value = tile.dataset.cardFinish || "normal";
+    fields.finish.value = String(tile.dataset.cardFinish || "normal").trim().toLowerCase();
     fields.owner.value = tile.dataset.cardOwner || "";
     fields.location.value = tile.dataset.cardLocation || "Free";
     fields.deck_id.value = tile.dataset.cardDeckId || "";
@@ -148,6 +148,7 @@
     if (field === "deck_id") return (oldValue || "") !== (value || "");
     if (field === "quantity") return String(Number(oldValue || 1)) !== String(value);
     if (field === "rarity") return String(oldValue || "").trim() !== value;
+    if (field === "finish") return String(oldValue || "normal").trim().toLowerCase() !== String(value || "normal").trim().toLowerCase();
     return String(oldValue || "") !== String(value || "");
   }
 
