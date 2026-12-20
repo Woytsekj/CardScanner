@@ -24,6 +24,7 @@ ln -s cardscanner.png "$APPDIR/.DirIcon"
 for filename in \
     Scanner.py \
     scanner_engine.py \
+    scanner_tracking.py \
     camera_probe.py \
     start_scanner.fish \
     scanner.env.fish.example \
