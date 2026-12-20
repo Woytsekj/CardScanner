@@ -310,7 +310,7 @@ def server_request(method: str, path: str, **kwargs):
 def _login_page_error(response) -> str:
     """Extract a human-readable Flask login message without exposing form values."""
     messages = re.findall(
-        r'<div class=["\']status error-text["\']>(.*?)</div>',
+        r'<div class=["\']status error-text["\'][^>]*>(.*?)</div>',
         str(getattr(response, "text", "") or ""),
         flags=re.IGNORECASE | re.DOTALL,
     )
@@ -323,9 +323,19 @@ def _login_page_error(response) -> str:
     return "; ".join(cleaned)
 
 
-def login_to_server(username: str, password: str) -> dict:
-    """Authenticate with the normal CardScanner login; never persist the password."""
-    global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
+_CSRF_PATTERN = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
+_MFA_PENDING_USERNAME = ""
+
+
+def login_to_server(username: str, password: str, mfa_code: str = "") -> dict:
+    """Authenticate with the normal CardScanner login; never persist the password.
+
+    If the account uses two-step login the result has ``mfa_required`` set (and
+    the half-finished sign-in is kept); pass the code to ``submit_mfa_code``, or
+    give ``mfa_code`` here when it is already known.
+    """
+    global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED, _MFA_PENDING_USERNAME
+    _MFA_PENDING_USERNAME = ""
     if not SERVER_URL:
         return {"success": False, "error": "Choose a CardScanner server before signing in."}
     username = str(username or "").strip()
@@ -374,72 +384,122 @@ def login_to_server(username: str, password: str) -> dict:
         )
         login.raise_for_status()
         _debug_response("POST /login", login)
-        if urlsplit(login.url).path.rstrip("/") == "/login":
+        final_path = urlsplit(login.url).path.rstrip("/")
+        if final_path == "/login/mfa":
+            _MFA_PENDING_USERNAME = username
+            if mfa_code:
+                return submit_mfa_code(mfa_code)
+            return {
+                "success": False, "mfa_required": True,
+                "error": "Enter the code from your authenticator app.",
+            }
+        if final_path == "/login/mfa/setup":
+            raise RuntimeError(
+                "This account must set up two-step login first. Sign in on the CardScanner "
+                "website once to finish setup, then try again here."
+            )
+        if final_path == "/login":
             detail = _login_page_error(login)
             if not detail:
                 detail = "The server returned to its login page; the credentials were not accepted."
             raise RuntimeError(detail)
-
-        scanner_page = SERVER_SESSION.get(
-            f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT
-        )
-        scanner_page.raise_for_status()
-        _debug_response("GET /scanner/mobile/", scanner_page)
-        if urlsplit(scanner_page.url).path.rstrip("/") == "/login":
-            detail = _login_page_error(scanner_page)
-            raise RuntimeError(
-                detail or "The server did not keep the login session when opening the scanner page."
-            )
-        csrf = re.search(csrf_pattern, scanner_page.text, flags=re.IGNORECASE)
-        if not csrf:
-            raise RuntimeError(
-                "The server opened the scanner page but did not provide its session CSRF token."
-            )
-
-        # Verify the authenticated scanner API before marking or persisting the
-        # desktop session. A login-page CSRF token alone is not proof of login.
-        debug_event("Checking authenticated scanner options endpoint")
-        response = SERVER_SESSION.get(
-            f"{SERVER_URL}/api/scanner/mobile/options",
-            headers=headers,
-            timeout=REQUEST_TIMEOUT,
-        )
-        _debug_response("GET /api/scanner/mobile/options", response)
-        if response.status_code == 401:
-            raise RuntimeError(
-                "CardScanner rejected the login session (HTTP 401). "
-                "The username/password may be incorrect, the account may be inactive, "
-                "or a proxy may be dropping the session cookie."
-            )
-        if response.status_code == 403:
-            try:
-                detail = response.json().get("error") or "This account is not permitted to use the scanner."
-            except Exception:
-                detail = "This account is not permitted to use the scanner."
-            raise RuntimeError(detail)
-        response.raise_for_status()
-        data = response.json()
-        if not isinstance(data, dict) or data.get("success") is not True:
-            raise RuntimeError(
-                (data.get("error") if isinstance(data, dict) else None)
-                or "The account is not authorized to use the card scanner."
-            )
-
-        SESSION_USERNAME = username
-        SESSION_CSRF_TOKEN = csrf.group(1)
-        SESSION_AUTHENTICATED = True
-        _persist_server_session()
-        debug_event("Login successful; per-server session saved with owner-only permissions")
-        return {
-            "success": True,
-            "username": SESSION_USERNAME,
-            "people": data.get("people") or [],
-            "locations": data.get("locations", data.get("storage_locations", [])) or [],
-        }
+        return _finish_server_login(username, headers)
     except Exception as exc:
         debug_event(f"Login failed: {type(exc).__name__}: {exc}")
         clear_server_session()
         return {"success": False, "error": str(exc)}
+
+
+def submit_mfa_code(code: str) -> dict:
+    """Finish a sign-in that is waiting for its two-step code (authenticator or recovery code)."""
+    global _MFA_PENDING_USERNAME
+    username, _MFA_PENDING_USERNAME = _MFA_PENDING_USERNAME, ""
+    if not SERVER_URL or not username:
+        return {"success": False, "error": "Sign in with your password first."}
+    headers = _access_headers()
+    try:
+        page = SERVER_SESSION.get(f"{SERVER_URL}/login/mfa", headers=headers, timeout=REQUEST_TIMEOUT)
+        page.raise_for_status()
+        _debug_response("GET /login/mfa", page)
+        match = re.search(_CSRF_PATTERN, page.text, flags=re.IGNORECASE)
+        if urlsplit(page.url).path.rstrip("/") != "/login/mfa" or not match:
+            raise RuntimeError("The sign-in expired. Please sign in again.")
+        result = SERVER_SESSION.post(
+            f"{SERVER_URL}/login/mfa",
+            data={"code": str(code or "").strip(), "csrf_token": match.group(1)},
+            headers=headers, timeout=REQUEST_TIMEOUT, allow_redirects=True,
+        )
+        result.raise_for_status()
+        _debug_response("POST /login/mfa", result)
+        if urlsplit(result.url).path.rstrip("/") in {"/login", "/login/mfa"}:
+            raise RuntimeError(_login_page_error(result) or "That code was not accepted.")
+        return _finish_server_login(username, headers)
+    except Exception as exc:
+        debug_event(f"Two-step sign-in failed: {type(exc).__name__}: {exc}")
+        clear_server_session()
+        return {"success": False, "error": str(exc)}
+
+
+def _finish_server_login(username: str, headers: dict) -> dict:
+    """Confirm the signed-in session works for the scanner API, then save it."""
+    global SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
+    csrf_pattern = _CSRF_PATTERN
+    scanner_page = SERVER_SESSION.get(
+        f"{SERVER_URL}/scanner/mobile/", headers=headers, timeout=REQUEST_TIMEOUT
+    )
+    scanner_page.raise_for_status()
+    _debug_response("GET /scanner/mobile/", scanner_page)
+    if urlsplit(scanner_page.url).path.rstrip("/") == "/login":
+        detail = _login_page_error(scanner_page)
+        raise RuntimeError(
+            detail or "The server did not keep the login session when opening the scanner page."
+        )
+    csrf = re.search(csrf_pattern, scanner_page.text, flags=re.IGNORECASE)
+    if not csrf:
+        raise RuntimeError(
+            "The server opened the scanner page but did not provide its session CSRF token."
+        )
+
+    # Verify the authenticated scanner API before marking or persisting the
+    # desktop session. A login-page CSRF token alone is not proof of login.
+    debug_event("Checking authenticated scanner options endpoint")
+    response = SERVER_SESSION.get(
+        f"{SERVER_URL}/api/scanner/mobile/options",
+        headers=headers,
+        timeout=REQUEST_TIMEOUT,
+    )
+    _debug_response("GET /api/scanner/mobile/options", response)
+    if response.status_code == 401:
+        raise RuntimeError(
+            "CardScanner rejected the login session (HTTP 401). "
+            "The username/password may be incorrect, the account may be inactive, "
+            "or a proxy may be dropping the session cookie."
+        )
+    if response.status_code == 403:
+        try:
+            detail = response.json().get("error") or "This account is not permitted to use the scanner."
+        except Exception:
+            detail = "This account is not permitted to use the scanner."
+        raise RuntimeError(detail)
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict) or data.get("success") is not True:
+        raise RuntimeError(
+            (data.get("error") if isinstance(data, dict) else None)
+            or "The account is not authorized to use the card scanner."
+        )
+
+    SESSION_USERNAME = username
+    SESSION_CSRF_TOKEN = csrf.group(1)
+    SESSION_AUTHENTICATED = True
+    _persist_server_session()
+    debug_event("Login successful; per-server session saved with owner-only permissions")
+    return {
+        "success": True,
+        "username": SESSION_USERNAME,
+        "people": data.get("people") or [],
+        "locations": data.get("locations", data.get("storage_locations", [])) or [],
+    }
 
 
 def restore_server_session() -> dict:

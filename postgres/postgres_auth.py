@@ -15,6 +15,7 @@ def load_current_user(username: str):
             SELECT u.username, u.password_hash, u.is_admin, u.role,
                    u.is_superadmin, u.active, u.created_at,
                    u.last_login_at, u.person_id, u.manager_username,
+                   u.mfa_enabled,
                    p.name AS person_name, p.is_public AS collection_is_public
             FROM app.users AS u
             LEFT JOIN app.people AS p ON p.id = u.person_id
@@ -34,7 +35,7 @@ def get_login_user(username: str):
         return conn.execute(
             """
             SELECT username, password_hash, is_admin, role,
-                   is_superadmin, active
+                   is_superadmin, active, mfa_enabled
             FROM app.users
             WHERE lower(username) = lower(?)
             LIMIT 1

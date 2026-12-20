@@ -24,7 +24,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
+    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
     QPlainTextEdit, QSizePolicy, QSpinBox, QSplitter, QVBoxLayout, QWidget,
     QToolButton, QMenu, QKeySequenceEdit
 )
@@ -1511,6 +1511,20 @@ class ScannerWindow(QMainWindow):
         result = eng.login_to_server(username, password)
         password = ""
         password_edit.clear()
+        # Accounts with two-step login: ask for the code and finish the sign-in.
+        # A wrong code ends the attempt, so offer a couple of tries per sign-in.
+        if result.get("mfa_required"):
+            code, accepted = QInputDialog.getText(
+                self, "Two-step login",
+                "Enter the 6-digit code from your authenticator app,\nor one of your recovery codes:",
+            )
+            if accepted and code.strip():
+                self.set_status("Verifying your code…")
+                QApplication.processEvents()
+                result = eng.submit_mfa_code(code)
+            else:
+                eng.clear_server_session()
+                result = {"success": False, "error": "Two-step code not entered."}
         self.debug_event(
             f"Sign-in result: success={result.get('success')}; "
             f"username={result.get('username', '<none>') if result.get('success') else '<not authenticated>'}; "

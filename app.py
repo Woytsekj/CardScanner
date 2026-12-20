@@ -28,6 +28,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import urlparse
 from uuid import uuid4
 from werkzeug.security import check_password_hash, generate_password_hash
+
+import mfa
 from werkzeug.middleware.proxy_fix import ProxyFix
 from flask.sessions import SecureCookieSessionInterface
 
@@ -64,6 +66,14 @@ VENDOR_USERNAME = os.environ.get("VENDOR_USERNAME", "").strip()
 VENDOR_INITIAL_PASSWORD = os.environ.get("VENDOR_PASSWORD", "")
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin").strip() or "admin"
 ADMIN_INITIAL_PASSWORD = os.environ.get("ADMIN_PASSWORD", "").strip()
+# Two-step login (authenticator-app codes). MFA_REQUIRED: "admins" (default) makes
+# administrators set it up at their next sign-in, "all" requires it for every
+# account, "off" leaves it optional for everyone.
+MFA_REQUIRED_MODE = os.environ.get("MFA_REQUIRED", "admins").strip().lower()
+if MFA_REQUIRED_MODE not in {"admins", "all", "off"}:
+    MFA_REQUIRED_MODE = "admins"
+MFA_ISSUER = os.environ.get("MFA_ISSUER", "CardScanner").strip()[:60] or "CardScanner"
+MFA_PENDING_SECONDS = 600
 DISPLAY_TIMEZONE = os.environ.get("DISPLAY_TIMEZONE", "America/New_York").strip() or "America/New_York"
 SCRYFALL_USER_AGENT = os.environ.get("SCRYFALL_USER_AGENT", "MTGScannerInventory/1.0 (local inventory)").strip()
 SCRYFALL_TIMEOUT = float(os.environ.get("SCRYFALL_TIMEOUT", "10"))
@@ -428,6 +438,11 @@ def _ensure_people_and_auth(conn: sqlite3.Connection) -> None:
         "ALTER TABLE users ADD COLUMN person_id INTEGER REFERENCES people(id) ON DELETE SET NULL",
         "ALTER TABLE users ADD COLUMN manager_username TEXT REFERENCES users(username) ON DELETE SET NULL",
         "ALTER TABLE people ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN mfa_enabled INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN mfa_secret TEXT",
+        "ALTER TABLE users ADD COLUMN mfa_recovery TEXT",
+        "ALTER TABLE users ADD COLUMN mfa_last_counter INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN mfa_enabled_at TEXT",
     ):
         try: c.execute(ddl)
         except sqlite3.OperationalError: pass
@@ -692,6 +707,7 @@ def _load_current_user(username: str) -> sqlite3.Row | None:
                     SELECT u.username, u.password_hash, u.is_admin, u.role,
                            u.is_superadmin, u.active, u.created_at,
                            u.last_login_at, u.person_id, u.manager_username,
+                           u.mfa_enabled,
                            p.name AS person_name, p.is_public AS collection_is_public
                     FROM users u
                     LEFT JOIN people p ON p.id = u.person_id
@@ -1171,8 +1187,8 @@ def security_gate():
 
         path = request.path
 
-        # login_post validates its own CSRF token.
-        if request.endpoint == "login_post":
+        # login_post and the sign-in second-step pages validate their own CSRF token.
+        if request.endpoint == "login_post" or request.endpoint in MFA_PRE_AUTH_ENDPOINTS:
             return None
 
         # Logout is part of the authentication slice, and remains CSRF-protected.
@@ -1188,6 +1204,7 @@ def security_gate():
         # generated filenames and are served read-only.
         if request.endpoint in {
             "preferences_page",
+            "account_mfa_setup",
             "server_info_page",
             "analytics_page",
             "search_guide",
@@ -1254,6 +1271,10 @@ def security_gate():
             "change_user_role": "POST",
             "delete_user": "POST",
             "set_collection_visibility": "POST",
+            "account_mfa_enable": "POST",
+            "account_mfa_disable": "POST",
+            "account_mfa_recovery_codes": "POST",
+            "admin_reset_user_mfa": "POST",
             "change_user_manager": "POST",
             "admin_change_password_legacy": "POST",
             "change_password": "POST",
@@ -1302,7 +1323,7 @@ def security_gate():
     if (
         path == "/api/health"
         or path.startswith("/static/")
-        or request.endpoint in {"login", "login_post"}
+        or request.endpoint in {"login", "login_post"} | MFA_PRE_AUTH_ENDPOINTS
     ):
         pass
     elif path.startswith("/api/"):
@@ -1316,14 +1337,15 @@ def security_gate():
     elif REQUIRE_LOGIN and not current_user():
         return redirect(url_for("login", next=request.full_path if request.query_string else request.path))
 
-    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not path.startswith("/api/") and request.endpoint != "login_post":
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not path.startswith("/api/") and request.endpoint != "login_post" and request.endpoint not in MFA_PRE_AUTH_ENDPOINTS:
         if current_user() and not csrf_valid():
             return "CSRF validation failed", 400
 
     # Vendor accounts are deliberately restricted to vending and logout.
     user = current_user()
     if user and str(user["role"]).lower() == "vendor" and not int(user["is_admin"]):
-        allowed = {"vending_view", "vending_export_csv", "vending_labels", "index", "preferences_page", "set_collection_visibility", "logout", "login", "login_post", "static"}
+        allowed = {"vending_view", "vending_export_csv", "vending_labels", "index", "preferences_page", "set_collection_visibility", "logout", "login", "login_post", "static",
+                   "account_mfa_setup", "account_mfa_enable", "account_mfa_disable", "account_mfa_recovery_codes"}
         if request.endpoint not in allowed and not path.startswith("/static/"):
             return render_template("login.html", next_url="", error="This account only has access to the Vending area."), 403
 
@@ -2949,67 +2971,421 @@ def login_post():
         flash("Too many failed login attempts. Please wait and try again.", "error")
         return redirect(url_for("login", next=next_url))
 
-    conn = None
-
-    if DATABASE_BACKEND == "postgres":
-        from postgres.postgres_auth import get_login_user, update_last_login
-
-        user = get_login_user(username)
-    else:
-        conn = connect_inventory()
-        ensure_people_and_auth(conn)
-        user = conn.execute(
-            """
-            SELECT username, password_hash, is_admin, role,
-                   is_superadmin, active
-            FROM users
-            WHERE username = ?
-            """,
-            (username,),
-        ).fetchone()
-
+    user = _load_login_user(username)
     if (
         not user
         or not int(user["active"])
         or not check_password_hash(user["password_hash"], password)
     ):
-        if conn is not None:
-            conn.close()
         record_failed_login(username)
         flash("Invalid username or password.", "error")
         return redirect(url_for("login", next=next_url))
 
-    if DATABASE_BACKEND == "postgres":
-        update_last_login(user["username"], datetime.now(timezone.utc))
-    else:
-        now_iso = datetime.now(timezone.utc).isoformat()
-        conn.execute(
-            "UPDATE users SET last_login_at=? WHERE username=?",
-            (now_iso, user["username"]),
-        )
-        conn.commit()
-        conn.close()
+    # A correct password is only the first step for accounts with two-step
+    # login. Failures are not cleared here, so guessing codes after a correct
+    # password still runs into the same lockout.
+    if _mfa_flag(user):
+        _mfa_begin(user["username"], "verify", next_url)
+        return redirect(url_for("login_mfa"))
+    if mfa_required_for(user):
+        _mfa_begin(user["username"], "setup", next_url)
+        return redirect(url_for("login_mfa_setup"))
+
     clear_login_failures(username)
+    return redirect(_start_session(user["username"], next_url))
+
+
+# ------------------------------------------------------------------ two-step login
+MFA_PRE_AUTH_ENDPOINTS = frozenset({
+    "login_mfa", "login_mfa_post", "login_mfa_setup", "login_mfa_setup_post",
+})
+
+
+def _mfa_material() -> str:
+    material = os.environ.get("MFA_ENCRYPTION_KEY", "").strip() or SESSION_SECRET
+    if not material:
+        raise RuntimeError("Set SESSION_SECRET (or MFA_ENCRYPTION_KEY) to use two-step login.")
+    return material
+
+
+def _mfa_flag(row) -> bool:
+    try:
+        return bool(row["mfa_enabled"])
+    except (KeyError, IndexError, TypeError):
+        return False
+
+
+def mfa_required_for(user) -> bool:
+    if MFA_REQUIRED_MODE == "all":
+        return True
+    if MFA_REQUIRED_MODE == "admins":
+        return is_admin_user(user)
+    return False
+
+
+def _load_login_user(username: str):
+    if DATABASE_BACKEND == "postgres":
+        from postgres.postgres_auth import get_login_user
+
+        return get_login_user(username)
+    conn = connect_inventory()
+    try:
+        ensure_people_and_auth(conn)
+        return conn.execute(
+            """
+            SELECT username, password_hash, is_admin, role,
+                   is_superadmin, active, mfa_enabled
+            FROM users
+            WHERE username = ?
+            """,
+            (username,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+
+def _start_session(username: str, next_url: str) -> str:
+    """Sign the account in (the single place a login session is created).
+
+    Returns the URL to send the browser to.
+    """
+    user = _load_login_user(username)
+    if not user or not int(user["active"]):
+        session.clear()
+        return url_for("login")
+    now = datetime.now(timezone.utc)
+    if DATABASE_BACKEND == "postgres":
+        from postgres.postgres_auth import update_last_login
+
+        update_last_login(user["username"], now)
+    else:
+        conn = connect_inventory()
+        try:
+            conn.execute(
+                "UPDATE users SET last_login_at=? WHERE username=?",
+                (now.isoformat(), user["username"]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
     session.clear()
     session.permanent = True
     session["username"] = user["username"]
     session["is_admin"] = bool(int(user["is_admin"]) or int(user["is_superadmin"]) or str(user["role"]).lower() in {"admin", "superadmin"})
     session["is_superadmin"] = bool(int(user["is_superadmin"]) or str(user["role"]).lower() == "superadmin")
     session["csrf_token"] = token_urlsafe(32)
-    role = str(user["role"] or "").lower()
     if is_admin_user(user):
-        return redirect(next_url if next_url else url_for("index"))
-    if role in {"user", "member"}:
-        allowed_member_next = next_url == url_for("index") or next_url == "/scanner/mobile" or next_url.startswith("/scanner/mobile/")
-        return redirect(next_url if next_url and allowed_member_next else url_for("index"))
-    allowed_vendor_next = next_url.startswith("/vending")
-    return redirect(next_url if next_url and allowed_vendor_next else url_for("vending_view"))
+        return next_url if next_url else url_for("index")
+    allowed_member_next = next_url.startswith("/vending") or next_url == "/scanner/mobile" or next_url.startswith("/scanner/mobile/")
+    return next_url if next_url and allowed_member_next else url_for("vending_view")
+
+
+def _mfa_begin(username: str, stage: str, next_url: str) -> None:
+    """Remember that the password was right but the second step is still due."""
+    session.clear()
+    session["mfa_pending"] = {
+        "u": username, "stage": stage, "next": next_url, "t": int(time.time()),
+    }
+    session["csrf_token"] = token_urlsafe(32)
+
+
+def _mfa_pending(stage: str) -> dict | None:
+    pending = session.get("mfa_pending")
+    if (
+        not isinstance(pending, dict)
+        or pending.get("stage") != stage
+        or not pending.get("u")
+        or time.time() - int(pending.get("t") or 0) > MFA_PENDING_SECONDS
+    ):
+        return None
+    return pending
+
+
+def mfa_load(username: str) -> dict | None:
+    conn = _account_connection()
+    try:
+        row = conn.execute(
+            f"SELECT username, mfa_enabled, mfa_secret, mfa_recovery, mfa_last_counter "
+            f"FROM {_account_table('users')} WHERE lower(username)=lower(?)",
+            (username,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    try:
+        recovery = json.loads(row["mfa_recovery"] or "[]")
+    except ValueError:
+        recovery = []
+    secret = mfa.decrypt_secret(row["mfa_secret"], _mfa_material()) if row["mfa_secret"] else None
+    return {
+        "username": row["username"],
+        "enabled": bool(row["mfa_enabled"]) and secret is not None,
+        "secret": secret,
+        "recovery": recovery if isinstance(recovery, list) else [],
+        "recovery_raw": row["mfa_recovery"] or "",
+        "last_counter": int(row["mfa_last_counter"] or 0),
+    }
+
+
+def _mfa_update(sql: str, params: tuple) -> int:
+    conn = _account_connection()
+    try:
+        cur = conn.execute(sql, params)
+        conn.commit()
+        return int(cur.rowcount or 0)
+    finally:
+        conn.close()
+
+
+def mfa_enable(username: str, secret: str, codes: list[str], counter: int) -> None:
+    key = mfa.recovery_key(_mfa_material())
+    hashes = json.dumps([mfa.hash_recovery_code(c, key) for c in codes])
+    _mfa_update(
+        f"UPDATE {_account_table('users')} SET mfa_enabled=?, mfa_secret=?, mfa_recovery=?, "
+        f"mfa_last_counter=?, mfa_enabled_at=? WHERE lower(username)=lower(?)",
+        (True, mfa.encrypt_secret(secret, _mfa_material()), hashes, int(counter),
+         datetime.now(timezone.utc).isoformat(), username),
+    )
+
+
+def mfa_disable(username: str) -> None:
+    _mfa_update(
+        f"UPDATE {_account_table('users')} SET mfa_enabled=?, mfa_secret=NULL, mfa_recovery=NULL, "
+        f"mfa_last_counter=0, mfa_enabled_at=NULL WHERE lower(username)=lower(?)",
+        (False, username),
+    )
+
+
+def mfa_replace_recovery(username: str, codes: list[str]) -> None:
+    key = mfa.recovery_key(_mfa_material())
+    _mfa_update(
+        f"UPDATE {_account_table('users')} SET mfa_recovery=? WHERE lower(username)=lower(?)",
+        (json.dumps([mfa.hash_recovery_code(c, key) for c in codes]), username),
+    )
+
+
+def mfa_check_code(state: dict, code: str) -> bool:
+    """Check a 6-digit code or a recovery code, and spend it so it works only once."""
+    username = state["username"]
+    if mfa.looks_like_recovery_code(code):
+        remaining = mfa.use_recovery_code(
+            code, state["recovery"], mfa.recovery_key(_mfa_material())
+        )
+        if remaining is None:
+            return False
+        # Compare-and-swap so two requests cannot spend the same code twice.
+        return _mfa_update(
+            f"UPDATE {_account_table('users')} SET mfa_recovery=? "
+            f"WHERE lower(username)=lower(?) AND mfa_recovery=?",
+            (json.dumps(remaining), username, state["recovery_raw"]),
+        ) == 1
+    counter = mfa.verify_totp(state["secret"], code, state["last_counter"])
+    if counter is None:
+        return False
+    return _mfa_update(
+        f"UPDATE {_account_table('users')} SET mfa_last_counter=? "
+        f"WHERE lower(username)=lower(?) AND mfa_last_counter<?",
+        (counter, username, counter),
+    ) == 1
+
+
+def _mfa_setup_view(*, action: str, pre_auth: bool, username: str, error: str = ""):
+    """Show (or re-show) the QR code for the secret being set up in this session."""
+    secret = None
+    token = session.get("mfa_setup_secret")
+    if token:
+        secret = mfa.decrypt_secret(token, _mfa_material())
+    if not secret:
+        secret = mfa.new_secret()
+        session["mfa_setup_secret"] = mfa.encrypt_secret(secret, _mfa_material())
+    uri = mfa.provisioning_uri(secret, username, MFA_ISSUER)
+    return render_template(
+        "mfa_setup.html",
+        action=action,
+        pre_auth=pre_auth,
+        qr_svg=mfa.qr_svg(uri),
+        secret_text=" ".join(secret[i:i + 4] for i in range(0, len(secret), 4)),
+        error=error,
+        required=pre_auth or mfa_required_for(current_user()),
+    )
+
+
+def _mfa_confirm_setup(username: str, code: str):
+    """Validate the first code of a new enrollment; return the recovery codes or None."""
+    token = session.get("mfa_setup_secret")
+    secret = mfa.decrypt_secret(token, _mfa_material()) if token else None
+    counter = mfa.verify_totp(secret, code) if secret else None
+    if counter is None:
+        return None
+    codes = mfa.new_recovery_codes()
+    mfa_enable(username, secret, codes, counter)
+    session.pop("mfa_setup_secret", None)
+    return codes
+
+
+@app.get("/login/mfa")
+def login_mfa():
+    if not _mfa_pending("verify"):
+        flash("Your sign-in expired. Please sign in again.", "error")
+        return redirect(url_for("login"))
+    return render_template("login_mfa.html")
+
+
+@app.post("/login/mfa")
+def login_mfa_post():
+    pending = _mfa_pending("verify")
+    if not pending:
+        flash("Your sign-in expired. Please sign in again.", "error")
+        return redirect(url_for("login"))
+    if not csrf_valid():
+        flash("This page expired. Please try again.", "error")
+        return redirect(url_for("login_mfa"))
+    username = str(pending["u"])
+    allowed, _ = check_login_rate_limits(username)
+    if not allowed:
+        session.clear()
+        flash("Too many failed login attempts. Please wait and try again.", "error")
+        return redirect(url_for("login"))
+    state = mfa_load(username)
+    code = str(request.form.get("code") or "")[:40]
+    if not state or not state["enabled"] or not mfa_check_code(state, code):
+        record_failed_login(username)
+        flash("That code was not valid. Check the code in your authenticator app and try again.", "error")
+        return redirect(url_for("login_mfa"))
+    clear_login_failures(username)
+    return redirect(_start_session(username, str(pending.get("next") or "")))
+
+
+@app.get("/login/mfa/setup")
+def login_mfa_setup():
+    pending = _mfa_pending("setup")
+    if not pending:
+        flash("Your sign-in expired. Please sign in again.", "error")
+        return redirect(url_for("login"))
+    return _mfa_setup_view(action=url_for("login_mfa_setup_post"), pre_auth=True, username=str(pending["u"]))
+
+
+@app.post("/login/mfa/setup")
+def login_mfa_setup_post():
+    pending = _mfa_pending("setup")
+    if not pending:
+        flash("Your sign-in expired. Please sign in again.", "error")
+        return redirect(url_for("login"))
+    if not csrf_valid():
+        flash("This page expired. Please try again.", "error")
+        return redirect(url_for("login_mfa_setup"))
+    username = str(pending["u"])
+    allowed, _ = check_login_rate_limits(username)
+    if not allowed:
+        session.clear()
+        flash("Too many failed login attempts. Please wait and try again.", "error")
+        return redirect(url_for("login"))
+    codes = _mfa_confirm_setup(username, str(request.form.get("code") or ""))
+    if codes is None:
+        record_failed_login(username)
+        return _mfa_setup_view(
+            action=url_for("login_mfa_setup_post"), pre_auth=True, username=username,
+            error="That code was not valid. Make sure the account was added to your app, then enter the current code.",
+        )
+    clear_login_failures(username)
+    destination = _start_session(username, str(pending.get("next") or ""))
+    return render_template("mfa_recovery_codes.html", codes=codes, continue_url=destination)
+
+
+@app.get("/account/mfa/setup")
+@login_required
+def account_mfa_setup():
+    user = current_user()
+    if _mfa_flag(user):
+        return redirect(url_for("preferences_page", message="Two-step login is already on."))
+    return _mfa_setup_view(action=url_for("account_mfa_enable"), pre_auth=False, username=str(user["username"]))
+
+
+@app.post("/account/mfa/enable")
+@login_required
+def account_mfa_enable():
+    user = current_user()
+    username = str(user["username"])
+    allowed, _ = check_login_rate_limits(username)
+    if not allowed:
+        return redirect(url_for("preferences_page", message="Too many failed attempts. Please wait and try again."))
+    codes = _mfa_confirm_setup(username, str(request.form.get("code") or ""))
+    if codes is None:
+        record_failed_login(username)
+        return _mfa_setup_view(
+            action=url_for("account_mfa_enable"), pre_auth=False, username=username,
+            error="That code was not valid. Make sure the account was added to your app, then enter the current code.",
+        )
+    return render_template("mfa_recovery_codes.html", codes=codes, continue_url=url_for("preferences_page"))
+
+
+def _mfa_reauthenticate(user) -> str:
+    """Re-check password and a code before a sensitive change. Returns an error or ''."""
+    username = str(user["username"])
+    allowed, _ = check_login_rate_limits(username)
+    if not allowed:
+        return "Too many failed attempts. Please wait and try again."
+    state = mfa_load(username)
+    if (
+        not state or not state["enabled"]
+        or not check_password_hash(user["password_hash"], str(request.form.get("password") or ""))
+        or not mfa_check_code(state, str(request.form.get("code") or "")[:40])
+    ):
+        record_failed_login(username)
+        return "Your password or code was not valid."
+    return ""
+
+
+@app.post("/account/mfa/disable")
+@login_required
+def account_mfa_disable():
+    user = current_user()
+    if mfa_required_for(user):
+        return redirect(url_for("preferences_page", message="Two-step login is required for this account and can't be turned off."))
+    error = _mfa_reauthenticate(user)
+    if error:
+        return redirect(url_for("preferences_page", message=error))
+    mfa_disable(str(user["username"]))
+    return redirect(url_for("preferences_page", message="Two-step login turned off."))
+
+
+@app.post("/account/mfa/recovery-codes")
+@login_required
+def account_mfa_recovery_codes():
+    user = current_user()
+    error = _mfa_reauthenticate(user)
+    if error:
+        return redirect(url_for("preferences_page", message=error))
+    codes = mfa.new_recovery_codes()
+    mfa_replace_recovery(str(user["username"]), codes)
+    return render_template("mfa_recovery_codes.html", codes=codes, continue_url=url_for("preferences_page"))
+
+
+@app.post("/admin/users/<username>/mfa/reset")
+@admin_required
+def admin_reset_user_mfa(username):
+    actor = current_user()
+    if str(username).strip().lower() == str(actor["username"]).strip().lower():
+        return redirect(url_for("admin_page", message="Manage your own two-step login in Preferences."))
+    if not _can_manage_user_account(username):
+        return redirect(url_for("admin_page", message="You can only manage accounts assigned to you."))
+    mfa_disable(str(username)[:150])
+    suffix = " They will be asked to set it up again at their next sign-in." if MFA_REQUIRED_MODE != "off" else ""
+    return redirect(url_for("admin_page", message=f"Two-step login reset for {username}.{suffix}"))
 
 
 @app.post("/logout")
 def logout():
     session.clear()
     return redirect(url_for("login"))
+
+
+def _mfa_recovery_left(user) -> int:
+    if not _mfa_flag(user):
+        return 0
+    state = mfa_load(str(user["username"]))
+    return len(state["recovery"]) if state else 0
 
 
 @app.get("/preferences")
@@ -3020,6 +3396,9 @@ def preferences_page():
         "preferences.html",
         postgres_mode=(DATABASE_BACKEND == "postgres"),
         collection_is_public=bool(current_user()["collection_is_public"]),
+        mfa_enabled=_mfa_flag(current_user()),
+        mfa_required=mfa_required_for(current_user()),
+        mfa_recovery_left=_mfa_recovery_left(current_user()),
         message=request.args.get("message", ""),
     )
 

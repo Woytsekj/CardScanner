@@ -2537,3 +2537,14 @@ body.login-screen { background:var(--bg) url("login-background.svg") center / 10
 }
 
 .inventory-card-context-menu button.context-danger { color: #ffaaaa; }
+
+/* Two-step login (#58) */
+.mfa-steps { margin:14px 0 8px; padding-left:20px; color:var(--muted); font-size:14px; }
+.mfa-steps li { margin:4px 0; }
+.mfa-qr { width:min(220px,100%); margin:12px auto; padding:10px; background:#fff; border-radius:8px; line-height:0; }
+.mfa-qr svg { width:100%; height:auto; }
+.mfa-key { display:inline-block; padding:3px 7px; background:var(--panel-2); border:1px solid var(--border); border-radius:5px; font-size:13px; letter-spacing:.06em; word-break:break-all; }
+.auth-card .mfa-code-input { font-size:20px; letter-spacing:.12em; text-align:center; }
+.mfa-recovery-list { list-style:none; margin:16px 0; padding:0; display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+.mfa-recovery-list li { padding:8px; background:var(--panel-2); border:1px solid var(--border); border-radius:5px; text-align:center; }
+.mfa-recovery-list code { font-size:15px; letter-spacing:.08em; }

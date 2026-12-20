@@ -140,6 +140,10 @@
         <input type="password" name="password" minlength="12" placeholder="New password" required>
         <button class="button secondary" type="submit">Reset password</button>
       </form>
+      <form method="post" action="{{ url_for('admin_reset_user_mfa', username=user.username) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="button secondary" type="submit" onclick="return confirm('Reset two-step login for {{ user.username|e }}? They will need to set it up again.');">Reset two-step login</button>
+      </form>
       <form method="post" action="{{ url_for('delete_user', username=user.username) }}" class="delete-user-form" data-user="{{ user.username|e }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <details class="admin-danger-action"><summary>Danger zone</summary><button class="button danger" type="submit">Delete user</button></details>

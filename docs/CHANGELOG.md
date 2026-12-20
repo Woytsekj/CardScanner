@@ -5,6 +5,16 @@ This file consolidates the historical root-level change notes that previously li
 
 ---
 
+## Two-step login (#58)
+
+- Accounts can add a second sign-in step: a 6-digit code from an authenticator app, with 10 single-use recovery codes. Secrets are stored encrypted; codes cannot be replayed; wrong codes share the existing login lockout.
+- `MFA_REQUIRED` (`admins` by default, `all`, or `off`) controls who must set it up. Administrators are walked through setup at their next sign-in unless it is set to `off`.
+- New Preferences panel to turn it on or off and renew recovery codes; Admin can reset another account's two-step login.
+- The desktop scanner asks for the code after the password.
+- New columns on `users` (SQLite adds them on start; PostgreSQL migration `0016_two_step_login.sql`). New dependencies: `cryptography`, `segno`.
+
+---
+
 ## CHANGES_deck-allocation-foil-fuzzy_v39.12.2.md
 
 # CardScanner v39.12.2 — Fuzzy printing assignment and generic basic lands

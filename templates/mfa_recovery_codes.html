@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-store">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>Recovery codes · MTG Inventory</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.31.0') }}">
+<script src="{{ url_for('static', filename='security.js') }}" defer></script>
+</head>
+<body class="login-screen">
+<main class="auth-page">
+<section class="auth-card">
+<h1>Save your recovery codes</h1>
+<p class="subtle">Two-step login is on. If you lose your phone, each of these codes can be used <strong>once</strong> instead of an app code. They are shown only this one time, so store them somewhere safe, such as a password manager.</p>
+<ul class="mfa-recovery-list">
+{% for code in codes %}<li><code>{{ code }}</code></li>{% endfor %}
+</ul>
+<div class="dialog-actions"><a class="button" href="{{ continue_url }}">I have saved my codes</a></div>
+</section>
+</main>
+</body></html>

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-store">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>Set up two-step login · MTG Inventory</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.31.0') }}">
+<script src="{{ url_for('static', filename='security.js') }}" defer></script>
+</head>
+<body class="login-screen">
+<main class="auth-page">
+<section class="auth-card">
+<h1>Set up two-step login</h1>
+{% if required %}<p class="subtle">This account must use two-step login. Set it up now to finish signing in.</p>{% endif %}
+<ol class="mfa-steps">
+<li>Install an authenticator app on your phone (for example Google Authenticator, Authy, 1Password or Bitwarden).</li>
+<li>Scan this QR code with the app, or choose "enter a key" and type the key below.</li>
+</ol>
+<div class="mfa-qr" role="img" aria-label="QR code for your authenticator app">{{ qr_svg|safe }}</div>
+<p class="subtle">Key: <code class="mfa-key">{{ secret_text }}</code></p>
+<ol class="mfa-steps" start="3"><li>Enter the 6-digit code the app shows to confirm it works.</li></ol>
+{% if error %}<div class="status error-text" role="alert">{{ error }}</div>{% endif %}
+{% with messages = get_flashed_messages() %}{% for message in messages %}<div class="status error-text" role="alert">{{ message }}</div>{% endfor %}{% endwith %}
+<form method="post" action="{{ action }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label>6-digit code<input name="code" class="mfa-code-input" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9 ]*" maxlength="8" required autofocus></label>
+<div class="dialog-actions">
+{% if pre_auth %}<a class="button secondary" href="{{ url_for('login') }}">Cancel</a>{% else %}<a class="button secondary" href="{{ url_for('preferences_page') }}">Cancel</a>{% endif %}
+<button class="button" type="submit">Turn on two-step login</button></div>
+</form>
+</section>
+</main>
+</body></html>

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-store">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>Two-step sign in · MTG Inventory</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.31.0') }}">
+<script src="{{ url_for('static', filename='security.js') }}" defer></script>
+</head>
+<body class="login-screen">
+<main class="auth-page">
+<section class="auth-card">
+<h1>Two-step sign in</h1>
+<p class="subtle">Open your authenticator app and enter the 6-digit code for MTG Inventory. If you have lost your phone, enter one of your recovery codes instead.</p>
+{% with messages = get_flashed_messages() %}{% for message in messages %}<div class="status error-text" role="alert">{{ message }}</div>{% endfor %}{% endwith %}
+<form method="post" action="{{ url_for('login_mfa_post') }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label>Code<input name="code" class="mfa-code-input" autocomplete="one-time-code" inputmode="text" autocapitalize="characters" spellcheck="false" maxlength="40" required autofocus></label>
+<div class="dialog-actions"><a class="button secondary" href="{{ url_for('login') }}">Back</a><button class="button" type="submit">Verify</button></div>
+</form>
+</section>
+</main>
+</body></html>
