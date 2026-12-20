@@ -199,7 +199,67 @@ def select_outer_card_candidate(
 
 
 def order_portrait_quad(points):
-    """Order a near-upright card quadrilateral as TL, TR, BR, BL.
+    """Order rectangle corners TL, TR, BR, BL using edge lengths, not point y.
+
+    Sorting all four vertices by y fails when a card is tilted: a bottom corner
+    can be higher than the opposite top corner. The shortest opposite edge pair
+    is the card's top/bottom pair; the remaining edges are its long sides.
+    """
+    pts = np.asarray(points, dtype=np.float32).reshape(-1, 2)
+    if pts.shape != (4, 2) or not np.isfinite(pts).all():
+        return None
+
+    center = pts.mean(axis=0)
+    angles = np.arctan2(pts[:, 1] - center[1], pts[:, 0] - center[0])
+    cyclic = pts[np.argsort(angles, kind="stable")]
+
+    lengths = np.linalg.norm(np.roll(cyclic, -1, axis=0) - cyclic, axis=1)
+    pair_02 = float(lengths[0] + lengths[2])
+    pair_13 = float(lengths[1] + lengths[3])
+
+    if pair_02 <= pair_13:
+        short_edges = [
+            (cyclic[0], cyclic[1]),
+            (cyclic[2], cyclic[3]),
+        ]
+    else:
+        short_edges = [
+            (cyclic[1], cyclic[2]),
+            (cyclic[3], cyclic[0]),
+        ]
+
+    # The top edge is the opposite short edge whose midpoint is higher in the
+    # image. Sort each edge's endpoints left-to-right for a portrait warp.
+    short_edges.sort(key=lambda edge: float((edge[0][1] + edge[1][1]) * 0.5))
+    top = np.asarray(short_edges[0], dtype=np.float32)
+    bottom = np.asarray(short_edges[1], dtype=np.float32)
+    top = top[np.argsort(top[:, 0], kind="stable")]
+    bottom = bottom[np.argsort(bottom[:, 0], kind="stable")]
+
+    ordered = np.asarray(
+        [top[0], top[1], bottom[1], bottom[0]], dtype=np.float32
+    )
+    top_width = float(np.linalg.norm(ordered[1] - ordered[0]))
+    bottom_width = float(np.linalg.norm(ordered[2] - ordered[3]))
+    left_height = float(np.linalg.norm(ordered[3] - ordered[0]))
+    right_height = float(np.linalg.norm(ordered[2] - ordered[1]))
+    width = (top_width + bottom_width) * 0.5
+    height = (left_height + right_height) * 0.5
+    aspect = width / max(height, 1.0)
+
+    if not (0.52 <= aspect <= 0.92):
+        return None
+
+    # Guard against bow-tie ordering after a highly skewed perspective.
+    cross = []
+    for index in range(4):
+        a = ordered[(index + 1) % 4] - ordered[index]
+        b = ordered[(index + 2) % 4] - ordered[(index + 1) % 4]
+        cross.append(float(a[0] * b[1] - a[1] * b[0]))
+    if not (all(value > 0 for value in cross) or all(value < 0 for value in cross)):
+        return None
+
+    return ordered
 
     The common sum/difference ordering can swap a side edge with a top edge
     when a contour is slightly skewed. CardScanner's input is portrait, so
