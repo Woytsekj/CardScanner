@@ -33,6 +33,18 @@ import scanner_engine as eng
 from scanner_tracking import candidate_continuity, smooth_corners
 
 
+def _read_packaged_text(filename, fallback):
+    try:
+        value = Path(__file__).with_name(filename).read_text(encoding="utf-8").strip()
+        return value or fallback
+    except OSError:
+        return fallback
+
+
+APP_VERSION = _read_packaged_text("VERSION", "development")
+APP_BUILD = _read_packaged_text("BUILD_INFO", "source checkout")
+
+
 LOCAL_OWNER_FALLBACK = [
     x.strip() for x in os.environ.get(
         "MTG_SCANNER_OWNERS", "Me,Trade Binder,Friend"
@@ -594,7 +606,7 @@ class ScannerWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MTG Card Scanner")
+        self.setWindowTitle(f"MTG Card Scanner · v{APP_VERSION}")
         self.resize(1440, 940)
         self.setMinimumSize(900, 700)
         self.setStyleSheet("""
@@ -752,7 +764,7 @@ class ScannerWindow(QMainWindow):
         header.setSpacing(10)
         brand_title = QLabel("CardScanner")
         brand_title.setObjectName("brandTitle")
-        brand_subtitle = QLabel("DESKTOP SCANNER")
+        brand_subtitle = QLabel(f"DESKTOP SCANNER · v{APP_VERSION}")
         brand_subtitle.setObjectName("brandSubtitle")
         header.addWidget(brand_title)
         header.addWidget(brand_subtitle, alignment=Qt.AlignBottom)
@@ -840,6 +852,8 @@ class ScannerWindow(QMainWindow):
         self.profile_auth_action = self.profile_menu.addAction(
             "Sign in to CardScanner", self.authenticate_server
         )
+        self.profile_menu.addSeparator()
+        self.profile_menu.addAction("About CardScanner Desktop…", self.show_about_dialog)
         self.profile_button.setMenu(self.profile_menu)
         header.addWidget(self.profile_button)
         root.addLayout(header)
@@ -1322,6 +1336,15 @@ class ScannerWindow(QMainWindow):
 
     def debug_event(self, message):
         eng.debug_event(message)
+
+    def show_about_dialog(self):
+        details = (
+            f"CardScanner Desktop\\n"
+            f"Version: {APP_VERSION}\\n"
+            f"Build: {APP_BUILD}\\n\\n"
+            "Desktop MTG card scanner."
+        )
+        QMessageBox.about(self, "About CardScanner Desktop", details)
 
     def on_debug_mode_changed(self, enabled):
         self.camera_settings.setValue("debug_mode", bool(enabled))
@@ -2589,25 +2612,37 @@ class ScannerWindow(QMainWindow):
         edge_support = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
 
         candidates = []
+        rejected = {
+            "contour_area": 0,
+            "aspect": 0,
+            "rect_area": 0,
+            "dimensions": 0,
+            "score": 0,
+        }
         for contour in contours:
             contour_area = float(cv2.contourArea(contour))
             if contour_area < frame_area * 0.0008 or contour_area > frame_area * 0.82:
+                rejected["contour_area"] += 1
                 continue
 
             rect = cv2.minAreaRect(contour)
             (cx, cy), (rw, rh), _angle = rect
             if rw <= 1 or rh <= 1:
+                rejected["dimensions"] += 1
                 continue
             card_w, card_h = (rw, rh) if rw < rh else (rh, rw)
             aspect = float(card_w) / max(float(card_h), 1.0)
             if not (0.55 <= aspect <= 0.88):
+                rejected["aspect"] += 1
                 continue
 
             rect_area = float(card_w * card_h)
             area_ratio = rect_area / frame_area
             if not (0.018 <= area_ratio <= 0.72):
+                rejected["rect_area"] += 1
                 continue
             if card_w < work_w * 0.075 or card_h < work_h * 0.07:
+                rejected["dimensions"] += 1
                 continue
 
             center = np.array([cx, cy], dtype=np.float32)
@@ -2649,6 +2684,7 @@ class ScannerWindow(QMainWindow):
                 + fill_score * 0.08
             )
             if score < 0.43:
+                rejected["score"] += 1
                 continue
 
             continuity = candidate_continuity(
@@ -2673,7 +2709,7 @@ class ScannerWindow(QMainWindow):
             self.last_detector_diagnostic = (
                 f"raw_frame={raw_w}x{raw_h}; detect_frame={work_w}x{work_h}; "
                 f"contours={len(contours)}; largest_contour={largest_area / frame_area:.3%}; "
-                "no card candidate passed aspect/edge/size scoring"
+                f"rejected={rejected}; no card candidate passed detection scoring"
             )
             return None, None
 
@@ -2773,6 +2809,10 @@ class ScannerWindow(QMainWindow):
             self.set_status("No active camera. Select a camera source or refresh the camera list.")
             return
         if self.latest_warped is None or not hasattr(self.latest_warped, "shape"):
+            self.debug_event(
+                "Scan requested without a stable card outline; "
+                + str(getattr(self, "last_detector_diagnostic", "no detector diagnostic available"))
+            )
             self.set_status("No card detected. Center the whole card in the camera and wait for the green outline.")
             return
 
