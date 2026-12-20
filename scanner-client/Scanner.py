@@ -1339,9 +1339,9 @@ class ScannerWindow(QMainWindow):
 
     def show_about_dialog(self):
         details = (
-            f"CardScanner Desktop\\n"
-            f"Version: {APP_VERSION}\\n"
-            f"Build: {APP_BUILD}\\n\\n"
+            f"CardScanner Desktop\n"
+            f"Version: {APP_VERSION}\n"
+            f"Build: {APP_BUILD}\n\n"
             "Desktop MTG card scanner."
         )
         QMessageBox.about(self, "About CardScanner Desktop", details)
