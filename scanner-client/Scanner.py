@@ -2657,10 +2657,10 @@ class ScannerWindow(QMainWindow):
             aspect_score = max(
                 0.0, 1.0 - abs(aspect - target_aspect) / 0.22
             )
-            size_score = (
-                1.0 if 0.035 <= area_ratio <= 0.48
-                else max(0.0, 1.0 - abs(area_ratio - 0.22) / 0.55)
-            )
+            # A physical card is generally the largest centered portrait
+            # rectangle in the feeder. The old bell-shaped score over-rewarded
+            # smaller art/text frames. Prefer larger valid boundaries instead.
+            size_score = min(1.0, max(0.0, (area_ratio - 0.025) / 0.42))
 
             # Support from the actual rectangle edges prevents a smooth patch
             # of white foam/background from winning based on aspect ratio alone.
@@ -2686,11 +2686,11 @@ class ScannerWindow(QMainWindow):
             fill_ratio = contour_area / max(rect_area, 1.0)
             fill_score = min(1.0, fill_ratio / 0.22)
             score = (
-                aspect_score * 0.38
-                + center_score * 0.18
-                + size_score * 0.14
-                + edge_score * 0.22
-                + fill_score * 0.08
+                aspect_score * 0.34
+                + center_score * 0.14
+                + size_score * 0.28
+                + edge_score * 0.18
+                + fill_score * 0.06
             )
             if score < 0.30:
                 rejected["score"] += 1
@@ -2792,7 +2792,7 @@ class ScannerWindow(QMainWindow):
             f"contours={len(contours)}; candidates={len(candidates)}; "
             f"crop={target_width}x{target_height}; aspect={crop_aspect:.3f}; "
             f"score={best['score']:.3f}; track={best['continuity']:.3f}; "
-            f"edge={best['edge_score']:.3f}; "
+            f"edge={best['edge_score']:.3f}; area={best['area'] / frame_area:.3%}; "
             + (
                 f"boundary=expanded({best['boundary_scale_x']:.2f}x,"
                 f"{best['boundary_scale_y']:.2f}y)"
