@@ -43,7 +43,7 @@ if [ -z "$BUILD_COMMIT" ]; then
 fi
 BUILD_COMMIT="${BUILD_COMMIT:0:12}"
 BUILD_REF="${GITHUB_REF_NAME:-local}"
-printf 'Commit: %s\\nRef: %s\\n' "$BUILD_COMMIT" "$BUILD_REF" \
+printf 'Commit: %s\nRef: %s\n' "$BUILD_COMMIT" "$BUILD_REF" \
     > "$APPDIR/usr/share/cardscanner/scanner-client/BUILD_INFO"
 chmod 0644 "$APPDIR/usr/share/cardscanner/scanner-client/BUILD_INFO"
 
