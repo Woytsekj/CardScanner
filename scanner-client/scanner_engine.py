@@ -1651,47 +1651,99 @@ def _normalize_ocr_text(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "").strip().lower()).strip()
 
 
-def _read_best_title(bgr_card_crop):
-    """Fast title OCR with targeted fallbacks.
+def _title_ocr_variants(bgr_card_crop):
+    """Build small, title-focused OCR variants without changing the saved crop.
 
-    The previous scanner always ran three full EasyOCR passes over the title.
-    On ROCm that was unnecessarily expensive. We now accept a strong first
-    pass immediately and only try the grayscale/Otsu variants when the first
-    result is genuinely ambiguous.
+    The card title can sit lower than expected when the detector includes a
+    sleeve lip, and mana symbols at the right edge can confuse OCR. Try a
+    name-only window first, then a full-width fallback, each enlarged 2x.
     """
     h, w = bgr_card_crop.shape[:2]
-    crop = bgr_card_crop[int(h*0.01):int(h*0.17), int(w*0.01):int(w*0.99)]
+    if h < 8 or w < 8:
+        return []
 
-    def score_variant(variant):
+    y1 = max(0, min(h, int(round(h * 0.01))))
+    y2 = max(y1 + 1, min(h, int(round(h * 0.23))))
+    regions = [
+        ("name-focused", int(round(w * 0.015)), int(round(w * 0.88))),
+        ("full-title", int(round(w * 0.01)), int(round(w * 0.99))),
+    ]
+    variants = []
+    for label, x1, x2 in regions:
+        x1 = max(0, min(w - 1, x1))
+        x2 = max(x1 + 1, min(w, x2))
+        crop = bgr_card_crop[y1:y2, x1:x2]
+        if crop.size == 0:
+            continue
+
+        enlarged = cv2.resize(
+            crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC
+        )
+        variants.append((f"{label}-color-2x", enlarged))
+
+        if label == "name-focused":
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            clahe = cv2.createCLAHE(
+                clipLimit=2.0, tileGridSize=(4, 4)
+            ).apply(gray)
+            clahe_big = cv2.resize(
+                clahe, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC
+            )
+            variants.append(("name-focused-clahe-2x", clahe_big))
+            otsu = cv2.threshold(
+                clahe_big, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+            )[1]
+            variants.append(("name-focused-otsu-2x", otsu))
+    return variants
+
+
+def _read_best_title(bgr_card_crop):
+    """Read the title with focused, enlarged OCR and a wider fallback.
+
+    EasyOCR performs poorly when the name is only a few pixels high or when
+    mana symbols share the text line. Variants are tried from the cleanest
+    name-only crop to a full-width title strip. Expensive alternatives stop
+    as soon as a high-confidence catalog name is found.
+    """
+    best = ("", 0.0, "")
+    for label, variant in _title_ocr_variants(bgr_card_crop):
         try:
-            text = _normalize_ocr_text(" ".join(reader.readtext(variant, detail=0)))
-        except Exception:
-            return ("", 0.0, "")
+            raw_parts = reader.readtext(variant, detail=0)
+            text = _normalize_ocr_text(" ".join(
+                str(part) for part in raw_parts if str(part).strip()
+            ))
+        except Exception as exc:
+            debug_event(f"Title OCR {label} failed: {type(exc).__name__}: {exc}")
+            continue
+
         if not text:
-            return ("", 0.0, "")
-        matches = process.extract(text, all_card_names, scorer=fuzz.WRatio, limit=4)
-        if not matches:
-            return ("", 0.0, text)
-        return (matches[0][0], float(matches[0][1]), text)
+            debug_event(f"Title OCR {label}: no text ({variant.shape[1]}x{variant.shape[0]})")
+            continue
 
-    best = score_variant(crop)
-    # Most good scans land above this threshold on the first pass. Do not pay
-    # for additional GPU OCR work when the name is already clear.
-    if best[1] >= 90.0:
-        return best
+        matches = process.extract(
+            text, all_card_names, scorer=fuzz.WRatio, limit=4
+        )
+        if matches:
+            candidate = (matches[0][0], float(matches[0][1]), text)
+        else:
+            candidate = ("", 0.0, text)
 
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    normalized = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
-    candidate = score_variant(normalized)
-    if candidate[1] > best[1]:
-        best = candidate
-    if best[1] >= 86.0 or not gray.size:
-        return best
+        debug_event(
+            f"Title OCR {label} {variant.shape[1]}x{variant.shape[0]}: "
+            f"text='{text[:120]}'; best='{candidate[0]}'; score={candidate[1]:.1f}"
+        )
+        if (
+            candidate[1] > best[1]
+            or (candidate[1] == best[1] and len(candidate[2]) > len(best[2]))
+        ):
+            best = candidate
+        if best[1] >= 96.0:
+            break
 
-    otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-    candidate = score_variant(otsu)
-    if candidate[1] > best[1]:
-        best = candidate
+    debug_event(
+        f"Title OCR final: text='{best[2][:120]}'; "
+        f"name='{best[0]}'; score={best[1]:.1f}"
+    )
     return best
 
 
