@@ -178,5 +178,23 @@ class CardTrackingTests(unittest.TestCase):
         self.assertIsNone(order_portrait_quad(landscape))
 
 
+    def test_portrait_quad_handles_steep_tilt_without_mixing_corners(self):
+        from scanner_tracking import order_portrait_quad
+
+        # The top-right corner is lower than the bottom-left corner, so a
+        # global y-sort incorrectly mixes the top and bottom edges.
+        tilted = np.array(
+            [[100, 49], [209, 100], [133, 265], [24, 214]],
+            dtype=np.float32,
+        )
+        ordered = order_portrait_quad(tilted)
+        self.assertIsNotNone(ordered)
+        lengths = np.linalg.norm(np.roll(ordered, -1, axis=0) - ordered, axis=1)
+        short_average = (lengths[0] + lengths[2]) / 2.0
+        long_average = (lengths[1] + lengths[3]) / 2.0
+        self.assertLess(short_average, long_average)
+        self.assertAlmostEqual(short_average / long_average, 0.66, delta=0.10)
+
+
 if __name__ == "__main__":
     unittest.main()
