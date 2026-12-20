@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 import scanner_engine as eng
 from scanner_tracking import (
     candidate_continuity,
+    order_portrait_quad,
     select_outer_card_candidate,
     smooth_corners,
 )
@@ -2663,7 +2664,10 @@ class ScannerWindow(QMainWindow):
 
             # Support from the actual rectangle edges prevents a smooth patch
             # of white foam/background from winning based on aspect ratio alone.
-            pts = eng.order_points(cv2.boxPoints(rect).astype(np.float32))
+            pts = order_portrait_quad(cv2.boxPoints(rect).astype(np.float32))
+            if pts is None:
+                rejected["dimensions"] += 1
+                continue
             edge_samples = []
             for first, second in zip(pts, np.roll(pts, -1, axis=0)):
                 steps = max(24, int(np.linalg.norm(second - first) / 4))
@@ -2759,7 +2763,8 @@ class ScannerWindow(QMainWindow):
         if not (0.55 <= crop_aspect <= 0.86):
             self.last_detector_diagnostic = (
                 f"raw_frame={raw_w}x{raw_h}; selected_aspect={crop_aspect:.3f}; "
-                "rejected invalid rectified card geometry"
+                f"selected_score={best['score']:.3f}; "
+                "rejected invalid rectified card geometry after portrait corner ordering"
             )
             return None, None
 
