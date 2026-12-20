@@ -61,5 +61,80 @@ class CardTrackingTests(unittest.TestCase):
         np.testing.assert_allclose(result, enlarged)
 
 
+    def test_prefers_containing_physical_boundary_over_inner_frame(self):
+        from scanner_tracking import select_outer_card_candidate
+
+        inner = {
+            "pts": np.array(
+                [[100, 100], [240, 100], [240, 296], [100, 296]],
+                dtype=np.float32,
+            ),
+            "score": 0.88,
+        }
+        outer = {
+            "pts": np.array(
+                [[84, 80], [256, 80], [256, 316], [84, 316]],
+                dtype=np.float32,
+            ),
+            "score": 0.58,
+            "edge_score": 0.52,
+        }
+        unrelated = {
+            "pts": np.array(
+                [[500, 100], [660, 100], [660, 324], [500, 324]],
+                dtype=np.float32,
+            ),
+            "score": 0.90,
+        }
+        selected = select_outer_card_candidate(
+            [inner, outer, unrelated], inner, self.diagonal
+        )
+        self.assertIsNotNone(selected)
+        np.testing.assert_allclose(selected["pts"], outer["pts"])
+        self.assertTrue(selected["boundary_expanded"])
+
+    def test_rejects_much_larger_tray_boundary(self):
+        from scanner_tracking import select_outer_card_candidate
+
+        inner = {
+            "pts": np.array(
+                [[100, 100], [240, 100], [240, 296], [100, 296]],
+                dtype=np.float32,
+            ),
+            "score": 0.88,
+        }
+        tray = {
+            "pts": np.array(
+                [[50, 30], [290, 30], [290, 370], [50, 370]],
+                dtype=np.float32,
+            ),
+            "score": 0.90,
+        }
+        self.assertIsNone(
+            select_outer_card_candidate([inner, tray], inner, self.diagonal)
+        )
+
+    def test_rejects_enclosing_candidate_with_different_center(self):
+        from scanner_tracking import select_outer_card_candidate
+
+        inner = {
+            "pts": np.array(
+                [[100, 100], [240, 100], [240, 296], [100, 296]],
+                dtype=np.float32,
+            ),
+            "score": 0.88,
+        }
+        shifted = {
+            "pts": np.array(
+                [[120, 80], [284, 80], [284, 312], [120, 312]],
+                dtype=np.float32,
+            ),
+            "score": 0.88,
+        }
+        self.assertIsNone(
+            select_outer_card_candidate([inner, shifted], inner, self.diagonal)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
