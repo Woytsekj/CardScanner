@@ -136,5 +136,47 @@ class CardTrackingTests(unittest.TestCase):
         )
 
 
+    def test_portrait_quad_orders_unordered_points_consistently(self):
+        from scanner_tracking import order_portrait_quad
+
+        unordered = np.array(
+            [[240, 296], [100, 100], [100, 296], [240, 100]],
+            dtype=np.float32,
+        )
+        ordered = order_portrait_quad(unordered)
+        np.testing.assert_allclose(
+            ordered,
+            np.array(
+                [[100, 100], [240, 100], [240, 296], [100, 296]],
+                dtype=np.float32,
+            ),
+        )
+
+    def test_portrait_quad_handles_small_skew_without_swapping_axes(self):
+        from scanner_tracking import order_portrait_quad
+
+        skewed = np.array(
+            [[100, 100], [220, 135], [185, 331], [65, 296]],
+            dtype=np.float32,
+        )
+        ordered = order_portrait_quad(skewed)
+        self.assertIsNotNone(ordered)
+        top_width = np.linalg.norm(ordered[1] - ordered[0])
+        side_height = (
+            np.linalg.norm(ordered[3] - ordered[0])
+            + np.linalg.norm(ordered[2] - ordered[1])
+        ) / 2.0
+        self.assertLess(top_width / side_height, 0.92)
+
+    def test_portrait_quad_rejects_landscape_or_flipped_geometry(self):
+        from scanner_tracking import order_portrait_quad
+
+        landscape = np.array(
+            [[100, 100], [300, 100], [300, 220], [100, 220]],
+            dtype=np.float32,
+        )
+        self.assertIsNone(order_portrait_quad(landscape))
+
+
 if __name__ == "__main__":
     unittest.main()
