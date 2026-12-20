@@ -31,7 +31,8 @@ def update_inventory_field(
     if field not in {"owner", "deck_id", "for_vending", *columns}:
         raise ValueError(f"Unsupported inventory field: {field}")
 
-    conn = connect_app_database(expected_database="cardscanner_dev")
+    # Respect the per-instance expected database (e.g. a named preview DB).
+    conn = connect_app_database()
 
     try:
         # Lock referenced records before locking inventory. This keeps lock
