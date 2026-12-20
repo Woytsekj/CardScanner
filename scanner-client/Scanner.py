@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 import scanner_engine as eng
+from scanner_tracking import candidate_continuity, smooth_corners
 
 
 LOCAL_OWNER_FALLBACK = [
@@ -1259,6 +1260,10 @@ class ScannerWindow(QMainWindow):
             return False
         self.debug_event(f"Opening camera source {source}")
         self.release_camera()
+        self.last_good_warped = None
+        self.last_good_corners = None
+        self.last_good_detection_at = 0.0
+        self.last_detection_state = None
         self.video_label.reset_view()
 
         capture = eng.open_camera(source)
@@ -2547,6 +2552,19 @@ class ScannerWindow(QMainWindow):
         frame_diag = max(1.0, float(np.hypot(work_w, work_h)))
         target_aspect = 63.0 / 88.0
 
+        # Prefer a candidate that continues the previously tracked card. Ignore
+        # stale geometry after a short reacquisition window so a moved card can
+        # be detected at its new location.
+        previous_detector_corners = None
+        previous_raw_corners = getattr(self, "last_good_corners", None)
+        previous_age = time.monotonic() - float(
+            getattr(self, "last_good_detection_at", 0.0) or 0.0
+        )
+        if previous_raw_corners is not None and previous_age <= 0.75:
+            previous_array = np.asarray(previous_raw_corners, dtype=np.float32)
+            if previous_array.shape == (4, 2) and np.isfinite(previous_array).all():
+                previous_detector_corners = previous_array * detector_scale
+
         gray = cv2.cvtColor(detector_frame, cv2.COLOR_BGR2GRAY)
         # CLAHE strengthens the dark edge of a white card against a bright
         # tray; this is detection-only and never changes the OCR source image.
@@ -2633,8 +2651,13 @@ class ScannerWindow(QMainWindow):
             if score < 0.43:
                 continue
 
+            continuity = candidate_continuity(
+                pts, previous_detector_corners, frame_diag
+            )
             candidates.append({
                 "score": score,
+                "selection_score": score + continuity * 0.22,
+                "continuity": continuity,
                 "area": rect_area,
                 "pts": pts,
                 "center": center,
@@ -2656,6 +2679,7 @@ class ScannerWindow(QMainWindow):
 
         candidates.sort(
             key=lambda item: (
+                item["selection_score"],
                 item["score"],
                 -float(np.linalg.norm(item["center"] - frame_center)),
             ),
@@ -2663,8 +2687,14 @@ class ScannerWindow(QMainWindow):
         )
         best = candidates[0]
 
-        # Convert the detected corners back into the raw camera frame.
-        best_pts = best["pts"].astype(np.float32) / max(detector_scale, 1e-6)
+        # Convert the detected corners back into the raw camera frame, then
+        # damp small frame-to-frame contour changes without resisting a real
+        # card movement or a newly acquired camera source.
+        detected_pts = best["pts"].astype(np.float32) / max(detector_scale, 1e-6)
+        raw_frame_diag = max(1.0, float(np.hypot(raw_w, raw_h)))
+        best_pts = smooth_corners(
+            self.last_good_corners, detected_pts, raw_frame_diag
+        )
         top_width = float(np.linalg.norm(best_pts[1] - best_pts[0]))
         bottom_width = float(np.linalg.norm(best_pts[2] - best_pts[3]))
         left_height = float(np.linalg.norm(best_pts[3] - best_pts[0]))
@@ -2704,7 +2734,8 @@ class ScannerWindow(QMainWindow):
             f"raw_frame={raw_w}x{raw_h}; detect_frame={work_w}x{work_h}; "
             f"contours={len(contours)}; candidates={len(candidates)}; "
             f"crop={target_width}x{target_height}; aspect={crop_aspect:.3f}; "
-            f"score={best['score']:.3f}; edge={best['edge_score']:.3f}"
+            f"score={best['score']:.3f}; track={best['continuity']:.3f}; "
+            f"edge={best['edge_score']:.3f}"
         )
         return warped, best_pts
 
