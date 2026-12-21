@@ -1,5 +1,5 @@
 Flask>=3.0,<4
-requests>=2.32,<3
+requests>=2.34.2,<3
 gunicorn>=27.0.1,<28
 
 # PostgreSQL driver and bounded connection pooling (server-side migration work)
