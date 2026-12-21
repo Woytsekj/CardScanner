@@ -175,7 +175,7 @@ jobs:
           path: dist
 
       - name: Publish nightly pre-release assets
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: nightly
           target_commitish: ${{ github.sha }}
@@ -231,7 +231,7 @@ jobs:
           path: dist
 
       - name: Publish stable release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ github.ref_name }}
           target_commitish: ${{ github.sha }}
