@@ -10,7 +10,7 @@ Pillow>=13.0.0,<14
 opencv-python-headless>=4.10,<5
 
 # Shared pHash implementation used by the desktop scanner
-ImageHash>=4.3,<5
+ImageHash>=5.0.3,<6
 
 # Two-step login: encrypted TOTP secrets and QR codes (pure Python)
 cryptography>=51.0.1,<52
