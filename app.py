@@ -3074,10 +3074,14 @@ def _start_session(username: str, next_url: str) -> str:
     session["is_admin"] = bool(int(user["is_admin"]) or int(user["is_superadmin"]) or str(user["role"]).lower() in {"admin", "superadmin"})
     session["is_superadmin"] = bool(int(user["is_superadmin"]) or str(user["role"]).lower() == "superadmin")
     session["csrf_token"] = token_urlsafe(32)
+    role = str(user["role"] or "").lower()
     if is_admin_user(user):
         return next_url if next_url else url_for("index")
-    allowed_member_next = next_url.startswith("/vending") or next_url == "/scanner/mobile" or next_url.startswith("/scanner/mobile/")
-    return next_url if next_url and allowed_member_next else url_for("vending_view")
+    if role in {"user", "member"}:
+        allowed_member_next = next_url == url_for("index") or next_url == "/scanner/mobile" or next_url.startswith("/scanner/mobile/")
+        return next_url if next_url and allowed_member_next else url_for("index")
+    allowed_vendor_next = next_url.startswith("/vending")
+    return next_url if next_url and allowed_vendor_next else url_for("vending_view")
 
 
 def _mfa_begin(username: str, stage: str, next_url: str) -> None:

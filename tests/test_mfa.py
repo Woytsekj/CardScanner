@@ -286,6 +286,15 @@ class TwoStepLoginTests(unittest.TestCase):
         again = app_module.app.test_client()
         self.assertTrue(self.password_step("helper", client=again).headers["Location"].endswith("/login/mfa/setup"))
 
+    def test_each_kind_of_account_lands_on_its_usual_page_after_signing_in(self):
+        self.add_user("seller", "vendor")
+        app_module.MFA_REQUIRED_MODE = "off"
+        for name, expected in (("boss", "/"), ("member", "/"), ("seller", "/vending")):
+            with self.subTest(account=name):
+                client = app_module.app.test_client()
+                response = self.password_step(name, client=client)
+                self.assertEqual(response.headers["Location"], expected)
+
     def test_login_page_still_rejects_a_wrong_password(self):
         response = self.password_step("boss", "wrong password")
         self.assertEqual(response.headers["Location"].split("?")[0], "/login")
