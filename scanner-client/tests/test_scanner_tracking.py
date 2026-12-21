@@ -196,5 +196,24 @@ class CardTrackingTests(unittest.TestCase):
         self.assertAlmostEqual(short_average / long_average, 0.66, delta=0.10)
 
 
+    def test_portrait_axis_accepts_upright_and_tilted_card_rectangles(self):
+        from scanner_tracking import is_portrait_card_rect, portrait_axis_deviation
+
+        self.assertTrue(is_portrait_card_rect(200, 120, -90))
+        self.assertTrue(is_portrait_card_rect(200, 120, -65))
+        self.assertTrue(is_portrait_card_rect(120, 200, -25))
+        self.assertAlmostEqual(portrait_axis_deviation(120, 200, -25), 25.0)
+
+    def test_portrait_axis_rejects_landscape_text_panels(self):
+        from scanner_tracking import is_portrait_card_rect, portrait_axis_deviation
+
+        # A wide horizontal panel can have either minAreaRect size ordering
+        # depending on tilt sign; both must be rejected as non-card boundaries.
+        self.assertFalse(is_portrait_card_rect(120, 200, -90))
+        self.assertFalse(is_portrait_card_rect(120, 200, -80))
+        self.assertFalse(is_portrait_card_rect(200, 120, -10))
+        self.assertGreater(portrait_axis_deviation(120, 200, -90), 80.0)
+
+
 if __name__ == "__main__":
     unittest.main()
