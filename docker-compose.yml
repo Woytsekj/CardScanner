@@ -120,6 +120,8 @@ services:
       - ./data:/data
       - ${DB_HOST_DIR:-/var/lib/cardscanner/db}:/db
       - ${BACKUP_HOST_DIR:-./data/backups}:/backups
+      # Optional second copy (another share, USB disk, mounted bucket). Enable with BACKUP_OFFSITE_DIR=/offsite.
+      - ${BACKUP_OFFSITE_HOST_DIR:-./data/backups-offsite}:/offsite
     environment:
       DATA_DIR: /data
       DB_DIR: /db
@@ -131,7 +133,15 @@ services:
       BACKUP_MINUTE: ${BACKUP_MINUTE:-0}
       BACKUP_TIMEZONE: ${BACKUP_TIMEZONE:-America/New_York}
       BACKUP_RETENTION: ${BACKUP_RETENTION:-2}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-0}
       BACKUP_CHECK_INTERVAL: ${BACKUP_CHECK_INTERVAL:-30}
+      # Encryption uses PUBLIC keys only; the private key never belongs on this host.
+      BACKUP_AGE_RECIPIENTS: ${BACKUP_AGE_RECIPIENTS:-}
+      BACKUP_REQUIRE_ENCRYPTION: ${BACKUP_REQUIRE_ENCRYPTION:-0}
+      BACKUP_INCLUDE_APP_DATA: ${BACKUP_INCLUDE_APP_DATA:-1}
+      BACKUP_APP_DATA_PATHS: ${BACKUP_APP_DATA_PATHS:-deck_covers}
+      BACKUP_OFFSITE_DIR: ${BACKUP_OFFSITE_DIR:-}
+      BACKUP_OFFSITE_ALLOW_PLAINTEXT: ${BACKUP_OFFSITE_ALLOW_PLAINTEXT:-0}
     restart: unless-stopped
 
   collection-snapshots:
