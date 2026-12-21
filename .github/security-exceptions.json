@@ -1,0 +1,4 @@
+{
+  "_comment": "Time-limited exceptions for security scans. See docs/SECURITY_SCANNING.md. Each entry needs id, tool (pip-audit or trivy), owner, justification, and review_by (YYYY-MM-DD, at most 90 days ahead). Expired entries stop suppressing the finding and fail CI.",
+  "exceptions": []
+}

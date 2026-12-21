@@ -5,6 +5,16 @@ This file consolidates the historical root-level change notes that previously li
 
 ---
 
+## CI security automation (#79)
+
+- Trivy now **fails** the build on fixable HIGH/CRITICAL findings (it was report-only). New `pip-audit` workflow (pull requests, `main`, weekly). Dependabot for Python, both Dockerfiles and GitHub Actions.
+- Time-limited, owner-attributed exceptions in `.github/security-exceptions.json`; expired entries fail CI.
+- All GitHub Actions pinned to commit SHAs; the AppImage release step moved to its own job so the build job is read-only.
+- Bumped `cryptography` to 50.x: the 47.x image had three fixable HIGH advisories that the new gate caught immediately.
+- See [`SECURITY_SCANNING.md`](SECURITY_SCANNING.md).
+
+---
+
 ## Reverse-proxy and origin hardening (#78)
 
 - `X-Forwarded-For` / `X-Forwarded-Proto` are now believed only when the direct peer is listed in the new `TRUSTED_PROXIES` setting (default: loopback and private ranges). Other clients can no longer spoof their address or claim HTTPS; forwarded headers from them are discarded.
