@@ -29,11 +29,17 @@ class PostgreSQLAuthenticationTests(unittest.TestCase):
             raise RuntimeError("Authentication tests require PostgreSQL app mode")
 
         cls.app_module = app_module
+        # These tests cover password sign-in, lockout and sessions. Two-step
+        # login has its own tests (tests/test_mfa.py), and would otherwise send
+        # these administrator fixtures to the MFA setup page.
+        cls._old_mfa_mode = app_module.MFA_REQUIRED_MODE
+        app_module.MFA_REQUIRED_MODE = "off"
 
     @classmethod
     def tearDownClass(cls):
         from postgres.postgres_db import close_pool
 
+        cls.app_module.MFA_REQUIRED_MODE = cls._old_mfa_mode
         close_pool()
 
     def setUp(self):
