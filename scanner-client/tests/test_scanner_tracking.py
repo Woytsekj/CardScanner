@@ -215,5 +215,31 @@ class CardTrackingTests(unittest.TestCase):
         self.assertGreater(portrait_axis_deviation(120, 200, -90), 80.0)
 
 
+    def test_composite_card_name_indexes_each_face_as_alias(self):
+        from scanner_tracking import card_name_aliases
+
+        self.assertEqual(
+            card_name_aliases("Bottomless Pool // Locker Room"),
+            [
+                "Bottomless Pool // Locker Room",
+                "Bottomless Pool",
+                "Locker Room",
+            ],
+        )
+
+    def test_composite_aliases_ignore_spacing_and_duplicate_faces(self):
+        from scanner_tracking import card_name_aliases
+
+        self.assertEqual(
+            card_name_aliases("  Fire  //  Ice // Fire "),
+            ["Fire // Ice // Fire", "Fire", "Ice"],
+        )
+
+    def test_single_face_name_has_no_extra_aliases(self):
+        from scanner_tracking import card_name_aliases
+
+        self.assertEqual(card_name_aliases("Invasion of Fiora"), ["Invasion of Fiora"])
+
+
 if __name__ == "__main__":
     unittest.main()
