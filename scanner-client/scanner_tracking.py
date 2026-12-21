@@ -228,8 +228,7 @@ def order_portrait_quad(points):
             (cyclic[3], cyclic[0]),
         ]
 
-    # The top edge is the opposite short edge whose midpoint is higher in the
-    # image. Sort each edge's endpoints left-to-right for a portrait warp.
+    # The upper short edge is the top; order each edge left-to-right.
     short_edges.sort(key=lambda edge: float((edge[0][1] + edge[1][1]) * 0.5))
     top = np.asarray(short_edges[0], dtype=np.float32)
     bottom = np.asarray(short_edges[1], dtype=np.float32)
@@ -250,49 +249,13 @@ def order_portrait_quad(points):
     if not (0.52 <= aspect <= 0.92):
         return None
 
-    # Guard against bow-tie ordering after a highly skewed perspective.
+    # Reject bow-tie ordering caused by a badly distorted quadrilateral.
     cross = []
     for index in range(4):
         a = ordered[(index + 1) % 4] - ordered[index]
         b = ordered[(index + 2) % 4] - ordered[(index + 1) % 4]
         cross.append(float(a[0] * b[1] - a[1] * b[0]))
     if not (all(value > 0 for value in cross) or all(value < 0 for value in cross)):
-        return None
-
-    return ordered
-
-    The common sum/difference ordering can swap a side edge with a top edge
-    when a contour is slightly skewed. CardScanner's input is portrait, so
-    identify the top and bottom pairs by vertical position, then order each
-    pair left-to-right. Reject geometry that is not plausibly portrait.
-    """
-    pts = np.asarray(points, dtype=np.float32).reshape(-1, 2)
-    if pts.shape != (4, 2) or not np.isfinite(pts).all():
-        return None
-
-    # The two upper vertices form the short top edge; the remaining two form
-    # the bottom edge. This remains stable for the small rotations used by the
-    # card feeder and does not depend on OpenCV's minAreaRect angle convention.
-    by_y = np.argsort(pts[:, 1], kind="stable")
-    top = pts[by_y[:2]]
-    bottom = pts[by_y[2:]]
-    top = top[np.argsort(top[:, 0], kind="stable")]
-    bottom = bottom[np.argsort(bottom[:, 0], kind="stable")]
-
-    ordered = np.asarray(
-        [top[0], top[1], bottom[1], bottom[0]], dtype=np.float32
-    )
-    top_width = float(np.linalg.norm(ordered[1] - ordered[0]))
-    bottom_width = float(np.linalg.norm(ordered[2] - ordered[3]))
-    left_height = float(np.linalg.norm(ordered[3] - ordered[0]))
-    right_height = float(np.linalg.norm(ordered[2] - ordered[1]))
-    width = (top_width + bottom_width) * 0.5
-    height = (left_height + right_height) * 0.5
-    aspect = width / max(height, 1.0)
-
-    # A normal MTG card has a portrait aspect near 0.716. Keep a generous
-    # range for perspective distortion, but never allow a 90-degree flip.
-    if not (0.52 <= aspect <= 0.92):
         return None
 
     return ordered
