@@ -5,6 +5,15 @@ This file consolidates the historical root-level change notes that previously li
 
 ---
 
+## Reverse-proxy and origin hardening (#78)
+
+- `X-Forwarded-For` / `X-Forwarded-Proto` are now believed only when the direct peer is listed in the new `TRUSTED_PROXIES` setting (default: loopback and private ranges). Other clients can no longer spoof their address or claim HTTPS; forwarded headers from them are discarded.
+- `X-Forwarded-Host`, `-Port`, `-Prefix`, `Forwarded` and `X-Real-IP` are never trusted.
+- New [`docs/DEPLOYMENT_SECURITY.md`](DEPLOYMENT_SECURITY.md): request path, binding and firewall guidance with placeholder addresses, Cloudflare Tunnel vs Access, and a manual verification checklist.
+- `docker-compose.yml` / `.env.example` now warn that `WEB_BIND_ADDRESS=0.0.0.0` is only safe behind a firewall. No change to the default bind, so existing installs behave as before.
+
+---
+
 ## Authentication and session hardening (#77)
 
 - Changing your own password now requires the current password; wrong attempts count toward the login lockout.
