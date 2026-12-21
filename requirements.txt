@@ -13,5 +13,5 @@ opencv-python-headless>=4.10,<5
 ImageHash>=4.3,<5
 
 # Two-step login: encrypted TOTP secrets and QR codes (pure Python)
-cryptography>=43,<48
+cryptography>=50,<52
 segno>=1.6,<2
