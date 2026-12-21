@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 import scanner_engine as eng
 from scanner_tracking import (
     candidate_continuity,
+    is_portrait_card_rect,
     order_portrait_quad,
     select_outer_card_candidate,
     smooth_corners,
@@ -2623,6 +2624,7 @@ class ScannerWindow(QMainWindow):
             "aspect": 0,
             "rect_area": 0,
             "dimensions": 0,
+            "orientation": 0,
             "score": 0,
         }
         for contour in contours:
@@ -2632,10 +2634,18 @@ class ScannerWindow(QMainWindow):
                 continue
 
             rect = cv2.minAreaRect(contour)
-            (cx, cy), (rw, rh), _angle = rect
+            (cx, cy), (rw, rh), rect_angle = rect
             if rw <= 1 or rh <= 1:
                 rejected["dimensions"] += 1
                 continue
+
+            # Do not normalize every rectangle to min(width,height) /
+            # max(width,height) before checking orientation: that made a
+            # landscape text/rules panel look exactly like a portrait card.
+            if not is_portrait_card_rect(rw, rh, rect_angle, max_tilt=35.0):
+                rejected["orientation"] += 1
+                continue
+
             card_w, card_h = (rw, rh) if rw < rh else (rh, rw)
             aspect = float(card_w) / max(float(card_h), 1.0)
             if not (0.55 <= aspect <= 0.88):
