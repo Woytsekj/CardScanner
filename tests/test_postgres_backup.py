@@ -84,6 +84,8 @@ class PostgreSQLBackupTests(unittest.TestCase):
                 if args[0] == "pg_dump":
                     Path(args[args.index("--file") + 1]).write_bytes(b"archive-fixture")
                     return CompletedProcess(args, 0, "", "")
+                if args[0] == "pg_restore" and "--list" in args:
+                    return CompletedProcess(args, 0, ";\n1; 2615 1 SCHEMA - app x\n", "")
                 raise AssertionError(args)
 
             with mock.patch.object(postgres_backup, "_run", side_effect=fake_run):

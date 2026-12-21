@@ -1,0 +1,53 @@
+# Restore-verification in an isolated, throwaway PostgreSQL (issue #81).
+#
+# Nothing here touches your real database: it starts its own empty PostgreSQL on a network
+# with no outside access and no published ports, restores a backup into it, compares the result
+# with what was recorded at backup time, and is then deleted together with its data.
+#
+#   export RESTORE_TEST_PASSWORD="$(openssl rand -hex 16)"          # throwaway, never reused
+#   export BACKUP_HOST_DIR=/path/to/backups                          # read-only inside the test
+#   export BACKUP_AGE_IDENTITY_HOST_FILE=/offline/place/key.agekey   # only for encrypted backups
+#   docker compose -f postgres/docker-compose.restore-test.yml run --rm restore-verify
+#   docker compose -f postgres/docker-compose.restore-test.yml down -v
+#
+# Add a specific archive after the service name:  ... run --rm restore-verify /backups/NAME.dump.age
+name: cardscanner-restore-test
+
+services:
+  restore-db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: restore_test
+      POSTGRES_PASSWORD: ${RESTORE_TEST_PASSWORD:?set RESTORE_TEST_PASSWORD to a throwaway value}
+      POSTGRES_DB: postgres
+    tmpfs:
+      - /var/lib/postgresql/data
+    networks: [isolated]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U restore_test -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  restore-verify:
+    build:
+      context: ..
+      dockerfile: postgres/Dockerfile.backup
+    depends_on:
+      restore-db:
+        condition: service_healthy
+    networks: [isolated]
+    volumes:
+      - ${BACKUP_HOST_DIR:?set BACKUP_HOST_DIR to the folder containing the backups}:/backups:ro
+      - ${BACKUP_AGE_IDENTITY_HOST_FILE:-/dev/null}:/run/secrets/backup-identity:ro
+    environment:
+      CARD_SCANNER_POSTGRES_DSN: postgresql://restore_test:${RESTORE_TEST_PASSWORD:?}@restore-db:5432/postgres
+      CARD_SCANNER_POSTGRES_EXPECTED_DATABASE: postgres
+      BACKUP_AGE_IDENTITY_FILE: /run/secrets/backup-identity
+      BACKUP_DIR: /backups
+    entrypoint: ["python3", "-m", "postgres.verify_postgres_backup", "--isolated"]
+
+networks:
+  isolated:
+    # No route to the host network or the internet.
+    internal: true

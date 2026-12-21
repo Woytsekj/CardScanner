@@ -36,3 +36,9 @@ scanner-client/scrcpy_camera.log
 # Desktop scanner account session cookies (short-lived auth material)
 scanner-client/scanner_session.json
 scanner-client/scanner_session.json.tmp
+
+# Backup encryption keys and backup archives must never be committed
+*.agekey
+*.age
+*.dump
+cardscanner-backup*.key

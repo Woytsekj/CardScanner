@@ -5,6 +5,17 @@ This file consolidates the historical root-level change notes that previously li
 
 ---
 
+## Backup encryption, retention and restore verification (#81)
+
+- Optional **encryption at rest** of PostgreSQL dumps and the application-data archive using `age` public keys: the backup host holds only public keys, the private key stays offline. `BACKUP_REQUIRE_ENCRYPTION=1` refuses plaintext backups. The readable dump is staged on local storage, never on the backup share. Key helper: `python3 -m postgres.backup_keys generate`.
+- Application data (deck covers) is now backed up and restorable (safe extraction, no links or traversal); configuration and secrets are deliberately excluded and documented.
+- Retention by count and by age (`BACKUP_RETENTION_DAYS`), applied to whole sets and never to the newest; optional offsite copy (`BACKUP_OFFSITE_DIR`).
+- Restore verification now decrypts with an offline key, compares the dump's contents list, row counts and migration version with the backup record, and can run against a throwaway, network-isolated PostgreSQL (`postgres/docker-compose.restore-test.yml`).
+- Error output is scrubbed of DSN passwords and key material; new backup folders are `0700`, files `0600`, and an open existing folder is reported.
+- See [`POSTGRES_BACKUPS.md`](../postgres/docs/POSTGRES_BACKUPS.md). Existing unencrypted backups remain valid.
+
+---
+
 ## Security audit log (#80)
 
 - New append-only, hash-chained audit log: sign-ins and failures, throttling, logout and session revocation, password changes and resets, two-step login changes (including recovery-code use), account create/delete/activate/deactivate/rename, role, manager and collection assignment changes, and collection visibility. Superadmins read it at `/admin/audit` and can verify the chain.
