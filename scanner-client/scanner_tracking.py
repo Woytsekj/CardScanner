@@ -284,3 +284,20 @@ def portrait_axis_deviation(rect_width, rect_height, rect_angle):
 def is_portrait_card_rect(rect_width, rect_height, rect_angle, max_tilt=35.0):
     """True only when the rectangle's long axis is close to vertical."""
     return portrait_axis_deviation(rect_width, rect_height, rect_angle) <= float(max_tilt)
+
+
+
+def card_name_aliases(card_name):
+    """Return a composite card name and its individual // face-name aliases."""
+    canonical = " ".join(str(card_name or "").split()).strip()
+    if not canonical:
+        return []
+
+    aliases = [canonical]
+    for part in canonical.split("//"):
+        face_name = " ".join(part.split()).strip()
+        if face_name and face_name.casefold() not in {
+            value.casefold() for value in aliases
+        }:
+            aliases.append(face_name)
+    return aliases
