@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 from urllib.parse import urlsplit
 from thefuzz import process, fuzz
+from scanner_tracking import card_name_aliases
 
 # ----------------- Configuration -----------------
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1534,8 +1535,12 @@ def load_local_data():
             "hash": phash,
             "collector_number": str(col_num) if col_num else None,
         }
-        norm_name = str(name).lower().strip()
-        cards_by_name.setdefault(norm_name, []).append(entry)
+        # Scryfall stores split / Room / multi-faced names as one
+        # "Face A // Face B" printing. Index each face as an alias to the
+        # same physical printing, so either door resolves to one inventory card.
+        for alias in card_name_aliases(name):
+            norm_alias = alias.casefold().strip()
+            cards_by_name.setdefault(norm_alias, []).append(entry)
         all_hashes_flat.append(entry)
 
     all_card_names = list(cards_by_name.keys())
@@ -1651,47 +1656,214 @@ def _normalize_ocr_text(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "").strip().lower()).strip()
 
 
-def _read_best_title(bgr_card_crop):
-    """Fast title OCR with targeted fallbacks.
+def _title_ocr_variants(bgr_card_crop):
+    """Build small, title-focused OCR variants without changing the saved crop.
 
-    The previous scanner always ran three full EasyOCR passes over the title.
-    On ROCm that was unnecessarily expensive. We now accept a strong first
-    pass immediately and only try the grayscale/Otsu variants when the first
-    result is genuinely ambiguous.
+    The card title can sit lower than expected when the detector includes a
+    sleeve lip, and mana symbols at the right edge can confuse OCR. Try a
+    name-only window first, then a full-width fallback, each enlarged 2x.
     """
     h, w = bgr_card_crop.shape[:2]
-    crop = bgr_card_crop[int(h*0.01):int(h*0.17), int(w*0.01):int(w*0.99)]
+    if h < 8 or w < 8:
+        return []
 
-    def score_variant(variant):
+    y1 = max(0, min(h, int(round(h * 0.01))))
+    y2 = max(y1 + 1, min(h, int(round(h * 0.23))))
+    regions = [
+        ("name-focused", int(round(w * 0.015)), int(round(w * 0.88))),
+        ("full-title", int(round(w * 0.01)), int(round(w * 0.99))),
+    ]
+    variants = []
+    for label, x1, x2 in regions:
+        x1 = max(0, min(w - 1, x1))
+        x2 = max(x1 + 1, min(w, x2))
+        crop = bgr_card_crop[y1:y2, x1:x2]
+        if crop.size == 0:
+            continue
+
+        enlarged = cv2.resize(
+            crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC
+        )
+        variants.append((f"{label}-color-2x", enlarged))
+
+        if label == "name-focused":
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            clahe = cv2.createCLAHE(
+                clipLimit=2.0, tileGridSize=(4, 4)
+            ).apply(gray)
+            clahe_big = cv2.resize(
+                clahe, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC
+            )
+            variants.append(("name-focused-clahe-2x", clahe_big))
+            otsu = cv2.threshold(
+                clahe_big, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+            )[1]
+            variants.append(("name-focused-otsu-2x", otsu))
+    return variants
+
+
+def _read_split_face_title(bgr_card_crop, current_best):
+    """Read sideways split-card / Room door names as a guarded OCR fallback.
+
+    Split-style layouts keep one physical printing but rotate each face's text
+    within the overall card frame. Try both 90-degree orientations and inspect
+    individual OCR text lines. A result is eligible only when that face name
+    aliases to a catalog printing whose canonical name contains "//".
+    """
+    if bgr_card_crop is None or not getattr(bgr_card_crop, "size", 0):
+        return None
+
+    split_best = ("", 0.0, "")
+    rotations = (
+        ("clockwise", cv2.ROTATE_90_CLOCKWISE),
+        ("counterclockwise", cv2.ROTATE_90_COUNTERCLOCKWISE),
+    )
+
+    for direction, rotation_code in rotations:
+        rotated = cv2.rotate(bgr_card_crop, rotation_code)
+        height, width = rotated.shape[:2]
+        scale = min(1.8, max(1.0, 1100.0 / max(width, 1)))
+        if scale > 1.0:
+            rotated = cv2.resize(
+                rotated, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC
+            )
+
         try:
-            text = _normalize_ocr_text(" ".join(reader.readtext(variant, detail=0)))
-        except Exception:
-            return ("", 0.0, "")
+            raw_parts = reader.readtext(rotated, detail=0)
+        except Exception as exc:
+            debug_event(
+                f"Split-face OCR {direction} failed: {type(exc).__name__}: {exc}"
+            )
+            continue
+
+        # Keep OCR detections separate. Joining the rules text to a short door
+        # name makes fuzzy matching less reliable.
+        text_candidates = [
+            _normalize_ocr_text(part)
+            for part in raw_parts
+            if _normalize_ocr_text(part)
+        ]
+        if raw_parts:
+            joined = _normalize_ocr_text(" ".join(str(part) for part in raw_parts))
+            if joined:
+                text_candidates.append(joined)
+
+        for text in text_candidates:
+            try:
+                matches = process.extract(
+                    text, all_card_names, scorer=fuzz.WRatio, limit=4
+                )
+            except Exception as exc:
+                debug_event(f"Split-face OCR matching failed: {exc}")
+                continue
+
+            for matched_name, score, *_rest in matches:
+                score = float(score)
+                face_entries = cards_by_name.get(str(matched_name).casefold(), [])
+                is_multiface_face = any(
+                    "//" in str(entry.get("name") or "")
+                    for entry in face_entries
+                )
+                if not is_multiface_face:
+                    continue
+
+                candidate = (str(matched_name), score, text)
+                if (
+                    candidate[1] > split_best[1]
+                    or (
+                        candidate[1] == split_best[1]
+                        and len(candidate[2]) > len(split_best[2])
+                    )
+                ):
+                    split_best = candidate
+
+        debug_event(
+            f"Split-face OCR {direction}: "
+            f"lines={len(text_candidates)}; "
+            f"best='{split_best[0]}'; score={split_best[1]:.1f}"
+        )
+        if split_best[1] >= 97.0:
+            break
+
+    minimum_score = max(78.0, float(current_best[1] or 0.0) + 2.0)
+    if split_best[1] >= minimum_score:
+        physical_printings = cards_by_name.get(split_best[0].casefold(), [])
+        canonical = next(
+            (
+                str(entry.get("name") or "")
+                for entry in physical_printings
+                if "//" in str(entry.get("name") or "")
+            ),
+            split_best[0],
+        )
+        debug_event(
+            f"Split/Room face matched '{split_best[0]}' "
+            f"({split_best[1]:.1f}%); canonical card='{canonical}'."
+        )
+        return split_best
+    return None
+
+
+def _read_best_title(bgr_card_crop):
+    """Read the title with focused, enlarged OCR and a wider fallback.
+
+    EasyOCR performs poorly when the name is only a few pixels high or when
+    mana symbols share the text line. Variants are tried from the cleanest
+    name-only crop to a full-width title strip. Expensive alternatives stop
+    as soon as a high-confidence catalog name is found.
+    """
+    best = ("", 0.0, "")
+    for label, variant in _title_ocr_variants(bgr_card_crop):
+        try:
+            raw_parts = reader.readtext(variant, detail=0)
+            text = _normalize_ocr_text(" ".join(
+                str(part) for part in raw_parts if str(part).strip()
+            ))
+        except Exception as exc:
+            debug_event(f"Title OCR {label} failed: {type(exc).__name__}: {exc}")
+            continue
+
         if not text:
-            return ("", 0.0, "")
-        matches = process.extract(text, all_card_names, scorer=fuzz.WRatio, limit=4)
-        if not matches:
-            return ("", 0.0, text)
-        return (matches[0][0], float(matches[0][1]), text)
+            debug_event(f"Title OCR {label}: no text ({variant.shape[1]}x{variant.shape[0]})")
+            continue
 
-    best = score_variant(crop)
-    # Most good scans land above this threshold on the first pass. Do not pay
-    # for additional GPU OCR work when the name is already clear.
-    if best[1] >= 90.0:
-        return best
+        matches = process.extract(
+            text, all_card_names, scorer=fuzz.WRatio, limit=4
+        )
+        if matches:
+            candidate = (matches[0][0], float(matches[0][1]), text)
+        else:
+            candidate = ("", 0.0, text)
 
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    normalized = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
-    candidate = score_variant(normalized)
-    if candidate[1] > best[1]:
-        best = candidate
-    if best[1] >= 86.0 or not gray.size:
-        return best
+        debug_event(
+            f"Title OCR {label} {variant.shape[1]}x{variant.shape[0]}: "
+            f"text='{text[:120]}'; best='{candidate[0]}'; score={candidate[1]:.1f}"
+        )
+        if (
+            candidate[1] > best[1]
+            or (candidate[1] == best[1] and len(candidate[2]) > len(best[2]))
+        ):
+            best = candidate
+        if best[1] >= 96.0:
+            break
 
-    otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-    candidate = score_variant(otsu)
-    if candidate[1] > best[1]:
-        best = candidate
+    # If standard title OCR has not already identified a multi-face card,
+    # inspect rotated split/Room face text. The fallback only accepts a face
+    # alias that maps to a canonical "//" catalog name, so ordinary cards and
+    # Battles keep their existing OCR path.
+    already_multiface = any(
+        "//" in str(entry.get("name") or "")
+        for entry in cards_by_name.get(str(best[0] or "").casefold(), [])
+    )
+    if best[1] < 97.0 and not already_multiface:
+        split_candidate = _read_split_face_title(bgr_card_crop, best)
+        if split_candidate is not None and split_candidate[1] > best[1]:
+            best = split_candidate
+
+    debug_event(
+        f"Title OCR final: text='{best[2][:120]}'; "
+        f"name='{best[0]}'; score={best[1]:.1f}"
+    )
     return best
 
 
@@ -1764,6 +1936,12 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
                 "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
                 "image_url": ((card.get("image_uris") or {}).get("normal") if isinstance(card.get("image_uris"), dict) else None),
                 "rarity": str(card.get("rarity") or "?").capitalize(),
+                "layout": str(card.get("layout") or "").lower(),
+                "face_names": [
+                    str(face.get("name") or "").strip()
+                    for face in (card.get("card_faces") or [])
+                    if isinstance(face, dict) and str(face.get("name") or "").strip()
+                ],
             })
         cache[key] = prints
         _write_scryfall_cache(cache)
@@ -1825,6 +2003,12 @@ def _scryfall_exact_set_collector_print(set_code: str, collector_number: str, ex
             "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
             "image_url": image_uris.get("normal") if isinstance(image_uris, dict) else None,
             "rarity": str(card.get("rarity") or "?").capitalize(),
+            "layout": str(card.get("layout") or "").lower(),
+            "face_names": [
+                str(face.get("name") or "").strip()
+                for face in (card.get("card_faces") or [])
+                if isinstance(face, dict) and str(face.get("name") or "").strip()
+            ],
         }
     except Exception as exc:
         print(f"[SCRYFALL] Exact set/collector lookup failed for {code.upper()} #{number}: {exc}")

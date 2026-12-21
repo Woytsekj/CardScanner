@@ -24,6 +24,8 @@ ln -s cardscanner.png "$APPDIR/.DirIcon"
 for filename in \
     Scanner.py \
     scanner_engine.py \
+    scanner_tracking.py \
+    VERSION \
     camera_probe.py \
     start_scanner.fish \
     scanner.env.fish.example \
@@ -34,6 +36,16 @@ for filename in \
     check_ocr_gpu.fish; do
     install -m 0644 "$SCANNER_DIR/$filename" "$APPDIR/usr/share/cardscanner/scanner-client/$filename"
 done
+
+BUILD_COMMIT="${GITHUB_SHA:-}"
+if [ -z "$BUILD_COMMIT" ]; then
+    BUILD_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo local)"
+fi
+BUILD_COMMIT="${BUILD_COMMIT:0:12}"
+BUILD_REF="${GITHUB_REF_NAME:-local}"
+printf 'Commit: %s\nRef: %s\n' "$BUILD_COMMIT" "$BUILD_REF" \
+    > "$APPDIR/usr/share/cardscanner/scanner-client/BUILD_INFO"
+chmod 0644 "$APPDIR/usr/share/cardscanner/scanner-client/BUILD_INFO"
 
 if [ -n "${APPIMAGETOOL:-}" ]; then
     APPIMAGETOOL_BIN="$APPIMAGETOOL"

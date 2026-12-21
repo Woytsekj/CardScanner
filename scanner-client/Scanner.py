@@ -30,6 +30,25 @@ from PySide6.QtWidgets import (
 )
 
 import scanner_engine as eng
+from scanner_tracking import (
+    candidate_continuity,
+    is_portrait_card_rect,
+    order_portrait_quad,
+    select_outer_card_candidate,
+    smooth_corners,
+)
+
+
+def _read_packaged_text(filename, fallback):
+    try:
+        value = Path(__file__).with_name(filename).read_text(encoding="utf-8").strip()
+        return value or fallback
+    except OSError:
+        return fallback
+
+
+APP_VERSION = _read_packaged_text("VERSION", "development")
+APP_BUILD = _read_packaged_text("BUILD_INFO", "source checkout")
 
 
 LOCAL_OWNER_FALLBACK = [
@@ -593,7 +612,7 @@ class ScannerWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MTG Card Scanner")
+        self.setWindowTitle(f"MTG Card Scanner · v{APP_VERSION}")
         self.resize(1440, 940)
         self.setMinimumSize(900, 700)
         self.setStyleSheet("""
@@ -751,7 +770,7 @@ class ScannerWindow(QMainWindow):
         header.setSpacing(10)
         brand_title = QLabel("CardScanner")
         brand_title.setObjectName("brandTitle")
-        brand_subtitle = QLabel("DESKTOP SCANNER")
+        brand_subtitle = QLabel(f"DESKTOP SCANNER · v{APP_VERSION}")
         brand_subtitle.setObjectName("brandSubtitle")
         header.addWidget(brand_title)
         header.addWidget(brand_subtitle, alignment=Qt.AlignBottom)
@@ -839,6 +858,8 @@ class ScannerWindow(QMainWindow):
         self.profile_auth_action = self.profile_menu.addAction(
             "Sign in to CardScanner", self.authenticate_server
         )
+        self.profile_menu.addSeparator()
+        self.profile_menu.addAction("About CardScanner Desktop…", self.show_about_dialog)
         self.profile_button.setMenu(self.profile_menu)
         header.addWidget(self.profile_button)
         root.addLayout(header)
@@ -1259,6 +1280,10 @@ class ScannerWindow(QMainWindow):
             return False
         self.debug_event(f"Opening camera source {source}")
         self.release_camera()
+        self.last_good_warped = None
+        self.last_good_corners = None
+        self.last_good_detection_at = 0.0
+        self.last_detection_state = None
         self.video_label.reset_view()
 
         capture = eng.open_camera(source)
@@ -1317,6 +1342,15 @@ class ScannerWindow(QMainWindow):
 
     def debug_event(self, message):
         eng.debug_event(message)
+
+    def show_about_dialog(self):
+        details = (
+            f"CardScanner Desktop\n"
+            f"Version: {APP_VERSION}\n"
+            f"Build: {APP_BUILD}\n\n"
+            "Desktop MTG card scanner."
+        )
+        QMessageBox.about(self, "About CardScanner Desktop", details)
 
     def on_debug_mode_changed(self, enabled):
         self.camera_settings.setValue("debug_mode", bool(enabled))
@@ -2547,6 +2581,19 @@ class ScannerWindow(QMainWindow):
         frame_diag = max(1.0, float(np.hypot(work_w, work_h)))
         target_aspect = 63.0 / 88.0
 
+        # Prefer a candidate that continues the previously tracked card. Ignore
+        # stale geometry after a short reacquisition window so a moved card can
+        # be detected at its new location.
+        previous_detector_corners = None
+        previous_raw_corners = getattr(self, "last_good_corners", None)
+        previous_age = time.monotonic() - float(
+            getattr(self, "last_good_detection_at", 0.0) or 0.0
+        )
+        if previous_raw_corners is not None and previous_age <= 0.75:
+            previous_array = np.asarray(previous_raw_corners, dtype=np.float32)
+            if previous_array.shape == (4, 2) and np.isfinite(previous_array).all():
+                previous_detector_corners = previous_array * detector_scale
+
         gray = cv2.cvtColor(detector_frame, cv2.COLOR_BGR2GRAY)
         # CLAHE strengthens the dark edge of a white card against a bright
         # tray; this is detection-only and never changes the OCR source image.
@@ -2571,25 +2618,47 @@ class ScannerWindow(QMainWindow):
         edge_support = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
 
         candidates = []
+        outer_candidates = []
+        rejected = {
+            "contour_area": 0,
+            "aspect": 0,
+            "rect_area": 0,
+            "dimensions": 0,
+            "orientation": 0,
+            "score": 0,
+        }
         for contour in contours:
             contour_area = float(cv2.contourArea(contour))
             if contour_area < frame_area * 0.0008 or contour_area > frame_area * 0.82:
+                rejected["contour_area"] += 1
                 continue
 
             rect = cv2.minAreaRect(contour)
-            (cx, cy), (rw, rh), _angle = rect
+            (cx, cy), (rw, rh), rect_angle = rect
             if rw <= 1 or rh <= 1:
+                rejected["dimensions"] += 1
                 continue
+
+            # Do not normalize every rectangle to min(width,height) /
+            # max(width,height) before checking orientation: that made a
+            # landscape text/rules panel look exactly like a portrait card.
+            if not is_portrait_card_rect(rw, rh, rect_angle, max_tilt=35.0):
+                rejected["orientation"] += 1
+                continue
+
             card_w, card_h = (rw, rh) if rw < rh else (rh, rw)
             aspect = float(card_w) / max(float(card_h), 1.0)
             if not (0.55 <= aspect <= 0.88):
+                rejected["aspect"] += 1
                 continue
 
             rect_area = float(card_w * card_h)
             area_ratio = rect_area / frame_area
             if not (0.018 <= area_ratio <= 0.72):
+                rejected["rect_area"] += 1
                 continue
             if card_w < work_w * 0.075 or card_h < work_h * 0.07:
+                rejected["dimensions"] += 1
                 continue
 
             center = np.array([cx, cy], dtype=np.float32)
@@ -2598,14 +2667,17 @@ class ScannerWindow(QMainWindow):
             aspect_score = max(
                 0.0, 1.0 - abs(aspect - target_aspect) / 0.22
             )
-            size_score = (
-                1.0 if 0.035 <= area_ratio <= 0.48
-                else max(0.0, 1.0 - abs(area_ratio - 0.22) / 0.55)
-            )
+            # A physical card is generally the largest centered portrait
+            # rectangle in the feeder. The old bell-shaped score over-rewarded
+            # smaller art/text frames. Prefer larger valid boundaries instead.
+            size_score = min(1.0, max(0.0, (area_ratio - 0.025) / 0.42))
 
             # Support from the actual rectangle edges prevents a smooth patch
             # of white foam/background from winning based on aspect ratio alone.
-            pts = eng.order_points(cv2.boxPoints(rect).astype(np.float32))
+            pts = order_portrait_quad(cv2.boxPoints(rect).astype(np.float32))
+            if pts is None:
+                rejected["dimensions"] += 1
+                continue
             edge_samples = []
             for first, second in zip(pts, np.roll(pts, -1, axis=0)):
                 steps = max(24, int(np.linalg.norm(second - first) / 4))
@@ -2624,23 +2696,34 @@ class ScannerWindow(QMainWindow):
             fill_ratio = contour_area / max(rect_area, 1.0)
             fill_score = min(1.0, fill_ratio / 0.22)
             score = (
-                aspect_score * 0.38
-                + center_score * 0.18
-                + size_score * 0.14
-                + edge_score * 0.22
-                + fill_score * 0.08
+                aspect_score * 0.34
+                + center_score * 0.14
+                + size_score * 0.28
+                + edge_score * 0.18
+                + fill_score * 0.06
             )
-            if score < 0.43:
+            if score < 0.30:
+                rejected["score"] += 1
                 continue
 
-            candidates.append({
+            continuity = candidate_continuity(
+                pts, previous_detector_corners, frame_diag
+            )
+            candidate_item = {
                 "score": score,
+                "selection_score": score + continuity * 0.22,
+                "continuity": continuity,
                 "area": rect_area,
                 "pts": pts,
                 "center": center,
                 "aspect": aspect,
                 "edge_score": edge_score,
-            })
+            }
+            # Keep weaker but plausible boundaries available as possible
+            # physical-card outlines around a stronger inner art-frame edge.
+            outer_candidates.append(candidate_item)
+            if score >= 0.43:
+                candidates.append(candidate_item)
 
         if not candidates:
             largest_area = max(
@@ -2650,21 +2733,34 @@ class ScannerWindow(QMainWindow):
             self.last_detector_diagnostic = (
                 f"raw_frame={raw_w}x{raw_h}; detect_frame={work_w}x{work_h}; "
                 f"contours={len(contours)}; largest_contour={largest_area / frame_area:.3%}; "
-                "no card candidate passed aspect/edge/size scoring"
+                f"rejected={rejected}; no card candidate passed detection scoring"
             )
             return None, None
 
         candidates.sort(
             key=lambda item: (
+                item["selection_score"],
                 item["score"],
                 -float(np.linalg.norm(item["center"] - frame_center)),
             ),
             reverse=True,
         )
         best = candidates[0]
+        inner_best = best
+        expanded_boundary = select_outer_card_candidate(
+            outer_candidates, inner_best, frame_diag
+        )
+        if expanded_boundary is not None:
+            best = expanded_boundary
 
-        # Convert the detected corners back into the raw camera frame.
-        best_pts = best["pts"].astype(np.float32) / max(detector_scale, 1e-6)
+        # Convert the detected corners back into the raw camera frame, then
+        # damp small frame-to-frame contour changes without resisting a real
+        # card movement or a newly acquired camera source.
+        detected_pts = best["pts"].astype(np.float32) / max(detector_scale, 1e-6)
+        raw_frame_diag = max(1.0, float(np.hypot(raw_w, raw_h)))
+        best_pts = smooth_corners(
+            self.last_good_corners, detected_pts, raw_frame_diag
+        )
         top_width = float(np.linalg.norm(best_pts[1] - best_pts[0]))
         bottom_width = float(np.linalg.norm(best_pts[2] - best_pts[3]))
         left_height = float(np.linalg.norm(best_pts[3] - best_pts[0]))
@@ -2677,7 +2773,8 @@ class ScannerWindow(QMainWindow):
         if not (0.55 <= crop_aspect <= 0.86):
             self.last_detector_diagnostic = (
                 f"raw_frame={raw_w}x{raw_h}; selected_aspect={crop_aspect:.3f}; "
-                "rejected invalid rectified card geometry"
+                f"selected_score={best['score']:.3f}; "
+                "rejected invalid rectified card geometry after portrait corner ordering"
             )
             return None, None
 
@@ -2704,7 +2801,13 @@ class ScannerWindow(QMainWindow):
             f"raw_frame={raw_w}x{raw_h}; detect_frame={work_w}x{work_h}; "
             f"contours={len(contours)}; candidates={len(candidates)}; "
             f"crop={target_width}x{target_height}; aspect={crop_aspect:.3f}; "
-            f"score={best['score']:.3f}; edge={best['edge_score']:.3f}"
+            f"score={best['score']:.3f}; track={best['continuity']:.3f}; "
+            f"edge={best['edge_score']:.3f}; area={best['area'] / frame_area:.3%}; "
+            + (
+                f"boundary=expanded({best['boundary_scale_x']:.2f}x,"
+                f"{best['boundary_scale_y']:.2f}y)"
+                if best.get("boundary_expanded") else "boundary=primary"
+            )
         )
         return warped, best_pts
 
@@ -2742,6 +2845,10 @@ class ScannerWindow(QMainWindow):
             self.set_status("No active camera. Select a camera source or refresh the camera list.")
             return
         if self.latest_warped is None or not hasattr(self.latest_warped, "shape"):
+            self.debug_event(
+                "Scan requested without a stable card outline; "
+                + str(getattr(self, "last_detector_diagnostic", "no detector diagnostic available"))
+            )
             self.set_status("No card detected. Center the whole card in the camera and wait for the green outline.")
             return
 
