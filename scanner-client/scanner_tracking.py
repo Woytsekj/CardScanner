@@ -259,3 +259,28 @@ def order_portrait_quad(points):
         return None
 
     return ordered
+
+
+def portrait_axis_deviation(rect_width, rect_height, rect_angle):
+    """Return degrees the rectangle's long axis deviates from vertical.
+
+    OpenCV minAreaRect may swap width/height and adjust angle by 90 degrees
+    depending on tilt direction. Recover the long-axis angle explicitly so
+    horizontal text panels cannot masquerade as portrait cards.
+    """
+    width = float(rect_width)
+    height = float(rect_height)
+    angle = float(rect_angle)
+    if not all(math.isfinite(value) for value in (width, height, angle)):
+        return 90.0
+    if width <= 1.0 or height <= 1.0:
+        return 90.0
+
+    long_axis_angle = angle if width >= height else angle + 90.0
+    normalized = (long_axis_angle + 90.0) % 180.0 - 90.0
+    return 90.0 - abs(normalized)
+
+
+def is_portrait_card_rect(rect_width, rect_height, rect_angle, max_tilt=35.0):
+    """True only when the rectangle's long axis is close to vertical."""
+    return portrait_axis_deviation(rect_width, rect_height, rect_angle) <= float(max_tilt)
