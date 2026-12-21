@@ -53,6 +53,24 @@
           <button class="button" type="submit">Update password</button>
         </form>
       </article>
+      <article class="admin-panel preference-panel">
+        <div class="panel-eyebrow">Security</div>
+        <h2>Two-step login</h2>
+        {% if mfa_enabled %}
+        <p class="subtle">Two-step login is <strong>on</strong>. You enter a code from your authenticator app after your password. You have {{ mfa_recovery_left }} unused recovery code{{ '' if mfa_recovery_left == 1 else 's' }}.</p>
+        <form method="post" action="{{ url_for('account_mfa_recovery_codes') }}" class="manual-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label>Current password<input type="password" name="password" autocomplete="current-password" required></label>
+          <label>Code from your app<input type="text" name="code" class="mfa-code-input" autocomplete="one-time-code" maxlength="40" required></label>
+          <button class="button secondary" type="submit">Get new recovery codes</button>
+          {% if not mfa_required %}<button class="button danger" type="submit" formaction="{{ url_for('account_mfa_disable') }}" onclick="return confirm('Turn off two-step login for your account?');">Turn off two-step login</button>{% endif %}
+        </form>
+        {% if mfa_required %}<p class="subtle preference-note">Two-step login is required for this account, so it can't be turned off.</p>{% endif %}
+        {% else %}
+        <p class="subtle">Add a second step to signing in: after your password you will enter a 6-digit code from an authenticator app on your phone. This protects your account if your password is guessed or leaked.{% if mfa_required %} It is required for this account.{% endif %}</p>
+        <a class="button" href="{{ url_for('account_mfa_setup') }}">Set up two-step login</a>
+        {% endif %}
+      </article>
     </section>
   </main>
 </body>

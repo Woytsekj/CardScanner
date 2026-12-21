@@ -141,6 +141,59 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertEqual(self.eng.SESSION_CSRF_TOKEN, "authenticated-csrf")
         self.assertEqual(result["people"][0]["name"], "Alice")
 
+    def _response(self, url, content):
+        response = self.eng.requests.Response()
+        response.status_code = 200
+        response.url = f"{self.eng.SERVER_URL}{url}"
+        response._content = content
+        return response
+
+    def test_login_with_two_step_asks_for_a_code_and_finishes_after_it(self):
+        login_page = self._response("/login", b'<meta name="csrf-token" content="initial-csrf">')
+        code_step = self._response("/login/mfa", b'<meta name="csrf-token" content="mfa-csrf">')
+        signed_in = self._response("/scanner/mobile/", b'<meta name="csrf-token" content="authenticated-csrf">')
+        options = self._response(
+            "/api/scanner/mobile/options",
+            b'{"success":true,"people":[{"id":5,"name":"Alice","account_id":"alice"}],"locations":[]}',
+        )
+        with patch.object(self.eng.SERVER_SESSION, "get", side_effect=[login_page]) as get, \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=code_step):
+            first = self.eng.login_to_server("alice", "valid-password")
+        self.assertFalse(first["success"])
+        self.assertTrue(first["mfa_required"])
+        self.assertFalse(self.eng.SESSION_AUTHENTICATED)
+
+        with patch.object(self.eng.SERVER_SESSION, "get", side_effect=[code_step, signed_in, options]), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=signed_in) as post:
+            second = self.eng.submit_mfa_code("123456")
+        self.assertTrue(second["success"])
+        self.assertTrue(self.eng.SESSION_AUTHENTICATED)
+        self.assertEqual(self.eng.SESSION_USERNAME, "alice")
+        self.assertEqual(post.call_args.kwargs["data"], {"code": "123456", "csrf_token": "mfa-csrf"})
+
+    def test_a_wrong_two_step_code_ends_the_sign_in_with_the_server_message(self):
+        code_step = self._response("/login/mfa", b'<meta name="csrf-token" content="mfa-csrf">')
+        self.eng._MFA_PENDING_USERNAME = "alice"
+        back = self._response(
+            "/login/mfa",
+            b'<div class="status error-text" role="alert">That code was not valid.</div>',
+        )
+        with patch.object(self.eng.SERVER_SESSION, "get", return_value=code_step), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=back):
+            result = self.eng.submit_mfa_code("000000")
+        self.assertFalse(result["success"])
+        self.assertIn("That code was not valid.", result["error"])
+        self.assertFalse(self.eng.SESSION_AUTHENTICATED)
+
+    def test_account_that_still_has_to_set_up_two_step_is_told_to_use_the_website(self):
+        login_page = self._response("/login", b'<meta name="csrf-token" content="initial-csrf">')
+        setup = self._response("/login/mfa/setup", b"")
+        with patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=setup):
+            result = self.eng.login_to_server("alice", "valid-password")
+        self.assertFalse(result["success"])
+        self.assertIn("set up two-step login", result["error"])
+
     def test_person_account_and_location_normalization(self):
         people = self.eng._normalize_person_options([
             {"id": 5, "name": "Andrew", "account_id": 2, "account_name": "andrew"},

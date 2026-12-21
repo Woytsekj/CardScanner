@@ -1,0 +1,305 @@
+"""Two-step login (TOTP) tests. They use temporary SQLite databases only."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+_IMPORT_DATA_DIR = tempfile.mkdtemp(prefix="cardscanner-mfa-test-import-")
+os.environ.setdefault("DATA_DIR", _IMPORT_DATA_DIR)
+os.environ["REQUIRE_LOGIN"] = "1"
+os.environ["SESSION_SECRET"] = "unit-test-session-secret-0123456789-this-is-not-production"
+os.environ.setdefault("ADMIN_USERNAME", "ci-admin")
+os.environ.setdefault("ADMIN_PASSWORD", "unit-test-admin-password-0123456789")
+os.environ["TRUSTED_HOSTS"] = "localhost,127.0.0.1"
+os.environ["LOCAL_HOSTS"] = "localhost,127.0.0.1"
+os.environ["PUBLIC_HOSTNAME"] = "localhost"
+os.environ["PUBLIC_HTTPS"] = "0"
+
+import app as app_module  # noqa: E402
+import mfa  # noqa: E402
+from werkzeug.security import generate_password_hash  # noqa: E402
+
+PASSWORD = "correct horse battery staple 42"
+
+
+class TotpModuleTests(unittest.TestCase):
+    def test_matches_the_rfc_6238_test_vector(self):
+        secret = base64.b32encode(b"12345678901234567890").decode().rstrip("=")
+        self.assertEqual(mfa.code_at(secret, now=59), "287082")
+        self.assertEqual(mfa.code_at(secret, now=1111111109), "081804")
+
+    def test_accepts_one_step_of_clock_drift_but_not_more(self):
+        secret = mfa.new_secret()
+        now = 1_700_000_000
+        self.assertIsNotNone(mfa.verify_totp(secret, mfa.code_at(secret, now - 30), now=now))
+        self.assertIsNotNone(mfa.verify_totp(secret, mfa.code_at(secret, now + 30), now=now))
+        self.assertIsNone(mfa.verify_totp(secret, mfa.code_at(secret, now - 90), now=now))
+
+    def test_a_code_cannot_be_replayed(self):
+        secret = mfa.new_secret()
+        now = 1_700_000_000
+        code = mfa.code_at(secret, now)
+        counter = mfa.verify_totp(secret, code, now=now)
+        self.assertIsNotNone(counter)
+        self.assertIsNone(mfa.verify_totp(secret, code, last_counter=counter, now=now))
+
+    def test_rejects_malformed_codes(self):
+        secret = mfa.new_secret()
+        for bad in ("", "abc", "12345", "1234567", "12 34 5x"):
+            self.assertIsNone(mfa.verify_totp(secret, bad))
+
+    def test_recovery_codes_are_single_use_and_forgiving_about_format(self):
+        key = mfa.recovery_key("material")
+        codes = mfa.new_recovery_codes()
+        self.assertEqual(len(set(codes)), mfa.RECOVERY_CODE_COUNT)
+        hashes = [mfa.hash_recovery_code(c, key) for c in codes]
+        remaining = mfa.use_recovery_code(codes[2].lower().replace("-", " "), hashes, key)
+        self.assertEqual(len(remaining), mfa.RECOVERY_CODE_COUNT - 1)
+        self.assertIsNone(mfa.use_recovery_code(codes[2], remaining, key))
+        self.assertTrue(mfa.looks_like_recovery_code(codes[0]))
+        self.assertFalse(mfa.looks_like_recovery_code("123456"))
+
+    def test_secret_is_encrypted_and_needs_the_same_key(self):
+        secret = mfa.new_secret()
+        token = mfa.encrypt_secret(secret, "key-one")
+        self.assertNotIn(secret, token)
+        self.assertEqual(mfa.decrypt_secret(token, "key-one"), secret)
+        self.assertIsNone(mfa.decrypt_secret(token, "key-two"))
+
+
+class TwoStepLoginTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="cardscanner-mfa-test-")
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        app_module.DB_INV = root / "mtg_inventory.db"
+        app_module.DB_ART = root / "missing-art.db"
+        app_module._AUTH_READY = False
+        app_module.migrate_db()
+        self.old_mode = app_module.MFA_REQUIRED_MODE
+        self.addCleanup(setattr, app_module, "MFA_REQUIRED_MODE", self.old_mode)
+        app_module.MFA_REQUIRED_MODE = "admins"
+        self.old_pending = app_module.MFA_PENDING_SECONDS
+        self.addCleanup(setattr, app_module, "MFA_PENDING_SECONDS", self.old_pending)
+        self.add_user("boss", "superadmin")
+        self.add_user("helper", "admin")
+        self.add_user("member", "user")
+        self.client = app_module.app.test_client()
+
+    # ---------------------------------------------------------------- helpers
+    def db(self) -> sqlite3.Connection:
+        return app_module.connect_inventory()
+
+    def add_user(self, name: str, role: str) -> None:
+        conn = self.db()
+        app_module.ensure_people_and_auth(conn)
+        conn.execute(
+            "INSERT INTO users(username,password_hash,is_admin,role,is_superadmin,active) VALUES(?,?,?,?,?,1)",
+            (name, generate_password_hash(PASSWORD),
+             1 if role in {"admin", "superadmin"} else 0, role, 1 if role == "superadmin" else 0),
+        )
+        conn.commit()
+        conn.close()
+
+    def csrf(self, client=None) -> str:
+        page = (client or self.client).get("/login").get_data(as_text=True)
+        return re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
+
+    def page_csrf(self, response) -> str:
+        return re.search(r'name="csrf_token" value="([^"]+)"', response.get_data(as_text=True)).group(1)
+
+    def password_step(self, name: str, password: str = PASSWORD, client=None):
+        client = client or self.client
+        return client.post("/login", data={"username": name, "password": password, "csrf_token": self.csrf(client)})
+
+    def logged_in(self, client=None) -> bool:
+        return (client or self.client).get("/preferences").status_code == 200
+
+    def second_step(self, path: str, code: str, client=None):
+        client = client or self.client
+        token = self.page_csrf(client.get(path))
+        return client.post(path, data={"code": code, "csrf_token": token})
+
+    def enroll(self, name: str):
+        """Sign in as an admin and finish the forced setup. Returns (secret, recovery codes)."""
+        response = self.password_step(name)
+        self.assertTrue(response.headers["Location"].endswith("/login/mfa/setup"))
+        page = self.client.get("/login/mfa/setup").get_data(as_text=True)
+        self.assertIn("<svg", page)
+        key = re.search(r'class="mfa-key">([^<]+)<', page).group(1).replace(" ", "")
+        done = self.second_step("/login/mfa/setup", mfa.code_at(key))
+        self.assertEqual(done.status_code, 200)
+        codes = re.findall(r"<code>([A-Z0-9]{5}-[A-Z0-9]{5})</code>", done.get_data(as_text=True))
+        self.assertEqual(len(codes), mfa.RECOVERY_CODE_COUNT)
+        return key, codes
+
+    # ------------------------------------------------------------------ tests
+    def test_admin_without_mfa_is_made_to_set_it_up_and_is_not_signed_in_until_then(self):
+        response = self.password_step("boss")
+        self.assertTrue(response.headers["Location"].endswith("/login/mfa/setup"))
+        self.assertFalse(self.logged_in())
+        wrong = self.second_step("/login/mfa/setup", "000000")
+        self.assertEqual(wrong.status_code, 200)
+        self.assertIn("not valid", wrong.get_data(as_text=True))
+        self.assertFalse(self.logged_in())
+
+    def test_enrollment_signs_the_admin_in_and_shows_recovery_codes_once(self):
+        secret, codes = self.enroll("boss")
+        self.assertTrue(self.logged_in())
+        conn = self.db()
+        row = conn.execute("SELECT mfa_enabled, mfa_secret, mfa_recovery FROM users WHERE username='boss'").fetchone()
+        conn.close()
+        self.assertEqual(row["mfa_enabled"], 1)
+        self.assertNotIn(secret, row["mfa_secret"])
+        self.assertEqual(mfa.decrypt_secret(row["mfa_secret"], app_module._mfa_material()), secret)
+        stored = row["mfa_recovery"]
+        for code in codes:
+            self.assertNotIn(code.replace("-", ""), stored)
+        self.assertEqual(len(json.loads(stored)), mfa.RECOVERY_CODE_COUNT)
+
+    def test_password_alone_does_not_sign_in_an_enrolled_account(self):
+        secret, _ = self.enroll("boss")
+        other = app_module.app.test_client()
+        response = self.password_step("boss", client=other)
+        self.assertTrue(response.headers["Location"].endswith("/login/mfa"))
+        self.assertFalse(self.logged_in(other))
+        self.assertEqual(other.get("/").status_code, 302)
+        wrong = self.second_step("/login/mfa", "123456", client=other)
+        self.assertTrue(wrong.headers["Location"].endswith("/login/mfa"))
+        self.assertFalse(self.logged_in(other))
+        # A fresh code for a later time step works (the enrollment code is already spent).
+        import time
+        ok = self.second_step("/login/mfa", mfa.code_at(secret, time.time() + 30), client=other)
+        self.assertEqual(ok.status_code, 302)
+        self.assertTrue(self.logged_in(other))
+
+    def test_a_used_code_cannot_be_used_to_sign_in_again(self):
+        secret, _ = self.enroll("boss")
+        other = app_module.app.test_client()
+        self.password_step("boss", client=other)
+        # The code from enrollment was just accepted, so it is spent.
+        replay = self.second_step("/login/mfa", mfa.code_at(secret), client=other)
+        self.assertTrue(replay.headers["Location"].endswith("/login/mfa"))
+        self.assertFalse(self.logged_in(other))
+
+    def test_recovery_code_signs_in_once(self):
+        _, codes = self.enroll("boss")
+        first = app_module.app.test_client()
+        self.password_step("boss", client=first)
+        self.assertEqual(self.second_step("/login/mfa", codes[0].lower(), client=first).status_code, 302)
+        self.assertTrue(self.logged_in(first))
+        second = app_module.app.test_client()
+        self.password_step("boss", client=second)
+        self.second_step("/login/mfa", codes[0], client=second)
+        self.assertFalse(self.logged_in(second))
+
+    def test_wrong_codes_lock_the_account_even_after_a_correct_password(self):
+        secret, _ = self.enroll("boss")
+        attacker = app_module.app.test_client()
+        for _ in range(app_module.LOGIN_MAX_ATTEMPTS):
+            self.password_step("boss", client=attacker)
+            self.second_step("/login/mfa", "000000", client=attacker)
+        blocked = self.password_step("boss", client=attacker)
+        self.assertEqual(blocked.headers["Location"].split("?")[0], "/login")
+        # While locked, even the right password and a valid code get nowhere.
+        good = app_module.app.test_client()
+        locked = self.password_step("boss", client=good)
+        self.assertEqual(locked.headers["Location"].split("?")[0], "/login")
+        self.assertEqual(good.get("/login/mfa").headers["Location"].split("?")[0], "/login")
+        self.assertFalse(self.logged_in(good))
+
+    def test_pending_sign_in_expires(self):
+        self.enroll("boss")
+        other = app_module.app.test_client()
+        self.password_step("boss", client=other)
+        app_module.MFA_PENDING_SECONDS = -1
+        self.assertEqual(other.get("/login/mfa").status_code, 302)
+        self.assertTrue(other.get("/login/mfa").headers["Location"].endswith("/login"))
+
+    def test_second_step_pages_need_a_password_first(self):
+        for path in ("/login/mfa", "/login/mfa/setup"):
+            self.assertTrue(self.client.get(path).headers["Location"].endswith("/login"))
+        self.assertEqual(self.client.post("/login/mfa", data={"code": "123456"}).status_code, 302)
+
+    def test_ordinary_users_are_not_forced_but_can_opt_in(self):
+        response = self.password_step("member")
+        self.assertFalse(response.headers["Location"].endswith("/mfa/setup"))
+        self.assertTrue(self.logged_in())
+        page = self.client.get("/account/mfa/setup")
+        self.assertEqual(page.status_code, 200)
+        key = re.search(r'class="mfa-key">([^<]+)<', page.get_data(as_text=True)).group(1).replace(" ", "")
+        done = self.client.post("/account/mfa/enable", data={"code": mfa.code_at(key), "csrf_token": self.page_csrf(page)})
+        self.assertEqual(done.status_code, 200)
+        self.assertIn("Save your recovery codes", done.get_data(as_text=True))
+        later = app_module.app.test_client()
+        self.assertTrue(self.password_step("member", client=later).headers["Location"].endswith("/login/mfa"))
+
+    def test_optional_mfa_can_be_turned_off_with_password_and_code_but_required_mfa_cannot(self):
+        self.password_step("member")
+        page = self.client.get("/account/mfa/setup")
+        key = re.search(r'class="mfa-key">([^<]+)<', page.get_data(as_text=True)).group(1).replace(" ", "")
+        self.client.post("/account/mfa/enable", data={"code": mfa.code_at(key), "csrf_token": self.page_csrf(page)})
+        token = self.page_csrf(self.client.get("/preferences"))
+        import time
+        bad = self.client.post("/account/mfa/disable", data={"csrf_token": token, "password": "nope", "code": mfa.code_at(key, time.time() + 30)})
+        self.assertEqual(bad.status_code, 302)
+        conn = self.db()
+        self.assertEqual(conn.execute("SELECT mfa_enabled FROM users WHERE username='member'").fetchone()[0], 1)
+        conn.close()
+        good = self.client.post("/account/mfa/disable", data={"csrf_token": token, "password": PASSWORD, "code": mfa.code_at(key, time.time() + 30)})
+        self.assertEqual(good.status_code, 302)
+        conn = self.db()
+        self.assertEqual(conn.execute("SELECT mfa_enabled, mfa_secret FROM users WHERE username='member'").fetchone()[:], (0, None))
+        conn.close()
+
+        app_module.MFA_REQUIRED_MODE = "all"
+        self.assertTrue(app_module.mfa_required_for({"is_admin": 0, "is_superadmin": 0, "role": "user"}))
+        refused = self.client.post("/account/mfa/disable", data={"csrf_token": token, "password": PASSWORD, "code": "123456"})
+        self.assertIn("required", refused.headers["Location"])
+
+    def test_mfa_can_be_switched_off_for_everyone(self):
+        app_module.MFA_REQUIRED_MODE = "off"
+        response = self.password_step("boss")
+        self.assertFalse("/login/mfa" in response.headers["Location"])
+        self.assertTrue(self.logged_in())
+
+    def test_superadmin_can_reset_another_users_mfa_but_not_their_own(self):
+        secret, _ = self.enroll("helper")
+        self.client.post("/logout", data={"csrf_token": self.page_csrf(self.client.get("/preferences"))})
+        self.enroll("boss")
+        token = self.page_csrf(self.client.get("/admin"))
+        mine = self.client.post("/admin/users/boss/mfa/reset", data={"csrf_token": token})
+        self.assertIn("own", mine.headers["Location"].lower().replace("%20", " "))
+        conn = self.db()
+        self.assertEqual(conn.execute("SELECT mfa_enabled FROM users WHERE username='boss'").fetchone()[0], 1)
+        conn.close()
+        self.client.post("/admin/users/helper/mfa/reset", data={"csrf_token": token})
+        conn = self.db()
+        self.assertEqual(conn.execute("SELECT mfa_enabled, mfa_secret FROM users WHERE username='helper'").fetchone()[:], (0, None))
+        conn.close()
+        again = app_module.app.test_client()
+        self.assertTrue(self.password_step("helper", client=again).headers["Location"].endswith("/login/mfa/setup"))
+
+    def test_each_kind_of_account_lands_on_its_usual_page_after_signing_in(self):
+        self.add_user("seller", "vendor")
+        app_module.MFA_REQUIRED_MODE = "off"
+        for name, expected in (("boss", "/"), ("member", "/"), ("seller", "/vending")):
+            with self.subTest(account=name):
+                client = app_module.app.test_client()
+                response = self.password_step(name, client=client)
+                self.assertEqual(response.headers["Location"], expected)
+
+    def test_login_page_still_rejects_a_wrong_password(self):
+        response = self.password_step("boss", "wrong password")
+        self.assertEqual(response.headers["Location"].split("?")[0], "/login")
+        self.assertFalse(self.logged_in())
+
+
+if __name__ == "__main__":
+    unittest.main()

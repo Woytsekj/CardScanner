@@ -83,6 +83,7 @@ jobs:
             -p 127.0.0.1:5000:5000 \
             -e DATA_DIR=/data \
             -e REQUIRE_LOGIN=1 \
+            -e MFA_REQUIRED=off \
             -e SESSION_SECRET=ci-test-session-secret-0123456789-abcdefghijklmnopqrstuvwxyz \
             -e ADMIN_USERNAME=ci-admin \
             -e ADMIN_PASSWORD=ci-test-admin-password-0123456789-abcdef \

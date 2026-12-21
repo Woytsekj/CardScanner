@@ -22,6 +22,9 @@ class PostgreSQLRouteCoverageTests(unittest.TestCase):
     def test_every_registered_route_has_an_explicit_postgres_method_policy(self):
         get_endpoints = {
             "login",
+            "login_mfa",
+            "login_mfa_setup",
+            "account_mfa_setup",
             "admin_page",
             "preferences_page",
             "server_info_page",
@@ -59,6 +62,12 @@ class PostgreSQLRouteCoverageTests(unittest.TestCase):
         }
         post_endpoints = {
             "login_post",
+            "login_mfa_post",
+            "login_mfa_setup_post",
+            "account_mfa_enable",
+            "account_mfa_disable",
+            "account_mfa_recovery_codes",
+            "admin_reset_user_mfa",
             "logout",
             "add_alias",
             "manual_add",

@@ -31,9 +31,14 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
 
         cls.app_module = app_module
         cls.app_module.app.config["TESTING"] = True
+        # This test signs in with a password only; two-step login is tested
+        # separately in tests/test_mfa.py.
+        cls._old_mfa_mode = app_module.MFA_REQUIRED_MODE
+        app_module.MFA_REQUIRED_MODE = "off"
 
     @classmethod
     def tearDownClass(cls):
+        cls.app_module.MFA_REQUIRED_MODE = cls._old_mfa_mode
         close_pool()
 
     def setUp(self):
