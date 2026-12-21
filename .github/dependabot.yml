@@ -7,6 +7,11 @@ updates:
     open-pull-requests-limit: 5
     labels: [dependencies]
     groups:
+      # Desktop scanner packages (scanner-client/scanner_requirements.txt) that
+      # the server does not use. One PR for all of them, majors included, since
+      # they are tested together by running the scanner. Matched first.
+      desktop-scanner:
+        patterns: [opencv-python, easyocr, numpy, thefuzz, pyside6]
       python-minor-and-patch:
         update-types: [minor, patch]
 
@@ -28,3 +33,7 @@ updates:
     schedule:
       interval: weekly
     labels: [dependencies]
+    groups:
+      github-actions:
+        patterns: ["*"]
+        update-types: [minor, patch]

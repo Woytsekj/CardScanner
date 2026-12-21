@@ -4,6 +4,11 @@ SQLite remains the default. The hooks do nothing unless
 CARD_SCANNER_DATABASE_BACKEND=postgres is explicitly configured.
 """
 
+# gunicorn 27 adds a management control socket under the home directory. The
+# app does not use it, and it logs a permission error when the container runs
+# as a non-root user, so leave it off. Older gunicorn releases ignore this name.
+control_socket_disable = True
+
 
 def post_fork(server, worker):
     import os
