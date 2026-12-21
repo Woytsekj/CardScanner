@@ -5,6 +5,15 @@ This file consolidates the historical root-level change notes that previously li
 
 ---
 
+## Security audit log (#80)
+
+- New append-only, hash-chained audit log: sign-ins and failures, throttling, logout and session revocation, password changes and resets, two-step login changes (including recovery-code use), account create/delete/activate/deactivate/rename, role, manager and collection assignment changes, and collection visibility. Superadmins read it at `/admin/audit` and can verify the chain.
+- No credentials, codes, tokens or hashes are ever stored; unknown usernames are stored only as a keyed fingerprint; user-controlled text is normalised so it cannot forge entries.
+- Retention (`AUDIT_RETENTION_DAYS`, default 365) and failure behaviour (`AUDIT_FAILURE_MODE`, default closed) are configurable. Migration `0018_audit_log.sql`; SQLite creates the table on start.
+- See [`AUDIT_LOGGING.md`](AUDIT_LOGGING.md).
+
+---
+
 ## CI security automation (#79)
 
 - Trivy now **fails** the build on fixable HIGH/CRITICAL findings (it was report-only). New `pip-audit` workflow (pull requests, `main`, weekly). Dependabot for Python, both Dockerfiles and GitHub Actions.

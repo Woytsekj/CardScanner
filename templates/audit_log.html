@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="csrf-token" content="{{ csrf_token }}"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Audit log · MTG Inventory</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.31.0') }}">
+<script src="{{ url_for('static', filename='security.js') }}" defer></script>
+<script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
+</head>
+<body>
+{% set page_title = 'Audit log' %}
+{% set page_subtitle = 'Security events. Visible to Superadmins only.' %}
+{% set active_page = 'admin' %}
+{% include '_app_header.html' %}
+<main>
+{% if error %}<div class="status admin-message">{{ error }}</div>{% endif %}
+{% if verify_result %}
+  <div class="status admin-message">
+    {% if verify_result.ok %}Chain intact: {{ verify_result.checked }} entries checked{% if verify_result.other_key_rows %} ({{ verify_result.other_key_rows }} signed with an earlier key, links checked only){% endif %}.
+    {% else %}<strong>Chain check failed:</strong> {{ verify_result.problem }}{% if verify_result.problem_id %} (entry {{ verify_result.problem_id }}){% endif %}.{% endif %}
+  </div>
+{% endif %}
+<section class="admin-panel audit-panel">
+  <p class="subtle">Retention: {% if retention_days %}{{ retention_days }} days{% else %}kept indefinitely{% endif %}. If the log cannot be written: {% if failure_mode == 'closed' %}sign-ins and sensitive changes are refused{% else %}actions continue and a fallback line is written to the server log{% endif %}. Passwords, codes and tokens are never recorded.</p>
+  <form method="get" action="{{ url_for('audit_page') }}" class="audit-filters">
+    <label>Event
+      <select name="event"><option value="">All</option>{% for t in event_types %}<option value="{{ t }}"{% if t == event %} selected{% endif %}>{{ t }}</option>{% endfor %}</select>
+    </label>
+    <label>Outcome
+      <select name="outcome"><option value="">All</option>{% for o in outcomes %}<option value="{{ o }}"{% if o == outcome %} selected{% endif %}>{{ o }}</option>{% endfor %}</select>
+    </label>
+    <label>Account<input name="who" value="{{ who }}" maxlength="150" placeholder="actor or target"></label>
+    <button type="submit">Filter</button>
+  </form>
+  <form method="post" action="{{ url_for('audit_verify') }}" class="audit-verify"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Verify integrity</button></form>
+  <div class="table-wrap">
+  <table class="audit-table">
+    <thead><tr><th>Time (UTC)</th><th>Event</th><th>Outcome</th><th>Actor</th><th>Target</th><th>IP</th><th>Details</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td>{{ row.occurred_at }}</td>
+        <td>{{ row.event_type }}</td>
+        <td>{{ row.outcome }}</td>
+        <td>{{ row.actor_username or '' }}</td>
+        <td>{{ row.target_username or '' }}</td>
+        <td>{{ row.client_ip or '' }}</td>
+        <td>{% for k, v in row.detail_map.items() %}{{ k }}: {{ v }}{% if not loop.last %}; {% endif %}{% endfor %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="subtle">No matching events.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="subtle">{{ total }} matching event{{ '' if total == 1 else 's' }}.
+    {% if page > 1 %}<a href="{{ url_for('audit_page', page=page-1, event=event, outcome=outcome, who=who) }}">Newer</a>{% endif %}
+    {% if page * per_page < total %}<a href="{{ url_for('audit_page', page=page+1, event=event, outcome=outcome, who=who) }}">Older</a>{% endif %}
+  </p>
+</section>
+</main>
+</body>
+</html>
