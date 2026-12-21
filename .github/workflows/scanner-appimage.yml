@@ -12,6 +12,8 @@ on:
       - ".github/workflows/scanner-appimage.yml"
   push:
     branches: [main]
+    tags:
+      - "v*"
     paths:
       - "scanner-client/**"
       - "docker-compose.yml"
@@ -19,10 +21,16 @@ on:
       - "postgres/docker-compose.dev.yml"
       - "postgres/.env.example"
       - ".github/workflows/scanner-appimage.yml"
+  schedule:
+    - cron: "17 7 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: desktop-scanner-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-appimage:
@@ -150,10 +158,9 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  publish-release:
-    name: Publish latest AppImage release
-    # Only job with write access: it never runs for pull requests or forks.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  publish-nightly:
+    name: Publish rolling nightly pre-release
+    if: github.event_name == 'schedule'
     needs: build-appimage
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -161,20 +168,76 @@ jobs:
       contents: write
 
     steps:
-      - name: Download release build artifacts
+      - name: Download nightly build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: CardScanner-Release-Assets-${{ github.sha }}
           path: dist
 
-      - name: Publish latest AppImage release
+      - name: Publish nightly pre-release assets
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: desktop-build-${{ github.run_number }}
+          tag_name: nightly
           target_commitish: ${{ github.sha }}
-          name: CardScanner Desktop (Build ${{ github.run_number }})
+          name: CardScanner Desktop Nightly
           body: |
-            Automatically built from the CardScanner main branch.
+            Rolling nightly build from the CardScanner main branch.
+
+            Commit: ${{ github.sha }}
+            Built: ${{ github.run_started_at }}
+
+            This is a pre-release build. For stable releases, use a versioned release such as v1.0.0.
+          prerelease: true
+          make_latest: false
+          overwrite_files: true
+          files: |
+            dist/CardScanner-Desktop-x86_64.AppImage
+            dist/CardScanner-Docker-Compose-Examples.zip
+            dist/CardScanner-Docker-Compose.yml
+            dist/CardScanner-Docker-Compose.env.example
+            dist/CardScanner-Postgres-Dev-Compose.yml
+            dist/CardScanner-Postgres-Dev.env.example
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Move nightly tag to the successful build commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/nightly" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" \
+              -f sha="${TARGET_SHA}" -F force=true
+          else
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/nightly" -f sha="${TARGET_SHA}"
+          fi
+
+  publish-stable:
+    name: Publish stable versioned release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build-appimage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download stable build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: CardScanner-Release-Assets-${{ github.sha }}
+          path: dist
+
+      - name: Publish stable release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: CardScanner Desktop ${{ github.ref_name }}
+          body: |
+            Stable CardScanner desktop release built from commit ${{ github.sha }}.
 
             ## Downloads
 
@@ -184,6 +247,9 @@ jobs:
             - **CardScanner-Postgres-Dev-Compose.yml** and **CardScanner-Postgres-Dev.env.example** — development-only PostgreSQL templates.
 
             The Compose files are configuration examples and require the matching full CardScanner source checkout; they do not contain application source, Dockerfiles, secrets, or runtime data.
+          prerelease: false
+          make_latest: true
+          overwrite_files: true
           files: |
             dist/CardScanner-Desktop-x86_64.AppImage
             dist/CardScanner-Docker-Compose-Examples.zip
@@ -192,6 +258,5 @@ jobs:
             dist/CardScanner-Postgres-Dev-Compose.yml
             dist/CardScanner-Postgres-Dev.env.example
           fail_on_unmatched_files: true
-          make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
