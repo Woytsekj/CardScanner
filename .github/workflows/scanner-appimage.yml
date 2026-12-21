@@ -184,7 +184,7 @@ jobs:
             Rolling nightly build from the CardScanner main branch.
 
             Commit: ${{ github.sha }}
-            Built: ${{ github.run_started_at }}
+            Workflow run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
             This is a pre-release build. For stable releases, use a versioned release such as v1.0.0.
           prerelease: true
