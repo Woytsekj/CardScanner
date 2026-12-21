@@ -530,6 +530,15 @@ class ConsistencyAndRedactionTests(BackupTestCase):
 
 
 class RepositoryHygieneTests(unittest.TestCase):
+    # A real age secret key is the prefix plus 58 characters; source code that merely
+    # mentions the prefix (for example to redact it) must not trip the scan.
+    KEY = __import__("re").compile(r"AGE-SECRET-KEY-1[0-9A-Z]{50,}")
+
+    def test_the_scan_pattern_matches_a_real_looking_key_but_not_prose(self):
+        self.assertTrue(self.KEY.search("AGE-SECRET-KEY-1" + "Q" * 58))
+        self.assertFalse(self.KEY.search("redacts AGE-SECRET-KEY-1[0-9A-Z]{20,} patterns"))
+        self.assertFalse(self.KEY.search("AGE-SECRET-KEY-1"))
+
     def test_no_private_key_material_is_committed(self):
         try:
             listing = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\n")
@@ -544,7 +553,7 @@ class RepositoryHygieneTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
-            if "AGE-SECRET-KEY-1" in text and not name.startswith("tests/"):
+            if self.KEY.search(text) and not name.startswith("tests/"):
                 offenders.append(name)
         self.assertEqual(offenders, [])
 
