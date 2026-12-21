@@ -30,7 +30,7 @@ from uuid import uuid4
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import mfa
-from werkzeug.middleware.proxy_fix import ProxyFix
+from proxy_trust import TrustedProxyFix, parse_trusted_proxies
 from flask.sessions import SecureCookieSessionInterface
 
 from postgres.user_errors import UserInputError
@@ -167,9 +167,11 @@ class LocalAwareSessionInterface(SecureCookieSessionInterface):
         return bool(request.is_secure)
 
 app.session_interface = LocalAwareSessionInterface()
-# Trust forwarded client/protocol information from the local Cloudflare connector,
-# but do not trust X-Forwarded-Host so the host allow-list cannot be bypassed.
-app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
+# Forwarded client IP / scheme are believed only when the direct peer is a
+# trusted proxy (TRUSTED_PROXIES). X-Forwarded-Host is never trusted, so the
+# host allow-list cannot be bypassed. See docs/DEPLOYMENT_SECURITY.md.
+TRUSTED_PROXIES = parse_trusted_proxies(os.environ.get("TRUSTED_PROXIES"))
+app.wsgi_app = TrustedProxyFix(app.wsgi_app, TRUSTED_PROXIES)
 
 
 def _display_tz() -> ZoneInfo:
