@@ -67,6 +67,7 @@ class PostgreSQLRouteCoverageTests(unittest.TestCase):
             "account_mfa_enable",
             "account_mfa_disable",
             "account_mfa_recovery_codes",
+            "account_revoke_sessions",
             "admin_reset_user_mfa",
             "logout",
             "add_alias",

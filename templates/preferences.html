@@ -49,8 +49,14 @@
         <p class="subtle">Change the password for the account you are currently signed in with. Passwords must be at least 12 characters.</p>
         <form method="post" action="{{ url_for('change_password') }}" class="manual-form preference-password-form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label>Current password<input type="password" name="current_password" autocomplete="current-password" required></label>
           <label>New password<input type="password" name="password" minlength="12" autocomplete="new-password" required></label>
           <button class="button" type="submit">Update password</button>
+        </form>
+        <p class="subtle preference-note">Changing your password signs you out of every other device.</p>
+        <form method="post" action="{{ url_for('account_revoke_sessions') }}" class="manual-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="button secondary" type="submit" onclick="return confirm('Sign out of every device, including this one?');">Sign out of all devices</button>
         </form>
       </article>
       <article class="admin-panel preference-panel">

@@ -1071,11 +1071,26 @@ class PostgreSQLUserAdminTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("CSRF", response.get_data(as_text=True))
 
+    def set_known_password(self, username):
+        """Give a fixture account a real password so the current-password check can pass."""
+        password = f"Current-Password-{self.token}"
+        conn = connect_app_database(expected_database="cardscanner_dev")
+        try:
+            conn.execute(
+                "UPDATE app.users SET password_hash = ? WHERE username = ?",
+                (self.app_module.generate_password_hash(password), username),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return password
+
     def test_self_service_password_change_updates_current_account(self):
         new_password = f"Self-Service-Password-{self.token}"
+        current = self.set_known_password(self.superadmin_username)
         response = self.post(
             "/admin/password",
-            {"password": new_password},
+            {"current_password": current, "password": new_password},
         )
 
         self.assertEqual(response.status_code, 302)
@@ -1089,13 +1104,14 @@ class PostgreSQLUserAdminTests(unittest.TestCase):
 
 
     def test_password_change_rejects_short_password(self):
+        current = self.set_known_password(self.superadmin_username)
         before = self.fetch_user(
             self.superadmin_username
         )["password_hash"]
 
         response = self.post(
             "/admin/password",
-            {"password": "too-short"},
+            {"current_password": current, "password": "too-short"},
         )
 
         self.assertEqual(response.status_code, 302)
@@ -1110,9 +1126,10 @@ class PostgreSQLUserAdminTests(unittest.TestCase):
 
     def test_regular_admin_can_change_own_password(self):
         new_password = f"Regular-Admin-Password-{self.token}"
+        current = self.set_known_password(self.admin_username)
         response = self.post(
             "/admin/password",
-            {"password": new_password},
+            {"current_password": current, "password": new_password},
             client=self.admin_client,
         )
 
