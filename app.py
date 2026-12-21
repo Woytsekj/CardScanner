@@ -52,7 +52,14 @@ PRICE_META_FILE = DATA_DIR / "price_sync.json"
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "").strip()
 REQUIRE_LOGIN = os.environ.get("REQUIRE_LOGIN", "1").strip().lower() not in {"0", "false", "no", "off"}
 PUBLIC_HTTPS = os.environ.get("PUBLIC_HTTPS", "1").strip().lower() not in {"0", "false", "no", "off"}
-SESSION_LIFETIME_HOURS = max(1, int(os.environ.get("SESSION_LIFETIME_HOURS", "12")))
+# Session policy. A session ends after the idle time with no activity OR the
+# absolute time since the password was entered, whichever comes first. Neither
+# is extended by MFA prompts or re-checks; only a full new sign-in starts a new
+# absolute window. Administrators get shorter limits than other accounts.
+SESSION_LIFETIME_HOURS = max(1, int(os.environ.get("SESSION_LIFETIME_HOURS", "12")))  # idle limit
+SESSION_ABSOLUTE_HOURS = max(1, int(os.environ.get("SESSION_ABSOLUTE_HOURS", "168")))
+ADMIN_SESSION_LIFETIME_HOURS = max(1, int(os.environ.get("ADMIN_SESSION_LIFETIME_HOURS", "4")))
+ADMIN_SESSION_ABSOLUTE_HOURS = max(1, int(os.environ.get("ADMIN_SESSION_ABSOLUTE_HOURS", "24")))
 PUBLIC_HOSTNAME = os.environ.get("PUBLIC_HOSTNAME", "cards.stinkywar.com").strip().lower()
 TRUSTED_HOSTS = {h.strip().lower() for h in os.environ.get("TRUSTED_HOSTS", "").split(",") if h.strip()}
 LOCAL_HOSTS = {h.strip().lower() for h in os.environ.get("LOCAL_HOSTS", "127.0.0.1,localhost,192.168.4.27").split(",") if h.strip()}
@@ -60,6 +67,10 @@ TRUSTED_HOSTS.update(LOCAL_HOSTS)
 if PUBLIC_HOSTNAME:
     TRUSTED_HOSTS.add(PUBLIC_HOSTNAME)
 LOGIN_MAX_ATTEMPTS = max(3, int(os.environ.get("LOGIN_MAX_ATTEMPTS", "5")))
+# Failed attempts against one username from ANY address before that username is
+# paused. It is deliberately higher than the per-address limit and the pause
+# always expires, so it cannot be used to lock someone out for good.
+LOGIN_ACCOUNT_MAX_ATTEMPTS = max(LOGIN_MAX_ATTEMPTS, int(os.environ.get("LOGIN_ACCOUNT_MAX_ATTEMPTS", "20")))
 LOGIN_LOCKOUT_MINUTES = max(1, int(os.environ.get("LOGIN_LOCKOUT_MINUTES", "15")))
 LOGIN_WINDOW_MINUTES = max(LOGIN_LOCKOUT_MINUTES, int(os.environ.get("LOGIN_WINDOW_MINUTES", "15")))
 VENDOR_USERNAME = os.environ.get("VENDOR_USERNAME", "").strip()
@@ -143,7 +154,7 @@ app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = False  # overridden per request below
 app.config["SESSION_COOKIE_NAME"] = "mtg_inventory_session"
-app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=SESSION_LIFETIME_HOURS)
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=max(SESSION_LIFETIME_HOURS, ADMIN_SESSION_LIFETIME_HOURS))
 app.config["SESSION_REFRESH_EACH_REQUEST"] = True
 
 class LocalAwareSessionInterface(SecureCookieSessionInterface):
@@ -443,6 +454,7 @@ def _ensure_people_and_auth(conn: sqlite3.Connection) -> None:
         "ALTER TABLE users ADD COLUMN mfa_recovery TEXT",
         "ALTER TABLE users ADD COLUMN mfa_last_counter INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE users ADD COLUMN mfa_enabled_at TEXT",
+        "ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1",
     ):
         try: c.execute(ddl)
         except sqlite3.OperationalError: pass
@@ -579,9 +591,14 @@ def login_rate_key(username: str) -> str:
     return f"{client_ip()}|{username.strip().lower()[:150]}"
 
 
+def _account_rate_key(username: str) -> str:
+    """One key per username, shared by every source address."""
+    return f"acct:{username.strip().lower()[:150]}"
+
+
 def check_login_rate_limits(username: str) -> tuple[bool, str]:
     now = time.time()
-    keys = [f"ip:{client_ip()}", f"user:{login_rate_key(username)}"]
+    keys = [f"ip:{client_ip()}", f"user:{login_rate_key(username)}", _account_rate_key(username)]
 
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_auth import check_login_rate_limits as pg_check
@@ -606,25 +623,34 @@ def check_login_rate_limits(username: str) -> tuple[bool, str]:
         conn.close()
 
     return True, ""
+
+
 def record_failed_login(username: str) -> None:
     now = time.time()
-    keys = [f"ip:{client_ip()}", f"user:{login_rate_key(username)}"]
+    # (key, attempts allowed before the pause): per address, per address+username,
+    # and per username across all addresses.
+    limits = [
+        (f"ip:{client_ip()}", LOGIN_MAX_ATTEMPTS),
+        (f"user:{login_rate_key(username)}", LOGIN_MAX_ATTEMPTS),
+        (_account_rate_key(username), LOGIN_ACCOUNT_MAX_ATTEMPTS),
+    ]
 
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_auth import record_failed_login as pg_record
 
-        pg_record(
-            keys,
-            now,
-            LOGIN_WINDOW_MINUTES * 60,
-            LOGIN_MAX_ATTEMPTS,
-            LOGIN_LOCKOUT_MINUTES * 60,
-        )
+        for key, limit in limits:
+            pg_record(
+                [key],
+                now,
+                LOGIN_WINDOW_MINUTES * 60,
+                limit,
+                LOGIN_LOCKOUT_MINUTES * 60,
+            )
         return
 
     conn = connect_inventory()
     try:
-        for key in keys:
+        for key, limit in limits:
             row = conn.execute(
                 "SELECT first_attempt,attempts FROM login_attempts WHERE key=?",
                 (key,),
@@ -637,7 +663,7 @@ def record_failed_login(username: str) -> None:
 
             blocked = (
                 now + LOGIN_LOCKOUT_MINUTES * 60
-                if attempts >= LOGIN_MAX_ATTEMPTS else 0
+                if attempts >= limit else 0
             )
 
             conn.execute(
@@ -660,8 +686,10 @@ def record_failed_login(username: str) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
 def clear_login_failures(username: str) -> None:
-    keys = [f"ip:{client_ip()}", f"user:{login_rate_key(username)}"]
+    keys = [f"ip:{client_ip()}", f"user:{login_rate_key(username)}", _account_rate_key(username)]
 
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_auth import clear_login_failures as pg_clear
@@ -672,12 +700,14 @@ def clear_login_failures(username: str) -> None:
     conn = connect_inventory()
     try:
         conn.execute(
-            "DELETE FROM login_attempts WHERE key IN (?,?)",
+            "DELETE FROM login_attempts WHERE key IN (?,?,?)",
             tuple(keys),
         )
         conn.commit()
     finally:
         conn.close()
+
+
 def current_user() -> sqlite3.Row | None:
     """Resolve the logged-in user once per request (cached on flask.g)."""
     username = str(session.get("username") or "").strip()
@@ -707,7 +737,7 @@ def _load_current_user(username: str) -> sqlite3.Row | None:
                     SELECT u.username, u.password_hash, u.is_admin, u.role,
                            u.is_superadmin, u.active, u.created_at,
                            u.last_login_at, u.person_id, u.manager_username,
-                           u.mfa_enabled,
+                           u.mfa_enabled, u.session_version,
                            p.name AS person_name, p.is_public AS collection_is_public
                     FROM users u
                     LEFT JOIN people p ON p.id = u.person_id
@@ -730,12 +760,86 @@ def _load_current_user(username: str) -> sqlite3.Row | None:
         or str(user["role"]).lower() in {"admin", "superadmin"}
         or int(user["is_superadmin"])
     )
+    if not _session_is_current(user, is_admin):
+        session.clear()
+        return None
     session["is_admin"] = is_admin
     session["is_superadmin"] = bool(
         int(user["is_superadmin"])
         or str(user["role"]).lower() == "superadmin"
     )
     return user
+
+
+def _session_now() -> float:
+    return time.time()
+
+
+def _row_int(row, key: str, default: int) -> int:
+    try:
+        return int(row[key])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return default
+
+
+def _session_is_current(user, is_admin: bool) -> bool:
+    """Reject a session that was revoked, or has run past its idle or absolute limit."""
+    now = _session_now()
+    version = _row_int(user, "session_version", 1)
+    if "sv" not in session:
+        # Issued before sessions could be revoked: adopt it now. From here on it
+        # can be revoked and is subject to the limits below.
+        session["sv"] = version
+    else:
+        try:
+            if int(session.get("sv")) != version:
+                return False
+        except (TypeError, ValueError):
+            return False
+    try:
+        auth_at = int(session.get("auth_at", now))
+        last_seen = int(session.get("last_seen", now))
+    except (TypeError, ValueError):
+        return False
+    idle_hours, absolute_hours = (
+        (ADMIN_SESSION_LIFETIME_HOURS, ADMIN_SESSION_ABSOLUTE_HOURS)
+        if is_admin else (SESSION_LIFETIME_HOURS, SESSION_ABSOLUTE_HOURS)
+    )
+    if now - auth_at > absolute_hours * 3600 or now - last_seen > idle_hours * 3600:
+        return False
+    session.setdefault("auth_at", int(now))
+    if "last_seen" not in session or now - last_seen >= 30:
+        session["last_seen"] = int(now)
+    return True
+
+
+def revoke_sessions(username: str) -> None:
+    """Sign an account out everywhere: every session issued so far stops working."""
+    _mfa_update(
+        f"UPDATE {_account_table('users')} SET session_version = session_version + 1 "
+        f"WHERE lower(username)=lower(?)",
+        (username,),
+    )
+
+
+def refresh_own_session_version(username: str) -> None:
+    """After changing your own credentials, keep THIS browser signed in.
+
+    Other sessions stay revoked; this one adopts the new version. The absolute
+    expiry time is not touched.
+    """
+    conn = _account_connection()
+    try:
+        row = conn.execute(
+            f"SELECT session_version FROM {_account_table('users')} WHERE lower(username)=lower(?)",
+            (username,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row:
+        session["sv"] = int(row[0])
+
+
 def current_admin() -> str | None:
     user = current_user()
     return str(user["username"]) if user and (int(user["is_admin"]) or int(user["is_superadmin"]) or str(user["role"]).lower() in {"admin", "superadmin"}) else None
@@ -1274,6 +1378,7 @@ def security_gate():
             "account_mfa_enable": "POST",
             "account_mfa_disable": "POST",
             "account_mfa_recovery_codes": "POST",
+            "account_revoke_sessions": "POST",
             "admin_reset_user_mfa": "POST",
             "change_user_manager": "POST",
             "admin_change_password_legacy": "POST",
@@ -1345,7 +1450,8 @@ def security_gate():
     user = current_user()
     if user and str(user["role"]).lower() == "vendor" and not int(user["is_admin"]):
         allowed = {"vending_view", "vending_export_csv", "vending_labels", "index", "preferences_page", "set_collection_visibility", "logout", "login", "login_post", "static",
-                   "account_mfa_setup", "account_mfa_enable", "account_mfa_disable", "account_mfa_recovery_codes"}
+                   "account_mfa_setup", "account_mfa_enable", "account_mfa_disable", "account_mfa_recovery_codes",
+                   "account_revoke_sessions"}
         if request.endpoint not in allowed and not path.startswith("/static/"):
             return render_template("login.html", next_url="", error="This account only has access to the Vending area."), 403
 
@@ -3034,7 +3140,7 @@ def _load_login_user(username: str):
         return conn.execute(
             """
             SELECT username, password_hash, is_admin, role,
-                   is_superadmin, active, mfa_enabled
+                   is_superadmin, active, mfa_enabled, session_version
             FROM users
             WHERE username = ?
             """,
@@ -3074,6 +3180,10 @@ def _start_session(username: str, next_url: str) -> str:
     session["is_admin"] = bool(int(user["is_admin"]) or int(user["is_superadmin"]) or str(user["role"]).lower() in {"admin", "superadmin"})
     session["is_superadmin"] = bool(int(user["is_superadmin"]) or str(user["role"]).lower() == "superadmin")
     session["csrf_token"] = token_urlsafe(32)
+    # The only place the absolute lifetime clock starts.
+    session["sv"] = _row_int(user, "session_version", 1)
+    session["auth_at"] = int(_session_now())
+    session["last_seen"] = int(_session_now())
     role = str(user["role"] or "").lower()
     if is_admin_user(user):
         return next_url if next_url else url_for("index")
@@ -3147,7 +3257,8 @@ def mfa_enable(username: str, secret: str, codes: list[str], counter: int) -> No
     hashes = json.dumps([mfa.hash_recovery_code(c, key) for c in codes])
     _mfa_update(
         f"UPDATE {_account_table('users')} SET mfa_enabled=?, mfa_secret=?, mfa_recovery=?, "
-        f"mfa_last_counter=?, mfa_enabled_at=? WHERE lower(username)=lower(?)",
+        f"mfa_last_counter=?, mfa_enabled_at=?, session_version=session_version+1 "
+        f"WHERE lower(username)=lower(?)",
         (True, mfa.encrypt_secret(secret, _mfa_material()), hashes, int(counter),
          datetime.now(timezone.utc).isoformat(), username),
     )
@@ -3156,7 +3267,8 @@ def mfa_enable(username: str, secret: str, codes: list[str], counter: int) -> No
 def mfa_disable(username: str) -> None:
     _mfa_update(
         f"UPDATE {_account_table('users')} SET mfa_enabled=?, mfa_secret=NULL, mfa_recovery=NULL, "
-        f"mfa_last_counter=0, mfa_enabled_at=NULL WHERE lower(username)=lower(?)",
+        f"mfa_last_counter=0, mfa_enabled_at=NULL, session_version=session_version+1 "
+        f"WHERE lower(username)=lower(?)",
         (False, username),
     )
 
@@ -3164,7 +3276,8 @@ def mfa_disable(username: str) -> None:
 def mfa_replace_recovery(username: str, codes: list[str]) -> None:
     key = mfa.recovery_key(_mfa_material())
     _mfa_update(
-        f"UPDATE {_account_table('users')} SET mfa_recovery=? WHERE lower(username)=lower(?)",
+        f"UPDATE {_account_table('users')} SET mfa_recovery=?, session_version=session_version+1 "
+        f"WHERE lower(username)=lower(?)",
         (json.dumps([mfa.hash_recovery_code(c, key) for c in codes]), username),
     )
 
@@ -3321,6 +3434,7 @@ def account_mfa_enable():
             action=url_for("account_mfa_enable"), pre_auth=False, username=username,
             error="That code was not valid. Make sure the account was added to your app, then enter the current code.",
         )
+    refresh_own_session_version(username)
     return render_template("mfa_recovery_codes.html", codes=codes, continue_url=url_for("preferences_page"))
 
 
@@ -3351,6 +3465,7 @@ def account_mfa_disable():
     if error:
         return redirect(url_for("preferences_page", message=error))
     mfa_disable(str(user["username"]))
+    refresh_own_session_version(str(user["username"]))
     return redirect(url_for("preferences_page", message="Two-step login turned off."))
 
 
@@ -3363,6 +3478,7 @@ def account_mfa_recovery_codes():
         return redirect(url_for("preferences_page", message=error))
     codes = mfa.new_recovery_codes()
     mfa_replace_recovery(str(user["username"]), codes)
+    refresh_own_session_version(str(user["username"]))
     return render_template("mfa_recovery_codes.html", codes=codes, continue_url=url_for("preferences_page"))
 
 
@@ -4882,7 +4998,7 @@ def toggle_user(username):
         active_admins=conn.execute("SELECT COUNT(*) FROM users WHERE (is_admin=1 OR is_superadmin=1) AND active=1").fetchone()[0]
         if active_admins <= 1:
             conn.close(); return redirect(url_for("admin_page", message="At least one active administrator must remain."))
-    conn.execute("UPDATE users SET active=? WHERE username=?", (0 if int(user["active"]) else 1, username))
+    conn.execute("UPDATE users SET active=?, session_version=session_version+1 WHERE username=?", (0 if int(user["active"]) else 1, username))
     conn.commit(); conn.close()
     return redirect(url_for("admin_page", message=f"{'Activated' if not int(user['active']) else 'Deactivated'} {username}."))
 
@@ -4899,7 +5015,7 @@ def admin_reset_user_password(username):
     password=str(request.form.get("password") or "")
     if len(password)<12:
         return redirect(url_for("admin_page", message="Password must be at least 12 characters."))
-    conn=connect_inventory(); cur=conn.execute("UPDATE users SET password_hash=? WHERE username=?", (generate_password_hash(password), str(username)[:150])); conn.commit(); changed=cur.rowcount; conn.close()
+    conn=connect_inventory(); cur=conn.execute("UPDATE users SET password_hash=?, session_version=session_version+1 WHERE username=?", (generate_password_hash(password), str(username)[:150])); conn.commit(); changed=cur.rowcount; conn.close()
     return redirect(url_for("admin_page", message=("Password reset." if changed else "User not found.")))
 
 
@@ -5027,7 +5143,7 @@ def change_user_role(username):
             if active_admins <= 1:
                 return redirect(url_for("admin_page", message="At least one active administrator must remain."))
         is_admin = 1 if role == "admin" else 0
-        conn.execute("UPDATE users SET role=?, is_admin=? WHERE username=?", (role,is_admin,username))
+        conn.execute("UPDATE users SET role=?, is_admin=?, session_version=session_version+1 WHERE username=?", (role,is_admin,username))
         conn.commit()
         return redirect(url_for("admin_page", message=f"Updated {username} to {role}."))
     finally:
@@ -5077,24 +5193,47 @@ def admin_change_password_legacy():
 @app.post("/account/password")
 @login_required
 def change_password():
-    if DATABASE_BACKEND == "postgres":
-        from postgres.postgres_user_admin import handle_change_password
-        return handle_change_password()
-
-    password = str(request.form.get("password") or "")
-    if len(password) < 12:
-        return redirect(url_for("preferences_page", message="Password must be at least 12 characters."))
     user = current_user()
     if not user:
         return redirect(url_for("login"))
-    conn = connect_inventory()
-    conn.execute(
-        "UPDATE users SET password_hash = ? WHERE username = ?",
-        (generate_password_hash(password), str(user["username"])),
-    )
-    conn.commit()
-    conn.close()
-    return redirect(url_for("preferences_page", message="Password updated."))
+    username = str(user["username"])
+    # Guessing the current password from a stolen session is limited the same
+    # way as guessing it at the sign-in page.
+    allowed, _ = check_login_rate_limits(username)
+    if not allowed:
+        return redirect(url_for("preferences_page", message="Too many failed attempts. Please wait and try again."))
+    if not check_password_hash(user["password_hash"], str(request.form.get("current_password") or "")):
+        record_failed_login(username)
+        return redirect(url_for("preferences_page", message="The current password was not correct."))
+
+    if DATABASE_BACKEND == "postgres":
+        from postgres.postgres_user_admin import handle_change_password
+        response = handle_change_password()
+    else:
+        password = str(request.form.get("password") or "")
+        if len(password) < 12:
+            return redirect(url_for("preferences_page", message="Password must be at least 12 characters."))
+        conn = connect_inventory()
+        conn.execute(
+            "UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE username = ?",
+            (generate_password_hash(password), username),
+        )
+        conn.commit()
+        conn.close()
+        response = redirect(url_for("preferences_page", message="Password updated."))
+    # Every other device is signed out; this one stays signed in.
+    refresh_own_session_version(username)
+    return response
+
+
+@app.post("/account/sessions/revoke")
+@login_required
+def account_revoke_sessions():
+    """Sign out of every device, including this one."""
+    revoke_sessions(str(current_user()["username"]))
+    session.clear()
+    flash("You have been signed out of all devices. Sign in again to continue.", "error")
+    return redirect(url_for("login"))
 
 
 @app.post("/admin/set_counts")

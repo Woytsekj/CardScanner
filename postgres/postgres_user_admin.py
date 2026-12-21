@@ -381,7 +381,7 @@ def handle_toggle_user(username: str):
         conn.execute(
             """
             UPDATE app.users
-            SET active = NOT active
+            SET active = NOT active, session_version = session_version + 1
             WHERE username = ?
             """,
             (actual_username,),
@@ -407,7 +407,7 @@ def handle_admin_reset_user_password(username: str):
         changed = conn.execute(
             """
             UPDATE app.users
-            SET password_hash = ?
+            SET password_hash = ?, session_version = session_version + 1
             WHERE lower(btrim(username)) = lower(btrim(?))
             RETURNING username
             """,
@@ -509,7 +509,7 @@ def handle_change_user_role(username: str):
         conn.execute(
             """
             UPDATE app.users
-            SET role = ?, is_admin = ?
+            SET role = ?, is_admin = ?, session_version = session_version + 1
             WHERE username = ?
             """,
             (role, role == "admin", actual_username),
@@ -582,7 +582,7 @@ def handle_change_password():
         updated = conn.execute(
             """
             UPDATE app.users
-            SET password_hash = ?
+            SET password_hash = ?, session_version = session_version + 1
             WHERE lower(btrim(username)) = lower(btrim(?))
             RETURNING username
             """,

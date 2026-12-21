@@ -5,6 +5,17 @@ This file consolidates the historical root-level change notes that previously li
 
 ---
 
+## Authentication and session hardening (#77)
+
+- Changing your own password now requires the current password; wrong attempts count toward the login lockout.
+- Per-account session version: password changes/resets, deactivation, role changes and two-step login changes sign the account out of every other device immediately. **Preferences → Sign out of all devices** added. Your own browser stays signed in after you change your own credentials.
+- Absolute session lifetime (from the password sign-in, not extended by activity or MFA checks) plus an idle limit; shorter limits for administrators. See README for the settings.
+- Failed sign-ins are also limited per username across all addresses (`LOGIN_ACCOUNT_MAX_ATTEMPTS`).
+- Adds `users.session_version` (SQLite on start; PostgreSQL migration `0017_session_revocation.sql`).
+- Not included: notifying the account owner of a password change (there is no email or notification channel yet; see #66).
+
+---
+
 ## Two-step login (#58)
 
 - Accounts can add a second sign-in step: a 6-digit code from an authenticator app, with 10 single-use recovery codes. Secrets are stored encrypted; codes cannot be replayed; wrong codes share the existing login lockout.
