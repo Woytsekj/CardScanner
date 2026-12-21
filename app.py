@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import json
 import os
 import re
@@ -29,6 +30,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import audit
 import mfa
 from proxy_trust import TrustedProxyFix, parse_trusted_proxies
 from flask.sessions import SecureCookieSessionInterface
@@ -85,6 +87,20 @@ if MFA_REQUIRED_MODE not in {"admins", "all", "off"}:
     MFA_REQUIRED_MODE = "admins"
 MFA_ISSUER = os.environ.get("MFA_ISSUER", "CardScanner").strip()[:60] or "CardScanner"
 MFA_PENDING_SECONDS = 600
+# Security audit log (docs/AUDIT_LOGGING.md). 0 keeps events forever; otherwise
+# the minimum is 30 days so a typo cannot wipe the trail.
+try:
+    AUDIT_RETENTION_DAYS = int(os.environ.get("AUDIT_RETENTION_DAYS", "365") or 365)
+except ValueError:
+    AUDIT_RETENTION_DAYS = 365
+if AUDIT_RETENTION_DAYS < 0:
+    AUDIT_RETENTION_DAYS = 365
+elif 0 < AUDIT_RETENTION_DAYS < 30:
+    AUDIT_RETENTION_DAYS = 30
+# closed: refuse sign-ins, and report an error for sensitive changes, when the
+# audit log cannot be written. open: keep working and rely on the fallback line
+# in the application log.
+AUDIT_FAILURE_MODE = "open" if os.environ.get("AUDIT_FAILURE_MODE", "closed").strip().lower() == "open" else "closed"
 DISPLAY_TIMEZONE = os.environ.get("DISPLAY_TIMEZONE", "America/New_York").strip() or "America/New_York"
 SCRYFALL_USER_AGENT = os.environ.get("SCRYFALL_USER_AGENT", "MTGScannerInventory/1.0 (local inventory)").strip()
 SCRYFALL_TIMEOUT = float(os.environ.get("SCRYFALL_TIMEOUT", "10"))
@@ -871,6 +887,312 @@ def _account_connection():
     return conn
 
 
+# ------------------------------------------------------------------ audit log
+_AUDIT_LOGGER = logging.getLogger("cardscanner.audit")
+_audit_sqlite_ready: set[str] = set()
+_audit_last_prune = 0.0
+_audit_prune_lock = threading.Lock()
+
+
+def _audit_key() -> bytes:
+    secret = os.environ.get("AUDIT_HMAC_KEY", "").strip() or SESSION_SECRET
+    return audit.key_bytes(secret)
+
+
+def _audit_connection():
+    if DATABASE_BACKEND == "postgres":
+        from postgres.postgres_app_db import connect_app_database
+        return connect_app_database()
+    conn = sqlite3.connect(DB_INV, timeout=30, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000")
+    if str(DB_INV) not in _audit_sqlite_ready:
+        audit.ensure_sqlite_schema(conn)
+        _audit_sqlite_ready.add(str(DB_INV))
+    return conn
+
+
+def _audit_context() -> tuple[str | None, str | None]:
+    if not request:
+        return None, None
+    return client_ip(), request.headers.get("User-Agent", "")
+
+
+def _audit_fallback(event: str, outcome: str, actor, target, details) -> None:
+    """Last resort when the database cannot take the record: one JSON line, nothing secret."""
+    ip, agent = _audit_context() if request else (None, None)
+    line = json.dumps({
+        "event": audit.clean(event, 60), "outcome": audit.clean(outcome, 20),
+        "actor": audit.clean(actor) or None, "target": audit.clean(target) or None,
+        "ip": audit.clean(ip, 64) or None, "details": json.loads(audit.clean_details(details)),
+    }, sort_keys=True)
+    _AUDIT_LOGGER.warning("AUDIT-FALLBACK %s", line)
+
+
+def audit_event(event: str, outcome: str = "success", *, actor=None, target=None, details=None) -> bool:
+    """Record one security event. Never raises; returns False if the database write failed."""
+    try:
+        ip, agent = _audit_context()
+        conn = _audit_connection()
+        try:
+            audit.record(conn, postgres=(DATABASE_BACKEND == "postgres"), key=_audit_key(),
+                         event=event, outcome=outcome, actor=actor, target=target,
+                         ip=ip, agent=agent, details=details)
+        finally:
+            conn.close()
+    except Exception as exc:  # the message may hold SQL text, so log only the type
+        _AUDIT_LOGGER.error("Audit log write failed (%s)", type(exc).__name__)
+        _audit_fallback(event, outcome, actor, target, details)
+        return False
+    _audit_maybe_prune()
+    return True
+
+
+def _audit_maybe_prune() -> None:
+    global _audit_last_prune
+    if AUDIT_RETENTION_DAYS <= 0 or time.time() - _audit_last_prune < 3600:
+        return
+    if not _audit_prune_lock.acquire(blocking=False):
+        return
+    try:
+        _audit_last_prune = time.time()
+        postgres = DATABASE_BACKEND == "postgres"
+        conn = _audit_connection()
+        try:
+            removed, top = audit.prune(conn, postgres=postgres, days=AUDIT_RETENTION_DAYS)
+        finally:
+            conn.close()
+        if removed:
+            audit_event("audit_pruned", actor="system", details={"removed": removed, "through_id": top, "reason": f"older than {AUDIT_RETENTION_DAYS} days"})
+    except Exception as exc:
+        _AUDIT_LOGGER.error("Audit retention failed (%s)", type(exc).__name__)
+    finally:
+        _audit_prune_lock.release()
+
+
+def _audit_target_for(username: str) -> str:
+    """The real account name if it exists, otherwise a non-reversible stand-in.
+
+    Mistyped usernames are often passwords, so unknown names are never stored.
+    """
+    name = " ".join(str(username or "").split())[:150]
+    try:
+        user = _load_login_user(name) if name else None
+    except Exception:
+        user = None
+    if user:
+        return str(user["username"])
+    return audit.fingerprint(_audit_key(), name)
+
+
+def _sha(value) -> str:
+    return hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()
+
+
+def _account_snapshot(username: str) -> dict | None:
+    """Security-relevant account state, held in memory only, to work out what a request changed."""
+    username = " ".join(str(username or "").split())[:150]
+    if not username:
+        return None
+    users, people = _account_table("users"), _account_table("people")
+    conn = _account_connection()
+    try:
+        row = conn.execute(
+            f"""SELECT u.username, u.active, u.role, u.is_admin, u.is_superadmin,
+                       u.manager_username, u.person_id, u.password_hash, u.mfa_enabled,
+                       u.mfa_recovery, u.session_version, p.is_public
+                FROM {users} u LEFT JOIN {people} p ON p.id = u.person_id
+                WHERE lower(u.username) = lower(?)""",
+            (username,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    return {
+        "username": str(row["username"]),
+        "active": bool(row["active"]),
+        "role": str(row["role"] or "").lower(),
+        "manager": str(row["manager_username"] or ""),
+        "person_id": row["person_id"],
+        "pw": _sha(row["password_hash"]),
+        "mfa": bool(row["mfa_enabled"]),
+        "recovery": _sha(row["mfa_recovery"]),
+        "sv": _row_int(row, "session_version", 1),
+        "public": None if row["is_public"] is None else bool(row["is_public"]),
+    }
+
+
+def _d_create(b, a, ctx):
+    if b is None and a:
+        return [("account_created", "success", {"role": a["role"]})]
+    return [("account_create", "failure", {})]
+
+
+def _d_delete(b, a, ctx):
+    if b and not a:
+        return [("account_deleted", "success", {})]
+    return [("account_delete", "failure", {})]
+
+
+def _d_toggle(b, a, ctx):
+    if b and a and b["active"] != a["active"]:
+        return [("account_activated" if a["active"] else "account_deactivated", "success", {"sessions_revoked": not a["active"]})]
+    return [("account_status_change", "failure", {})]
+
+
+def _d_pw_reset(b, a, ctx):
+    if b and a and b["pw"] != a["pw"]:
+        return [("password_reset_by_admin", "success", {"sessions_revoked": True})]
+    return [("password_reset", "failure", {})]
+
+
+def _d_rename(b, a, ctx):
+    if b and not a:
+        return [("account_renamed", "success", {"new_username": ctx.get("new_username", "")})]
+    return [("account_rename", "failure", {})]
+
+
+def _d_role(b, a, ctx):
+    if b and a and b["role"] != a["role"]:
+        return [("role_changed", "success", {"old_role": b["role"], "new_role": a["role"], "sessions_revoked": True})]
+    return [("role_change", "failure", {})]
+
+
+def _d_manager(b, a, ctx):
+    if b and a and b["manager"] != a["manager"]:
+        return [("account_manager_changed", "success", {"old_manager": b["manager"], "new_manager": a["manager"]})]
+    return [("manager_change", "failure", {})]
+
+
+def _d_person(b, a, ctx):
+    if b and a and b["person_id"] != a["person_id"]:
+        return [("account_person_assigned", "success", {"old_person_id": b["person_id"] or 0, "new_person_id": a["person_id"] or 0})]
+    return [("person_assignment_change", "failure", {})]
+
+
+def _d_mfa_reset(b, a, ctx):
+    if b and a and b["mfa"] and not a["mfa"]:
+        return [("mfa_reset", "success", {"sessions_revoked": True})]
+    return [("mfa_reset_attempt", "failure", {})]
+
+
+def _d_mfa_enable(b, a, ctx):
+    if b and a and not b["mfa"] and a["mfa"]:
+        return [("mfa_enabled", "success", {"sessions_revoked": True})]
+    return [("mfa_enable", "failure", {})]
+
+
+def _d_mfa_disable(b, a, ctx):
+    if b and a and b["mfa"] and not a["mfa"]:
+        return [("mfa_disabled", "success", {"sessions_revoked": True})]
+    return [("mfa_disable", "failure", {})]
+
+
+def _d_recovery(b, a, ctx):
+    if b and a and b["recovery"] != a["recovery"]:
+        return [("mfa_recovery_codes_regenerated", "success", {"sessions_revoked": True})]
+    return [("mfa_recovery_regenerate", "failure", {})]
+
+
+def _d_pw_change(b, a, ctx):
+    if b and a and b["pw"] != a["pw"]:
+        return [("password_changed", "success", {"sessions_revoked": True})]
+    return [("password_change", "failure", {})]
+
+
+def _d_sessions(b, a, ctx):
+    if b and a and a["sv"] > b["sv"]:
+        return [("sessions_revoked", "success", {})]
+    return [("session_revoke", "failure", {})]
+
+
+def _d_visibility(b, a, ctx):
+    if b and a and b["public"] != a["public"]:
+        return [("collection_visibility_changed", "success", {"visibility": "public" if a["public"] else "private"})]
+    return [("collection_visibility_change", "failure", {"reason": "no change"})]
+
+
+def _audit_subject(kind: str, kwargs: dict) -> str:
+    if kind == "route":
+        return str(kwargs.get("username") or "")
+    if kind == "form":
+        return str(request.form.get("username") or "")
+    if kind == "pending":
+        pending = _mfa_pending("setup")
+        return str(pending["u"]) if pending else ""
+    return str(session.get("username") or "")
+
+
+# action -> (who the change is about, how to read what happened)
+AUDIT_ACTIONS = {
+    "account_create": ("form", _d_create),
+    "account_delete": ("route", _d_delete),
+    "account_toggle": ("route", _d_toggle),
+    "password_reset": ("route", _d_pw_reset),
+    "account_rename": ("route", _d_rename),
+    "role_change": ("route", _d_role),
+    "manager_change": ("route", _d_manager),
+    "person_assign": ("route", _d_person),
+    "mfa_reset": ("route", _d_mfa_reset),
+    "mfa_enable": ("self", _d_mfa_enable),
+    "mfa_enable_signin": ("pending", _d_mfa_enable),
+    "mfa_disable": ("self", _d_mfa_disable),
+    "mfa_recovery": ("self", _d_recovery),
+    "password_change": ("self", _d_pw_change),
+    "sessions_revoke": ("self", _d_sessions),
+    "visibility": ("self", _d_visibility),
+}
+
+
+def _audit_unavailable():
+    session.pop("_flashes", None)
+    return (
+        "The audit log is unavailable, so this action could not be completed safely. "
+        "Check the database and the application log, then try again.",
+        503,
+    )
+
+
+def audited(action: str):
+    """Record what a request changed, working it out from before/after account state.
+
+    The same hook serves SQLite and PostgreSQL, and records only changes that
+    really happened (everything else is logged as a failed attempt).
+    """
+    kind, derive = AUDIT_ACTIONS[action]
+
+    def decorate(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            subject = _audit_subject(kind, kwargs)
+            actor_user = current_user()
+            actor = str(actor_user["username"]) if actor_user else subject
+            try:
+                before = _account_snapshot(subject)
+            except Exception as exc:
+                _AUDIT_LOGGER.error("Audit pre-check failed (%s)", type(exc).__name__)
+                if AUDIT_FAILURE_MODE == "closed":
+                    return _audit_unavailable()
+                before = None
+            ctx = {"new_username": " ".join(str(request.form.get("new_username") or "").split())[:150]}
+            response = view(*args, **kwargs)
+            ok = True
+            try:
+                after = _account_snapshot(subject)
+                target = (before or after or {}).get("username") or _audit_target_for(subject)
+                for event, outcome, details in derive(before, after, ctx):
+                    ok = audit_event(event, outcome, actor=actor, target=target, details=details) and ok
+            except Exception as exc:
+                _AUDIT_LOGGER.error("Audit recording failed (%s)", type(exc).__name__)
+                ok = False
+            if not ok and AUDIT_FAILURE_MODE == "closed":
+                return _audit_unavailable()
+            return response
+        return wrapped
+    return decorate
+
+
 def _managed_usernames(user) -> set[str]:
     if not user:
         return set()
@@ -1311,6 +1633,7 @@ def security_gate():
         if request.endpoint in {
             "preferences_page",
             "account_mfa_setup",
+            "audit_page",
             "server_info_page",
             "analytics_page",
             "search_guide",
@@ -1382,6 +1705,7 @@ def security_gate():
             "account_mfa_recovery_codes": "POST",
             "account_revoke_sessions": "POST",
             "admin_reset_user_mfa": "POST",
+            "audit_verify": "POST",
             "change_user_manager": "POST",
             "admin_change_password_legacy": "POST",
             "change_password": "POST",
@@ -3076,6 +3400,7 @@ def login_post():
         return redirect(url_for("login", next=next_url))
     allowed, rate_msg = check_login_rate_limits(username)
     if not allowed:
+        audit_event("login_throttled", "denied", target=_audit_target_for(username))
         flash("Too many failed login attempts. Please wait and try again.", "error")
         return redirect(url_for("login", next=next_url))
 
@@ -3085,6 +3410,10 @@ def login_post():
         or not int(user["active"])
         or not check_password_hash(user["password_hash"], password)
     ):
+        reason = "unknown account" if not user else ("account inactive" if not int(user["active"]) else "wrong password")
+        audit_event("login_failure", "failure",
+                    target=str(user["username"]) if user else audit.fingerprint(_audit_key(), username),
+                    details={"reason": reason})
         record_failed_login(username)
         flash("Invalid username or password.", "error")
         return redirect(url_for("login", next=next_url))
@@ -3152,7 +3481,7 @@ def _load_login_user(username: str):
         conn.close()
 
 
-def _start_session(username: str, next_url: str) -> str:
+def _start_session(username: str, next_url: str, method: str = "password") -> str:
     """Sign the account in (the single place a login session is created).
 
     Returns the URL to send the browser to.
@@ -3160,6 +3489,13 @@ def _start_session(username: str, next_url: str) -> str:
     user = _load_login_user(username)
     if not user or not int(user["active"]):
         session.clear()
+        return url_for("login")
+    # Recorded before the session exists: if the audit log is down, nobody is
+    # signed in without a record (unless AUDIT_FAILURE_MODE=open).
+    if not audit_event("login_success", actor=user["username"], target=user["username"], details={"method": method}) \
+            and AUDIT_FAILURE_MODE == "closed":
+        session.clear()
+        flash("Sign-in is temporarily unavailable. Please try again shortly or contact an administrator.", "error")
         return url_for("login")
     now = datetime.now(timezone.utc)
     if DATABASE_BACKEND == "postgres":
@@ -3294,11 +3630,14 @@ def mfa_check_code(state: dict, code: str) -> bool:
         if remaining is None:
             return False
         # Compare-and-swap so two requests cannot spend the same code twice.
-        return _mfa_update(
+        spent = _mfa_update(
             f"UPDATE {_account_table('users')} SET mfa_recovery=? "
             f"WHERE lower(username)=lower(?) AND mfa_recovery=?",
             (json.dumps(remaining), username, state["recovery_raw"]),
         ) == 1
+        if spent:
+            audit_event("mfa_recovery_code_used", actor=username, target=username)
+        return spent
     counter = mfa.verify_totp(state["secret"], code, state["last_counter"])
     if counter is None:
         return False
@@ -3363,17 +3702,19 @@ def login_mfa_post():
     username = str(pending["u"])
     allowed, _ = check_login_rate_limits(username)
     if not allowed:
+        audit_event("login_throttled", "denied", target=username)
         session.clear()
         flash("Too many failed login attempts. Please wait and try again.", "error")
         return redirect(url_for("login"))
     state = mfa_load(username)
     code = str(request.form.get("code") or "")[:40]
     if not state or not state["enabled"] or not mfa_check_code(state, code):
+        audit_event("login_failure", "failure", target=username, details={"reason": "wrong authenticator code"})
         record_failed_login(username)
         flash("That code was not valid. Check the code in your authenticator app and try again.", "error")
         return redirect(url_for("login_mfa"))
     clear_login_failures(username)
-    return redirect(_start_session(username, str(pending.get("next") or "")))
+    return redirect(_start_session(username, str(pending.get("next") or ""), "password+authenticator"))
 
 
 @app.get("/login/mfa/setup")
@@ -3386,6 +3727,7 @@ def login_mfa_setup():
 
 
 @app.post("/login/mfa/setup")
+@audited("mfa_enable_signin")
 def login_mfa_setup_post():
     pending = _mfa_pending("setup")
     if not pending:
@@ -3408,7 +3750,7 @@ def login_mfa_setup_post():
             error="That code was not valid. Make sure the account was added to your app, then enter the current code.",
         )
     clear_login_failures(username)
-    destination = _start_session(username, str(pending.get("next") or ""))
+    destination = _start_session(username, str(pending.get("next") or ""), "password+new authenticator")
     return render_template("mfa_recovery_codes.html", codes=codes, continue_url=destination)
 
 
@@ -3423,6 +3765,7 @@ def account_mfa_setup():
 
 @app.post("/account/mfa/enable")
 @login_required
+@audited("mfa_enable")
 def account_mfa_enable():
     user = current_user()
     username = str(user["username"])
@@ -3459,6 +3802,7 @@ def _mfa_reauthenticate(user) -> str:
 
 @app.post("/account/mfa/disable")
 @login_required
+@audited("mfa_disable")
 def account_mfa_disable():
     user = current_user()
     if mfa_required_for(user):
@@ -3473,6 +3817,7 @@ def account_mfa_disable():
 
 @app.post("/account/mfa/recovery-codes")
 @login_required
+@audited("mfa_recovery")
 def account_mfa_recovery_codes():
     user = current_user()
     error = _mfa_reauthenticate(user)
@@ -3486,6 +3831,7 @@ def account_mfa_recovery_codes():
 
 @app.post("/admin/users/<username>/mfa/reset")
 @admin_required
+@audited("mfa_reset")
 def admin_reset_user_mfa(username):
     actor = current_user()
     if str(username).strip().lower() == str(actor["username"]).strip().lower():
@@ -3497,8 +3843,61 @@ def admin_reset_user_mfa(username):
     return redirect(url_for("admin_page", message=f"Two-step login reset for {username}.{suffix}"))
 
 
+@app.get("/admin/audit")
+@superadmin_required
+def audit_page():
+    """Superadmins only: browse the security audit log."""
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+    except ValueError:
+        page = 1
+    event = audit.clean(request.args.get("event", ""), 60)
+    outcome = audit.clean(request.args.get("outcome", ""), 20)
+    who = audit.clean(request.args.get("who", ""))
+    per_page = 50
+    error = ""
+    rows, total = [], 0
+    try:
+        conn = _audit_connection()
+        try:
+            rows, total = audit.fetch(conn, postgres=(DATABASE_BACKEND == "postgres"), event=event,
+                                      outcome=outcome, who=who, limit=per_page, offset=(page - 1) * per_page)
+        finally:
+            conn.close()
+    except Exception as exc:
+        _AUDIT_LOGGER.error("Audit log read failed (%s)", type(exc).__name__)
+        error = "The audit log could not be read."
+    return render_template(
+        "audit_log.html", rows=rows, total=total, page=page, per_page=per_page,
+        event=event, outcome=outcome, who=who, event_types=sorted(audit.EVENT_TYPES),
+        outcomes=sorted(audit.OUTCOMES), retention_days=AUDIT_RETENTION_DAYS,
+        failure_mode=AUDIT_FAILURE_MODE, error=error,
+        verify_result=session.pop("audit_verify", None),
+    )
+
+
+@app.post("/admin/audit/verify")
+@superadmin_required
+def audit_verify():
+    """Re-check the tamper-evident chain and show the result on the audit page."""
+    try:
+        conn = _audit_connection()
+        try:
+            result = audit.verify(conn, postgres=(DATABASE_BACKEND == "postgres"), key=_audit_key())
+        finally:
+            conn.close()
+    except Exception as exc:
+        _AUDIT_LOGGER.error("Audit verification failed (%s)", type(exc).__name__)
+        result = {"ok": False, "checked": 0, "other_key_rows": 0, "problem": "The audit log could not be read.", "problem_id": None}
+    session["audit_verify"] = result
+    return redirect(url_for("audit_page"))
+
+
 @app.post("/logout")
 def logout():
+    who = str(session.get("username") or "")
+    if who:
+        audit_event("logout", actor=who, target=who)
     session.clear()
     return redirect(url_for("login"))
 
@@ -3527,6 +3926,7 @@ def preferences_page():
 
 @app.post("/account/collection-visibility")
 @login_required
+@audited("visibility")
 def set_collection_visibility():
     """Allow each signed-in account to change only its own collection visibility."""
     user = current_user()
@@ -4850,6 +5250,7 @@ def delete_person(person_id: int):
 
 @app.post("/admin/users")
 @admin_required
+@audited("account_create")
 def add_user():
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_user_admin import handle_add_user
@@ -4922,6 +5323,7 @@ def add_user():
 
 @app.post("/admin/users/<username>/person")
 @admin_required
+@audited("person_assign")
 def assign_user_person(username: str):
     """Assign a collection, or create a fresh collection when the selection is empty."""
     if not _can_manage_user_account(username):
@@ -4981,6 +5383,7 @@ def assign_user_person(username: str):
 
 @app.post("/admin/users/<username>/toggle")
 @admin_required
+@audited("account_toggle")
 def toggle_user(username):
     if not _can_manage_user_account(username):
         return redirect(url_for("admin_page", message="You can only manage accounts assigned to you."))
@@ -5007,6 +5410,7 @@ def toggle_user(username):
 
 @app.post("/admin/users/<username>/password")
 @admin_required
+@audited("password_reset")
 def admin_reset_user_password(username):
     if not _can_manage_user_account(username):
         return redirect(url_for("admin_page", message="You can only manage accounts assigned to you."))
@@ -5023,6 +5427,7 @@ def admin_reset_user_password(username):
 
 @app.post("/admin/users/<username>/rename")
 @admin_required
+@audited("account_rename")
 def rename_user(username):
     if not _can_manage_user_account(username):
         return redirect(url_for("admin_page", message="You can only manage accounts assigned to you."))
@@ -5058,6 +5463,7 @@ def rename_user(username):
 
 @app.post("/admin/users/<username>/manager")
 @superadmin_required
+@audited("manager_change")
 def change_user_manager(username):
     """Assign or change an existing account's manager (Superadmin only)."""
     if DATABASE_BACKEND == "postgres":
@@ -5124,6 +5530,7 @@ def change_user_manager(username):
 
 @app.post("/admin/users/<username>/role")
 @superadmin_required
+@audited("role_change")
 def change_user_role(username):
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_user_admin import handle_change_user_role
@@ -5154,6 +5561,7 @@ def change_user_role(username):
 
 @app.post("/admin/users/<username>/delete")
 @admin_required
+@audited("account_delete")
 def delete_user(username):
     if not _can_manage_user_account(username):
         return redirect(url_for("admin_page", message="You can only manage accounts assigned to you."))
@@ -5194,6 +5602,7 @@ def admin_change_password_legacy():
 
 @app.post("/account/password")
 @login_required
+@audited("password_change")
 def change_password():
     user = current_user()
     if not user:
@@ -5230,6 +5639,7 @@ def change_password():
 
 @app.post("/account/sessions/revoke")
 @login_required
+@audited("sessions_revoke")
 def account_revoke_sessions():
     """Sign out of every device, including this one."""
     revoke_sessions(str(current_user()["username"]))

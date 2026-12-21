@@ -46,7 +46,7 @@ Features and behavior may change. See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) f
 - Linux server or another environment that can run Docker Compose.
 - Docker Engine and the Docker Compose plugin.
 - Persistent storage for the application databases.
-- For public access: a properly configured reverse proxy or Cloudflare Tunnel, plus an access-control layer. Read [`docs/DEPLOYMENT_SECURITY.md`](docs/DEPLOYMENT_SECURITY.md) for which forwarded headers are trusted (`TRUSTED_PROXIES`), how to bind and firewall the backend port, and a verification checklist.
+- For public access: a properly configured reverse proxy or Cloudflare Tunnel, plus an access-control layer. Sign-ins and account changes are recorded in a tamper-evident audit log visible to Superadmins ([`docs/AUDIT_LOGGING.md`](docs/AUDIT_LOGGING.md)). Read [`docs/DEPLOYMENT_SECURITY.md`](docs/DEPLOYMENT_SECURITY.md) for which forwarded headers are trusted (`TRUSTED_PROXIES`), how to bind and firewall the backend port, and a verification checklist.
 
 ## Quick start
 

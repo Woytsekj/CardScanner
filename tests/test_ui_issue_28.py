@@ -148,7 +148,7 @@ class Issue28UIFoundationTests(unittest.TestCase):
         self.assertIn("url_for('change_password')", preferences)
         self.assertNotIn("Admin password", admin)
         self.assertIn('@app.post("/account/password")', app)
-        self.assertIn('@login_required\ndef change_password', app)
+        self.assertIn('@login_required\n@audited("password_change")\ndef change_password', app)
 
     def test_theme_selector_is_only_rendered_on_preferences_page(self):
         script = self.read("static/theme.js")

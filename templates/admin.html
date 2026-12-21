@@ -15,6 +15,7 @@
 {% include '_app_header.html' %}
 <main>
 {% if message %}<div class="status admin-message">{{ message }}</div>{% endif %}
+{% if current_user and (current_user["is_superadmin"]|default(0)|int == 1 or (current_user["role"]|default("", true)|lower) == "superadmin") %}<p class="subtle"><a href="{{ url_for('audit_page') }}">View the security audit log</a></p>{% endif %}
 <section class="admin-workspaces" aria-label="Administration workspaces">
   <section class="admin-workspace-section account-workspace" aria-labelledby="accountWorkspaceTitle">
     <header class="admin-workspace-heading"><div><h2 id="accountWorkspaceTitle">Accounts & collections</h2><p class="subtle">Manage account access, collection ownership, and reporting relationships.</p></div></header>
