@@ -51,7 +51,10 @@ def initialize_postgres_worker() -> dict[str, object]:
         # overwrite a secret changed by another worker.
         import app as cardscanner_app
 
-        mfa_upgrade = cardscanner_app.migrate_legacy_mfa_data()
+        with connection() as conn:
+            mfa_upgrade = cardscanner_app.migrate_legacy_mfa_data(
+                conn=conn, users_table="app.users"
+            )
 
         with connection() as conn:
             rows = conn.execute(

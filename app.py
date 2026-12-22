@@ -3598,14 +3598,15 @@ def _mfa_update(sql: str, params: tuple) -> int:
         conn.close()
 
 
-def migrate_legacy_mfa_data() -> dict[str, int]:
+def migrate_legacy_mfa_data(conn=None, users_table: str | None = None) -> dict[str, int]:
     """Upgrade decryptable v1 TOTP ciphertexts and retire empty legacy recovery sets.
 
     Recovery-code hashes cannot be re-keyed without the original one-time codes.
     Non-empty v1 sets are therefore marked for user-initiated replacement; new
     enrollments and replacements are stored as version 2.
     """
-    table = _account_table("users")
+    owns_connection = conn is None
+    table = users_table or _account_table("users")
     prefix = mfa._SECRET_TOKEN_V2_PREFIX
     stats = {
         "secrets_migrated": 0,
@@ -3616,7 +3617,8 @@ def migrate_legacy_mfa_data() -> dict[str, int]:
         "recovery_sets_legacy_remaining": 0,
     }
     material = None
-    conn = _account_connection()
+    if owns_connection:
+        conn = _account_connection()
     try:
         rows = conn.execute(
             f"SELECT username, mfa_secret, mfa_recovery, mfa_recovery_version "
@@ -3688,7 +3690,8 @@ def migrate_legacy_mfa_data() -> dict[str, int]:
         conn.rollback()
         raise
     finally:
-        conn.close()
+        if owns_connection:
+            conn.close()
 
     app.logger.info(
         "MFA upgrade: TOTP migrated=%d unresolved=%d remaining=%d; "
