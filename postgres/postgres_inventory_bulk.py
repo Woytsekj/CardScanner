@@ -120,7 +120,7 @@ def apply_bulk_inventory_update(data) -> dict:
             "in the same operation."
         )
 
-    conn = connect_app_database(expected_database="cardscanner_dev")
+    conn = connect_app_database()
 
     try:
         # Lock referenced records before inventory rows. This follows the
