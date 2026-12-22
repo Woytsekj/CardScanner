@@ -61,6 +61,27 @@ class ModuleTests(unittest.TestCase):
         self.assertNotIn("unter2", a)
         self.assertNotEqual(a, audit.fingerprint(audit.key_bytes("other"), "hunter2-typed-in-username-box"))
 
+    def test_fingerprint_keeps_the_existing_hmac_sha256_value(self):
+        import hashlib
+        import hmac as stdlib_hmac
+
+        name = "Hunter2-typed-in-username-box"
+        expected = stdlib_hmac.new(
+            KEY, b"unknown-user:" + name.strip().lower().encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()[:10]
+        self.assertEqual(audit.fingerprint(KEY, name), "unknown:" + expected)
+
+    def test_account_state_fingerprint_is_keyed_and_repeatable(self):
+        value = "scrypt:stored-password-hash-and-mfa-recovery-fingerprint"
+        first = app_module._account_state_fingerprint(value)
+        self.assertEqual(first, app_module._account_state_fingerprint(value))
+        self.assertNotEqual(first, app_module._account_state_fingerprint(value + "-changed"))
+        with mock.patch.object(
+            app_module, "_audit_key", return_value=audit.key_bytes("different-test-key")
+        ):
+            self.assertNotEqual(first, app_module._account_state_fingerprint(value))
+
 
 class ChainTests(unittest.TestCase):
     def setUp(self):

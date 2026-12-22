@@ -16,6 +16,8 @@ import time
 from urllib.parse import quote
 
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 PERIOD_SECONDS = 30
 DIGITS = 6
@@ -113,12 +115,16 @@ def hash_recovery_code(code: str, key: bytes) -> str:
     return hmac.new(key, normalize_recovery_code(code).encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def use_recovery_code(code: str, hashes: list[str], key: bytes) -> list[str] | None:
-    """Return the hashes left after spending ``code``, or None if it is not valid."""
-    candidate = hash_recovery_code(code, key)
+def use_recovery_code(
+    code: str, hashes: list[str], key: bytes | tuple[bytes, ...]
+) -> list[str] | None:
+    """Spend a code using the current key or a legacy key supplied for compatibility."""
+    keys = (key,) if isinstance(key, bytes) else tuple(key)
+    candidates = tuple(hash_recovery_code(code, item) for item in keys)
     remaining, found = [], False
     for stored in hashes:
-        if not found and hmac.compare_digest(stored, candidate):
+        matches = [hmac.compare_digest(stored, candidate) for candidate in candidates]
+        if not found and any(matches):
             found = True
             continue
         remaining.append(stored)
@@ -126,24 +132,72 @@ def use_recovery_code(code: str, hashes: list[str], key: bytes) -> list[str] | N
 
 
 # ------------------------------------------------------- secret encryption at rest
+_SECRET_TOKEN_V2_PREFIX = "mfa2:"
+_LEGACY_KDF_PREFIX = b"cardscanner-mfa-v1|"
+
+
 def _derive(material: str, purpose: bytes) -> bytes:
-    return hashlib.sha256(b"cardscanner-mfa-v1|" + purpose + b"|" + material.encode("utf-8")).digest()
+    """Derive a purpose-specific key from high-entropy deployment key material."""
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=b"cardscanner-mfa-v2",
+        info=b"cardscanner-mfa-v2|" + purpose,
+    ).derive(material.encode("utf-8"))
+
+
+def _legacy_derive(material: str, purpose: bytes) -> bytes:
+    """Reproduce the original v1 key only for existing ciphertext and recovery hashes.
+
+    MFA_ENCRYPTION_KEY and SESSION_SECRET are deployment-generated application
+    secrets, not user passwords. New data uses HKDF above. This v1 derivation
+    remains solely so existing enrolled accounts and unused recovery codes keep
+    working after the upgrade.
+    """
+    # Compatibility-only: preserve the exact v1 key bytes for existing MFA records.
+    # New data uses HKDF; remove this once a separate migration converts all v1 records.
+    # codeql[py/weak-sensitive-data-hashing]
+
+    return hashlib.sha256(_LEGACY_KDF_PREFIX + purpose + b"|" + material.encode("utf-8")).digest()
 
 
 def recovery_key(material: str) -> bytes:
+    """Return the current key for newly generated recovery-code hashes."""
     return _derive(material, b"recovery")
 
 
+def recovery_keys(material: str) -> tuple[bytes, ...]:
+    """Return current and legacy keys so previously issued recovery codes still work."""
+    return (recovery_key(material), _legacy_derive(material, b"recovery"))
+
+
+def _fernet_for_key(key: bytes) -> Fernet:
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
 def _fernet(material: str) -> Fernet:
-    return Fernet(base64.urlsafe_b64encode(_derive(material, b"secret")))
+    return _fernet_for_key(_derive(material, b"secret"))
+
+
+def _legacy_fernet(material: str) -> Fernet:
+    return _fernet_for_key(_legacy_derive(material, b"secret"))
 
 
 def encrypt_secret(secret: str, material: str) -> str:
-    return _fernet(material).encrypt(secret.encode("ascii")).decode("ascii")
+    """Encrypt with the versioned v2 key derivation."""
+    token = _fernet(material).encrypt(secret.encode("ascii")).decode("ascii")
+    return _SECRET_TOKEN_V2_PREFIX + token
 
 
 def decrypt_secret(token: str, material: str) -> str | None:
+    """Decrypt v2 tokens and retain read compatibility with unprefixed v1 tokens."""
+    value = str(token or "")
     try:
-        return _fernet(material).decrypt(str(token).encode("ascii")).decode("ascii")
-    except (InvalidToken, ValueError):
+        if value.startswith(_SECRET_TOKEN_V2_PREFIX):
+            cipher = _fernet(material)
+            value = value[len(_SECRET_TOKEN_V2_PREFIX):]
+        else:
+            cipher = _legacy_fernet(material)
+        return cipher.decrypt(value.encode("ascii")).decode("ascii")
+    except (InvalidToken, ValueError, TypeError):
         return None

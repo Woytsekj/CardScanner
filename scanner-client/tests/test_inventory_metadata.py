@@ -469,5 +469,69 @@ class ScannerMetadataTests(unittest.TestCase):
             ],
         )
 
+
+    def test_debug_logger_redacts_credentials_from_stdout_history_and_callback(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        old_debug = self.eng.DEBUG_MODE
+        old_callback = self.eng._DEBUG_CALLBACK
+        callback_messages = []
+        stream = StringIO()
+        try:
+            self.eng.set_debug_mode(True, callback=callback_messages.append)
+            with redirect_stdout(stream):
+                self.eng.debug_event(
+                    "login failed: password=SUPER-SECRET; "
+                    "csrf_token=CSRF-VALUE; mfa_code=123456; "
+                    "Authorization: Bearer API-TOKEN"
+                )
+
+            combined = "\n".join([
+                stream.getvalue(),
+                *self.eng.get_debug_history(),
+                *callback_messages,
+            ])
+            for secret in (
+                "SUPER-SECRET", "CSRF-VALUE", "123456", "API-TOKEN"
+            ):
+                self.assertNotIn(secret, combined)
+            self.assertIn("password=<redacted>", combined)
+            self.assertIn("csrf_token=<redacted>", combined)
+        finally:
+            self.eng.set_debug_mode(old_debug, old_callback)
+
+    def test_login_transport_exception_is_not_copied_to_debug_logs(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = b'<meta name="csrf-token" content="SAFE-CSRF">'
+        password = "PASSWORD-THAT-MUST-NOT-BE-LOGGED"
+        old_debug = self.eng.DEBUG_MODE
+        old_callback = self.eng._DEBUG_CALLBACK
+        stream = StringIO()
+        try:
+            self.eng.set_debug_mode(True)
+            with (
+                patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page),
+                patch.object(
+                    self.eng.SERVER_SESSION, "post",
+                    side_effect=RuntimeError(f"transport error password={password}"),
+                ),
+                redirect_stdout(stream),
+            ):
+                result = self.eng.login_to_server("alice", password)
+
+            trace = "\n".join([stream.getvalue(), *self.eng.get_debug_history()])
+            self.assertNotIn(password, trace)
+            self.assertNotIn(password, result["error"])
+            self.assertIn("password=<redacted>", result["error"])
+        finally:
+            self.eng.set_debug_mode(old_debug, old_callback)
+
+
 if __name__ == "__main__":
     unittest.main()

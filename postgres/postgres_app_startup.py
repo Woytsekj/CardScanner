@@ -46,6 +46,21 @@ def initialize_postgres_worker() -> dict[str, object]:
 
         applied = run_migrations()
 
+        # The worker pool and guarded database target are now ready. The
+        # migration uses compare-and-swap updates so concurrent workers cannot
+        # overwrite a secret changed by another worker.
+        import app as cardscanner_app
+
+        from postgres.postgres_app_db import connect_app_database
+
+        app_conn = connect_app_database(expected_database=expected)
+        try:
+            mfa_upgrade = cardscanner_app.migrate_legacy_mfa_data(
+                conn=app_conn, users_table="app.users"
+            )
+        finally:
+            app_conn.close()
+
         with connection() as conn:
             rows = conn.execute(
                 """
@@ -68,6 +83,7 @@ def initialize_postgres_worker() -> dict[str, object]:
             "database": actual,
             "schemas": sorted(schemas),
             "applied_migrations": applied,
+            "mfa_upgrade": mfa_upgrade,
         }
 
     except BaseException:

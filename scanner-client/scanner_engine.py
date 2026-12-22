@@ -107,6 +107,9 @@ SESSION_AUTHENTICATED = False
 DEBUG_MODE = os.environ.get("MTG_SCANNER_DEBUG", "0").strip().lower() in {"1", "true", "yes", "on"}
 _DEBUG_CALLBACK = None
 _DEBUG_HISTORY = []
+_DEBUG_SECRET_FIELD_PATTERN = re.compile(
+    r'''(?i)(\b(?:password|passwd|passphrase|csrf(?:[_-]?token)?|mfa[_-]?code|otp|totp|token|secret|authorization|cookie|set-cookie|api[_-]?key)\b\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&]+)'''
+)
 
 
 def set_debug_mode(enabled: bool, callback=None) -> None:
@@ -133,11 +136,25 @@ def _safe_debug_url(value: str) -> str:
         return "<unavailable>"
 
 
+def _redact_debug_message(message: str) -> str:
+    """Remove common credential fields before diagnostics reach any output sink."""
+    value = str(message or "").replace("\\n", " ").replace("\\r", " ")
+    value = value.replace("\n", " ").replace("\r", " ").strip()
+    value = _DEBUG_SECRET_FIELD_PATTERN.sub(r"\1<redacted>", value)
+    value = re.sub(r"(?i)\bBearer\s+\S+", "Bearer <redacted>", value)
+    return value[:2000]
+
+
+def _safe_exception_message(exc: Exception) -> str:
+    """Return a user-facing exception message with credential fields redacted."""
+    return _redact_debug_message(str(exc)) or type(exc).__name__
+
+
 def debug_event(message: str) -> None:
     """Write opt-in diagnostic details without secrets or authentication values."""
     if not DEBUG_MODE:
         return
-    safe_message = str(message or "").replace("\\n", " ").strip()
+    safe_message = _redact_debug_message(message)
     line = f"[DEBUG] {safe_message}"
     _DEBUG_HISTORY.append(safe_message)
     if len(_DEBUG_HISTORY) > 500:
@@ -301,7 +318,7 @@ def server_request(method: str, path: str, **kwargs):
         )
         _debug_response(f"API {method.upper()} {path}", response)
     except Exception as exc:
-        debug_event(f"API {method.upper()} {path} raised {type(exc).__name__}: {exc}")
+        debug_event(f"API {method.upper()} {path} raised {type(exc).__name__}")
         raise
     if response.status_code == 401:
         clear_server_session()
@@ -406,9 +423,9 @@ def login_to_server(username: str, password: str, mfa_code: str = "") -> dict:
             raise RuntimeError(detail)
         return _finish_server_login(username, headers)
     except Exception as exc:
-        debug_event(f"Login failed: {type(exc).__name__}: {exc}")
+        debug_event(f"Login failed: {type(exc).__name__}")
         clear_server_session()
-        return {"success": False, "error": str(exc)}
+        return {"success": False, "error": _safe_exception_message(exc)}
 
 
 def submit_mfa_code(code: str) -> dict:
@@ -436,9 +453,9 @@ def submit_mfa_code(code: str) -> dict:
             raise RuntimeError(_login_page_error(result) or "That code was not accepted.")
         return _finish_server_login(username, headers)
     except Exception as exc:
-        debug_event(f"Two-step sign-in failed: {type(exc).__name__}: {exc}")
+        debug_event(f"Two-step sign-in failed: {type(exc).__name__}")
         clear_server_session()
-        return {"success": False, "error": str(exc)}
+        return {"success": False, "error": _safe_exception_message(exc)}
 
 
 def _finish_server_login(username: str, headers: dict) -> dict:
@@ -534,9 +551,9 @@ def restore_server_session() -> dict:
         _persist_server_session()
         return {"success": True, "username": SESSION_USERNAME}
     except Exception as exc:
-        debug_event(f"Saved session validation failed: {type(exc).__name__}: {exc}")
+        debug_event(f"Saved session validation failed: {type(exc).__name__}")
         clear_server_session()
-        return {"success": False, "error": str(exc)}
+        return {"success": False, "error": _safe_exception_message(exc)}
 
 
 def configure_server_url(value: str, *, restore_session: bool = True) -> dict:
@@ -1792,7 +1809,7 @@ def _read_split_face_title(bgr_card_crop, current_best):
             raw_parts = reader.readtext(rotated, detail=0)
         except Exception as exc:
             debug_event(
-                f"Split-face OCR {direction} failed: {type(exc).__name__}: {exc}"
+                f"Split-face OCR {direction} failed: {type(exc).__name__}"
             )
             continue
 
@@ -1814,7 +1831,7 @@ def _read_split_face_title(bgr_card_crop, current_best):
                     text, all_card_names, scorer=fuzz.WRatio, limit=4
                 )
             except Exception as exc:
-                debug_event(f"Split-face OCR matching failed: {exc}")
+                debug_event(f"Split-face OCR matching failed: {type(exc).__name__}")
                 continue
 
             for matched_name, score, *_rest in matches:
@@ -1880,7 +1897,7 @@ def _read_best_title(bgr_card_crop):
                 str(part) for part in raw_parts if str(part).strip()
             ))
         except Exception as exc:
-            debug_event(f"Title OCR {label} failed: {type(exc).__name__}: {exc}")
+            debug_event(f"Title OCR {label} failed: {type(exc).__name__}")
             continue
 
         if not text:
