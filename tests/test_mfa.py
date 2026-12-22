@@ -72,6 +72,35 @@ class TotpModuleTests(unittest.TestCase):
         self.assertEqual(mfa.decrypt_secret(token, "key-one"), secret)
         self.assertIsNone(mfa.decrypt_secret(token, "key-two"))
 
+    def test_v1_secret_ciphertexts_remain_readable_after_kdf_upgrade(self):
+        secret = mfa.new_secret()
+        legacy_token = mfa._legacy_fernet("old-deployment-key").encrypt(
+            secret.encode("ascii")
+        ).decode("ascii")
+        self.assertEqual(
+            mfa.decrypt_secret(legacy_token, "old-deployment-key"), secret
+        )
+
+        current_token = mfa.encrypt_secret(secret, "old-deployment-key")
+        self.assertTrue(current_token.startswith(mfa._SECRET_TOKEN_V2_PREFIX))
+        self.assertEqual(
+            mfa.decrypt_secret(current_token, "old-deployment-key"), secret
+        )
+
+    def test_v1_recovery_codes_remain_valid_after_kdf_upgrade(self):
+        material = "old-deployment-key"
+        codes = mfa.new_recovery_codes()
+        legacy_key = mfa._legacy_derive(material, b"recovery")
+        legacy_hashes = [mfa.hash_recovery_code(code, legacy_key) for code in codes]
+
+        remaining = mfa.use_recovery_code(
+            codes[3], legacy_hashes, mfa.recovery_keys(material)
+        )
+        self.assertEqual(len(remaining), len(codes) - 1)
+        self.assertIsNone(
+            mfa.use_recovery_code(codes[3], remaining, mfa.recovery_keys(material))
+        )
+
 
 class TwoStepLoginTests(unittest.TestCase):
     def setUp(self) -> None:
