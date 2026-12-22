@@ -3,9 +3,27 @@ FROM postgres:17-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 tzdata age \
-    && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    test "$(dpkg --print-architecture)" = "amd64"; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates curl findutils python3 tar tzdata; \
+    curl -fsSL --retry 3 --retry-delay 2 \
+        "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz" \
+        -o /tmp/age.tar.gz; \
+    echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  /tmp/age.tar.gz" \
+        | sha256sum -c -; \
+    mkdir -p /tmp/age-unpack; \
+    tar -xzf /tmp/age.tar.gz -C /tmp/age-unpack; \
+    age_bin="$(find /tmp/age-unpack -type f -name age -print -quit)"; \
+    keygen_bin="$(find /tmp/age-unpack -type f -name age-keygen -print -quit)"; \
+    test -n "$age_bin"; \
+    test -n "$keygen_bin"; \
+    install -m 0755 "$age_bin" /usr/local/bin/age; \
+    install -m 0755 "$keygen_bin" /usr/local/bin/age-keygen; \
+    age --version; \
+    age-keygen --version; \
+    rm -rf /tmp/age.tar.gz /tmp/age-unpack /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY backup_database.py ./

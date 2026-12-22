@@ -49,5 +49,8 @@ services:
 
 networks:
   isolated:
-    # No route to the host network or the internet.
+    # Pin the bridge subnet so Docker cannot auto-assign an address overlapping a LAN/VLAN.
     internal: true
+    ipam:
+      config:
+        - subnet: 10.252.0.0/24

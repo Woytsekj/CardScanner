@@ -44,6 +44,9 @@ Backups can be encrypted with [age](https://age-encryption.org) using **public-k
 - The backup host is given only **public** recipient keys (`BACKUP_AGE_RECIPIENTS`). It can write backups but cannot read them, so a stolen NAS or a compromised backup container exposes nothing from past backups.
 - The matching **private** key stays offline and is needed only to verify or restore.
 - `age` is an open, tiny tool. Any backup can be opened without CardScanner: `age -d -i /offline/key.agekey -o backup.dump cardscanner_postgres_X.dump.age`.
+- The backup image pins age **1.4.0** and verifies the upstream Linux AMD64 archive checksum before installing it. The current backup image supports AMD64 only.
+- age 1.4.0 key generation defaults to hybrid post-quantum ML-KEM-768 + X25519 recipients (`age1pq1...`). Classic X25519 recipients remain supported for existing keys.
+- A single backup recipient list must contain only one recipient family: all classic or all post-quantum. Do not mix classic and post-quantum recipients in `BACKUP_AGE_RECIPIENTS` or its file.
 - The readable dump is staged on the container's local temporary storage (`BACKUP_STAGING_DIR`, default the system temp folder) and is never written to the backup share. Staging folders are private and removed after each run.
 
 ### Create a key pair
@@ -60,7 +63,7 @@ It prints a line `BACKUP_AGE_RECIPIENTS=age1...`; put **that** in `.env`. The fi
 
 1. Copy the private key to at least **two** offline places (a password-manager attachment, an encrypted USB drive in a safe, a printed copy). Never store it on the backup host, the NAS, in the backup folder, or in Git. The repository ignores `*.agekey`, `*.age` and `*.dump`, and a test fails if key material is ever committed.
 2. Set `BACKUP_REQUIRE_ENCRYPTION=1` so a missing or mistyped recipient stops the backup instead of silently writing a plaintext one.
-3. Several recipients may be listed (comma-separated, or one per line in `BACKUP_AGE_RECIPIENTS_FILE`). Any one matching private key can decrypt. Use this for a second custodian or for key rotation.
+3. Several recipients from the same recipient family may be listed (comma-separated, or one per line in `BACKUP_AGE_RECIPIENTS_FILE`). Any one matching private key can decrypt. Use this for a second custodian or for key rotation.
 
 ### Rotating or losing the key
 
