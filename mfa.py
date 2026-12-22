@@ -154,7 +154,10 @@ def _legacy_derive(material: str, purpose: bytes) -> bytes:
     remains solely so existing enrolled accounts and unused recovery codes keep
     working after the upgrade.
     """
+    # This is only the compatibility KDF for old ciphertexts and recovery hashes.
+    # New MFA keys use HKDF; preserve these exact bytes until legacy data is migrated.
     # codeql[py/weak-sensitive-data-hashing]
+
     return hashlib.sha256(
         _LEGACY_KDF_PREFIX + purpose + b"|" + material.encode("utf-8")
     ).digest()
