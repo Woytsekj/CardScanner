@@ -20,7 +20,7 @@ def set_inventory_finish_counts(
     finish classification.
     """
     lock_key = f"inventory-counts|mtg|{scryfall_id}|{owner}"
-    conn = connect_app_database(expected_database="cardscanner_dev")
+    conn = connect_app_database()
 
     try:
         # Serialize updates even when the requested finish row does not exist.

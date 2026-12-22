@@ -18,7 +18,7 @@ def _redirect(message: str):
 
 
 def _run(operation, *, lock: bool = False):
-    conn = connect_app_database(expected_database="cardscanner_dev")
+    conn = connect_app_database()
     try:
         if lock:
             conn.execute(
