@@ -108,9 +108,9 @@ DEBUG_MODE = os.environ.get("MTG_SCANNER_DEBUG", "0").strip().lower() in {"1", "
 _DEBUG_CALLBACK = None
 _DEBUG_HISTORY = []
 _DEBUG_SECRET_FIELD_PATTERN = re.compile(
-    r"(?i)(\\b(?:password|passwd|passphrase|csrf(?:[_-]?token)?|mfa[_-]?code|"
-    r"otp|totp|token|secret|authorization|cookie|set-cookie|api[_-]?key)\\b"
-    r"\\s*[:=]\\s*)([^\\s,;&]+)"
+    r"(?i)(\b(?:password|passwd|passphrase|csrf(?:[_-]?token)?|mfa[_-]?code|"
+    r"otp|totp|token|secret|authorization|cookie|set-cookie|api[_-]?key)\b"
+    r"\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&]+)"
 )
 
 
@@ -142,8 +142,8 @@ def _redact_debug_message(message: str) -> str:
     """Remove common credential fields before diagnostics reach any output sink."""
     value = str(message or "").replace("\\n", " ").replace("\\r", " ")
     value = value.replace("\n", " ").replace("\r", " ").strip()
-    value = _DEBUG_SECRET_FIELD_PATTERN.sub(r"\\1<redacted>", value)
-    value = re.sub(r"(?i)\\bBearer\\s+\\S+", "Bearer <redacted>", value)
+    value = _DEBUG_SECRET_FIELD_PATTERN.sub(r"\1<redacted>", value)
+    value = re.sub(r"(?i)\bBearer\s+\S+", "Bearer <redacted>", value)
     return value[:2000]
 
 
