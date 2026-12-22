@@ -19,10 +19,14 @@ import shutil
 import subprocess
 from pathlib import Path
 
-RECIPIENT_PATTERN = re.compile(r"^age1[02-9ac-hj-np-z]{58}$")
+# Classic X25519 recipients are 62 characters; hybrid ML-KEM-768 +
+# X25519 recipients are 1,959 characters.
+RECIPIENT_PATTERN = re.compile(
+    r"^age1(?:[02-9ac-hj-np-z]{58}|pq1[02-9ac-hj-np-z]{1952})$"
+)
 # Anything that looks like key material is scrubbed from error text.
 _SECRET_PATTERNS = (
-    re.compile(r"AGE-SECRET-KEY-1[0-9A-Z]{20,}"),
+    re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{20,}"),
     re.compile(r"(postgres(?:ql)?://[^:/\s@]+:)[^@\s]+(@)"),
     re.compile(r"(?i)(password|passwd|pwd|pgpassword)(\s*[=:]\s*)\S+"),
 )
@@ -84,6 +88,16 @@ def parse_recipients(inline: str = "", file_path: str = "") -> list[str]:
     for item in items:
         if item not in seen:
             seen.append(item)
+
+    recipient_kinds = {
+        "post-quantum" if item.startswith("age1pq1") else "classic"
+        for item in seen
+    }
+    if len(recipient_kinds) > 1:
+        raise BackupEncryptionError(
+            "Classic and post-quantum age recipients cannot be mixed in one backup"
+        )
+
     return seen
 
 
@@ -177,7 +191,16 @@ def generate_keypair(output: str | Path, *, forbidden_dirs: tuple[Path, ...] = (
         raise BackupEncryptionError("Refusing to create the private key inside a Git repository; choose a folder outside it")
     result = _run([_tool("age-keygen"), "--output", str(target)])
     os.chmod(target, 0o600)
-    match = re.search(r"age1[02-9ac-hj-np-z]{58}", (result.stderr or "") + (result.stdout or ""))
-    if not match:
-        raise BackupEncryptionError("age-keygen did not report a public key")
-    return match.group(0)
+    output = "\n".join((result.stderr or "", result.stdout or ""))
+    recipient = next(
+        (
+            token
+            for line in output.splitlines()
+            for token in line.strip().split()
+            if RECIPIENT_PATTERN.fullmatch(token)
+        ),
+        None,
+    )
+    if recipient is None:
+        raise BackupEncryptionError("age-keygen did not report a supported public recipient")
+    return recipient

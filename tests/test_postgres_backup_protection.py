@@ -529,13 +529,51 @@ class ConsistencyAndRedactionTests(BackupTestCase):
         self.assertNotIn("hunter2", str(caught.exception))
 
 
+class PostQuantumRecipientTests(unittest.TestCase):
+    def test_parser_accepts_classic_and_hybrid_native_recipients(self):
+        classic = "age1" + "q" * 58
+        hybrid = "age1pq1" + "q" * 1952
+
+        self.assertEqual(enc.parse_recipients(classic), [classic])
+        self.assertEqual(enc.parse_recipients(hybrid), [hybrid])
+        self.assertEqual(len(hybrid), 1959)
+
+    def test_parser_rejects_malformed_hybrid_recipients(self):
+        invalid = (
+            "age1pq1" + "q" * 1951,  # truncated
+            "age1pq1" + "i" * 1952,  # invalid Bech32 character
+        )
+        for recipient in invalid:
+            with self.subTest(length=len(recipient)):
+                with self.assertRaises(enc.BackupEncryptionError):
+                    enc.parse_recipients(recipient)
+
+    def test_parser_rejects_mixed_classic_and_hybrid_recipients(self):
+        classic = "age1" + "q" * 58
+        hybrid = "age1pq1" + "q" * 1952
+
+        with self.assertRaisesRegex(enc.BackupEncryptionError, "cannot be mixed"):
+            enc.parse_recipients(classic + " " + hybrid)
+
+    def test_post_quantum_private_identity_is_redacted(self):
+        # Construct the test identity dynamically so no key-like value is
+        # committed into the repository.
+        identity = "AGE-SECRET-KEY-PQ-1" + "A" * 100
+        cleaned = enc.redact("key=" + identity)
+
+        self.assertNotIn(identity, cleaned)
+        self.assertNotIn("AGE-SECRET-KEY-PQ-1", cleaned)
+        self.assertIn("[redacted-age-key]", cleaned)
+
+
 class RepositoryHygieneTests(unittest.TestCase):
     # A real age secret key is the prefix plus 58 characters; source code that merely
     # mentions the prefix (for example to redact it) must not trip the scan.
-    KEY = __import__("re").compile(r"AGE-SECRET-KEY-1[0-9A-Z]{50,}")
+    KEY = __import__("re").compile(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{20,}")
 
     def test_the_scan_pattern_matches_a_real_looking_key_but_not_prose(self):
         self.assertTrue(self.KEY.search("AGE-SECRET-KEY-1" + "Q" * 58))
+        self.assertTrue(self.KEY.search("AGE-SECRET-KEY-PQ-1" + "Q" * 100))
         self.assertFalse(self.KEY.search("redacts AGE-SECRET-KEY-1[0-9A-Z]{20,} patterns"))
         self.assertFalse(self.KEY.search("AGE-SECRET-KEY-1"))
 
@@ -556,6 +594,13 @@ class RepositoryHygieneTests(unittest.TestCase):
             if self.KEY.search(text) and not name.startswith("tests/"):
                 offenders.append(name)
         self.assertEqual(offenders, [])
+
+    def test_restore_verification_network_uses_a_fixed_internal_subnet(self):
+        compose = (ROOT / "postgres/docker-compose.restore-test.yml").read_text(encoding="utf-8")
+        network_section = compose.split("\nnetworks:\n", 1)[1]
+        self.assertIn("  isolated:\n", network_section)
+        self.assertIn("    internal: true\n", network_section)
+        self.assertIn("        - subnet: 10.252.0.0/24\n", network_section)
 
     def test_key_and_backup_file_types_are_ignored_by_git(self):
         ignored = (ROOT / ".gitignore").read_text(encoding="utf-8")
