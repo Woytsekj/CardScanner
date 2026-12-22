@@ -24,7 +24,7 @@ def move_inventory_quantity(
     the write-serialization provided by SQLite's BEGIN IMMEDIATE. Source and
     compatible destination rows are also locked explicitly.
     """
-    conn = connect_app_database(expected_database="cardscanner_dev")
+    conn = connect_app_database()
 
     try:
         conn.execute(
