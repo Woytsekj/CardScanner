@@ -1,4 +1,12 @@
 {
   "_comment": "Time-limited exceptions for security scans. See docs/SECURITY_SCANNING.md. Each entry needs id, tool (pip-audit or trivy), owner, justification, and review_by (YYYY-MM-DD, at most 90 days ahead). Expired entries stop suppressing the finding and fail CI.",
-  "exceptions": []
+  "exceptions": [
+    {
+      "id": "GHSA-rr9w-vmjp-9cg9",
+      "tool": "pip-audit",
+      "owner": "Woytsekj",
+      "justification": "Pillow's ImageMath integer divide/modulo can SIGFPE on crafted mode-I TIFF pixels when the application invokes ImageMath with a -1 divisor. CardScanner uses Pillow for image decoding, RGB conversion, and perceptual hashing, but repository code does not import or call PIL.ImageMath. GitHub's reviewed advisory lists no patched PyPI version as of 2026-12-22. Reassess promptly and remove this exception once a fixed Pillow release is available and adopted.",
+      "review_by": "2027-01-21"
+    }
+  ]
 }
