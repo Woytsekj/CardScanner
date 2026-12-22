@@ -988,7 +988,7 @@ def _audit_target_for(username: str) -> str:
 def _account_state_fingerprint(value) -> str:
     """Keyed in-memory comparison token for sensitive account state; never persisted."""
     payload = str(value or "").encode("utf-8")
-    return hashlib.blake2b(payload, key=_audit_key(), digest_size=32).hexdigest()
+    return audit.keyed_hmac_sha256(_audit_key(), payload)
 
 
 def _account_snapshot(username: str) -> dict | None:
