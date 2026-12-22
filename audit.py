@@ -104,12 +104,18 @@ def key_id(key: bytes) -> str:
     return hashlib.sha256(b"id:" + key).hexdigest()[:8]
 
 
+def keyed_hmac_sha256(key: bytes, value: bytes) -> str:
+    """Return a keyed SHA-256 digest for pseudonyms and transient fingerprints."""
+    digest = crypto_hmac.HMAC(key, hashes.SHA256())
+    digest.update(value)
+    return digest.finalize().hex()
+
+
 def fingerprint(key: bytes, name: str) -> str:
     """Stable, non-reversible stand-in for an unknown username."""
     # Keep the same HMAC-SHA256 output so historical pseudonyms remain linkable.
-    digest = crypto_hmac.HMAC(key, hashes.SHA256())
-    digest.update(b"unknown-user:" + name.strip().lower().encode("utf-8"))
-    return "unknown:" + digest.finalize().hex()[:10]
+    message = b"unknown-user:" + name.strip().lower().encode("utf-8")
+    return "unknown:" + keyed_hmac_sha256(key, message)[:10]
 
 
 def clean_details(details: dict | None) -> str:
