@@ -3693,13 +3693,6 @@ def migrate_legacy_mfa_data(conn=None, users_table: str | None = None) -> dict[s
         if owns_connection:
             conn.close()
 
-    app.logger.info(
-        "MFA upgrade: TOTP migrated=%d unresolved=%d remaining=%d; "
-        "empty recovery sets upgraded=%d; legacy recovery sets awaiting replacement=%d; concurrent skips=%d",
-        stats["secrets_migrated"], stats["secrets_unresolved"],
-        stats["secrets_legacy_remaining"], stats["empty_recovery_sets_upgraded"],
-        stats["recovery_sets_legacy_remaining"], stats["concurrent_skips"],
-    )
     return stats
 
 
