@@ -3625,7 +3625,7 @@ def mfa_check_code(state: dict, code: str) -> bool:
     username = state["username"]
     if mfa.looks_like_recovery_code(code):
         remaining = mfa.use_recovery_code(
-            code, state["recovery"], mfa.recovery_key(_mfa_material())
+            code, state["recovery"], mfa.recovery_keys(_mfa_material())
         )
         if remaining is None:
             return False
