@@ -985,8 +985,10 @@ def _audit_target_for(username: str) -> str:
     return audit.fingerprint(_audit_key(), name)
 
 
-def _sha(value) -> str:
-    return hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()
+def _account_state_fingerprint(value) -> str:
+    """Keyed in-memory comparison token for sensitive account state; never persisted."""
+    payload = str(value or "").encode("utf-8")
+    return hashlib.blake2b(payload, key=_audit_key(), digest_size=32).hexdigest()
 
 
 def _account_snapshot(username: str) -> dict | None:
@@ -1015,9 +1017,9 @@ def _account_snapshot(username: str) -> dict | None:
         "role": str(row["role"] or "").lower(),
         "manager": str(row["manager_username"] or ""),
         "person_id": row["person_id"],
-        "pw": _sha(row["password_hash"]),
+        "pw": _account_state_fingerprint(row["password_hash"]),
         "mfa": bool(row["mfa_enabled"]),
-        "recovery": _sha(row["mfa_recovery"]),
+        "recovery": _account_state_fingerprint(row["mfa_recovery"]),
         "sv": _row_int(row, "session_version", 1),
         "public": None if row["is_public"] is None else bool(row["is_public"]),
     }
