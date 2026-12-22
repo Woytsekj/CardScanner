@@ -470,6 +470,7 @@ def _ensure_people_and_auth(conn: sqlite3.Connection) -> None:
         "ALTER TABLE users ADD COLUMN mfa_enabled INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE users ADD COLUMN mfa_secret TEXT",
         "ALTER TABLE users ADD COLUMN mfa_recovery TEXT",
+        "ALTER TABLE users ADD COLUMN mfa_recovery_version INTEGER NOT NULL DEFAULT 1",
         "ALTER TABLE users ADD COLUMN mfa_last_counter INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE users ADD COLUMN mfa_enabled_at TEXT",
         "ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1",
@@ -3447,6 +3448,10 @@ def _mfa_material() -> str:
     return material
 
 
+MFA_RECOVERY_VERSION_LEGACY = 1
+MFA_RECOVERY_VERSION_CURRENT = 2
+
+
 def _mfa_flag(row) -> bool:
     try:
         return bool(row["mfa_enabled"])
@@ -3559,7 +3564,7 @@ def mfa_load(username: str) -> dict | None:
     conn = _account_connection()
     try:
         row = conn.execute(
-            f"SELECT username, mfa_enabled, mfa_secret, mfa_recovery, mfa_last_counter "
+            f"SELECT username, mfa_enabled, mfa_secret, mfa_recovery, mfa_recovery_version, mfa_last_counter "
             f"FROM {_account_table('users')} WHERE lower(username)=lower(?)",
             (username,),
         ).fetchone()
@@ -3578,6 +3583,7 @@ def mfa_load(username: str) -> dict | None:
         "secret": secret,
         "recovery": recovery if isinstance(recovery, list) else [],
         "recovery_raw": row["mfa_recovery"] or "",
+        "recovery_version": int(row["mfa_recovery_version"] or 1),
         "last_counter": int(row["mfa_last_counter"] or 0),
     }
 
@@ -3592,14 +3598,118 @@ def _mfa_update(sql: str, params: tuple) -> int:
         conn.close()
 
 
+def migrate_legacy_mfa_data() -> dict[str, int]:
+    """Upgrade decryptable v1 TOTP ciphertexts and retire empty legacy recovery sets.
+
+    Recovery-code hashes cannot be re-keyed without the original one-time codes.
+    Non-empty v1 sets are therefore marked for user-initiated replacement; new
+    enrollments and replacements are stored as version 2.
+    """
+    table = _account_table("users")
+    prefix = mfa._SECRET_TOKEN_V2_PREFIX
+    stats = {
+        "secrets_migrated": 0,
+        "secrets_unresolved": 0,
+        "empty_recovery_sets_upgraded": 0,
+        "concurrent_skips": 0,
+        "secrets_legacy_remaining": 0,
+        "recovery_sets_legacy_remaining": 0,
+    }
+    material = None
+    conn = _account_connection()
+    try:
+        rows = conn.execute(
+            f"SELECT username, mfa_secret, mfa_recovery, mfa_recovery_version "
+            f"FROM {table} "
+            "WHERE (mfa_secret IS NOT NULL AND mfa_secret NOT LIKE ?) "
+            "OR COALESCE(mfa_recovery_version, ?) < ?",
+            (prefix + "%", MFA_RECOVERY_VERSION_LEGACY, MFA_RECOVERY_VERSION_CURRENT),
+        ).fetchall()
+        for row in rows:
+            old_secret = row["mfa_secret"]
+            new_secret = old_secret
+            secret_changed = False
+            if old_secret and not str(old_secret).startswith(prefix):
+                if material is None:
+                    material = _mfa_material()
+                plaintext = mfa.decrypt_secret(old_secret, material)
+                if plaintext is None:
+                    stats["secrets_unresolved"] += 1
+                else:
+                    candidate = mfa.encrypt_secret(plaintext, material)
+                    recovered = mfa.decrypt_secret(candidate, material)
+                    if recovered is not None and hmac.compare_digest(recovered, plaintext):
+                        new_secret = candidate
+                        secret_changed = True
+                    else:
+                        stats["secrets_unresolved"] += 1
+
+            old_version = int(row["mfa_recovery_version"] or MFA_RECOVERY_VERSION_LEGACY)
+            new_version = old_version
+            if old_version < MFA_RECOVERY_VERSION_CURRENT:
+                try:
+                    stored_codes = json.loads(row["mfa_recovery"] or "[]")
+                except (TypeError, ValueError):
+                    stored_codes = None
+                if isinstance(stored_codes, list) and not stored_codes:
+                    new_version = MFA_RECOVERY_VERSION_CURRENT
+
+            if new_secret != old_secret or new_version != old_version:
+                cur = conn.execute(
+                    f"UPDATE {table} SET mfa_secret=?, mfa_recovery_version=? "
+                    "WHERE username=? "
+                    "AND COALESCE(mfa_secret, '')=COALESCE(?, '') "
+                    "AND COALESCE(mfa_recovery_version, ?)=?",
+                    (new_secret, new_version, row["username"], old_secret,
+                     MFA_RECOVERY_VERSION_LEGACY, old_version),
+                )
+                if int(cur.rowcount or 0) == 1:
+                    if secret_changed:
+                        stats["secrets_migrated"] += 1
+                    if new_version != old_version:
+                        stats["empty_recovery_sets_upgraded"] += 1
+                else:
+                    stats["concurrent_skips"] += 1
+
+        conn.commit()
+        secret_rows = conn.execute(
+            f"SELECT COUNT(*) AS total FROM {table} "
+            "WHERE mfa_secret IS NOT NULL AND mfa_secret NOT LIKE ?",
+            (prefix + "%",),
+        ).fetchone()
+        recovery_rows = conn.execute(
+            f"SELECT COUNT(*) AS total FROM {table} "
+            "WHERE COALESCE(mfa_recovery_version, ?) < ?",
+            (MFA_RECOVERY_VERSION_LEGACY, MFA_RECOVERY_VERSION_CURRENT),
+        ).fetchone()
+        stats["secrets_legacy_remaining"] = int(secret_rows["total"] or 0)
+        stats["recovery_sets_legacy_remaining"] = int(recovery_rows["total"] or 0)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    app.logger.info(
+        "MFA upgrade: TOTP migrated=%d unresolved=%d remaining=%d; "
+        "empty recovery sets upgraded=%d; legacy recovery sets awaiting replacement=%d; concurrent skips=%d",
+        stats["secrets_migrated"], stats["secrets_unresolved"],
+        stats["secrets_legacy_remaining"], stats["empty_recovery_sets_upgraded"],
+        stats["recovery_sets_legacy_remaining"], stats["concurrent_skips"],
+    )
+    return stats
+
+
 def mfa_enable(username: str, secret: str, codes: list[str], counter: int) -> None:
     key = mfa.recovery_key(_mfa_material())
     hashes = json.dumps([mfa.hash_recovery_code(c, key) for c in codes])
     _mfa_update(
         f"UPDATE {_account_table('users')} SET mfa_enabled=?, mfa_secret=?, mfa_recovery=?, "
+        "mfa_recovery_version=?, "
         f"mfa_last_counter=?, mfa_enabled_at=?, session_version=session_version+1 "
         f"WHERE lower(username)=lower(?)",
-        (True, mfa.encrypt_secret(secret, _mfa_material()), hashes, int(counter),
+        (True, mfa.encrypt_secret(secret, _mfa_material()), hashes,
+         MFA_RECOVERY_VERSION_CURRENT, int(counter),
          datetime.now(timezone.utc).isoformat(), username),
     )
 
@@ -3616,9 +3726,10 @@ def mfa_disable(username: str) -> None:
 def mfa_replace_recovery(username: str, codes: list[str]) -> None:
     key = mfa.recovery_key(_mfa_material())
     _mfa_update(
-        f"UPDATE {_account_table('users')} SET mfa_recovery=?, session_version=session_version+1 "
-        f"WHERE lower(username)=lower(?)",
-        (json.dumps([mfa.hash_recovery_code(c, key) for c in codes]), username),
+        f"UPDATE {_account_table('users')} SET mfa_recovery=?, mfa_recovery_version=?, "
+        f"session_version=session_version+1 WHERE lower(username)=lower(?)",
+        (json.dumps([mfa.hash_recovery_code(c, key) for c in codes]),
+         MFA_RECOVERY_VERSION_CURRENT, username),
     )
 
 
@@ -3626,9 +3737,13 @@ def mfa_check_code(state: dict, code: str) -> bool:
     """Check a 6-digit code or a recovery code, and spend it so it works only once."""
     username = state["username"]
     if mfa.looks_like_recovery_code(code):
-        remaining = mfa.use_recovery_code(
-            code, state["recovery"], mfa.recovery_keys(_mfa_material())
+        material = _mfa_material()
+        keys = (
+            mfa.recovery_keys(material)
+            if int(state.get("recovery_version", MFA_RECOVERY_VERSION_LEGACY)) < MFA_RECOVERY_VERSION_CURRENT
+            else mfa.recovery_key(material)
         )
+        remaining = mfa.use_recovery_code(code, state["recovery"], keys)
         if remaining is None:
             return False
         # Compare-and-swap so two requests cannot spend the same code twice.
@@ -3915,13 +4030,22 @@ def _mfa_recovery_left(user) -> int:
 @login_required
 def preferences_page():
     """Show account and browser-local display preferences."""
+    user = current_user()
+    mfa_state = mfa_load(str(user["username"])) if _mfa_flag(user) else None
+    recovery_raw = str(mfa_state["recovery_raw"] or "").strip() if mfa_state else ""
+    recovery_needs_rotation = bool(
+        mfa_state
+        and int(mfa_state["recovery_version"]) < MFA_RECOVERY_VERSION_CURRENT
+        and recovery_raw not in {"", "[]", "null"}
+    )
     return render_template(
         "preferences.html",
         postgres_mode=(DATABASE_BACKEND == "postgres"),
-        collection_is_public=bool(current_user()["collection_is_public"]),
-        mfa_enabled=_mfa_flag(current_user()),
-        mfa_required=mfa_required_for(current_user()),
-        mfa_recovery_left=_mfa_recovery_left(current_user()),
+        collection_is_public=bool(user["collection_is_public"]),
+        mfa_enabled=_mfa_flag(user),
+        mfa_required=mfa_required_for(user),
+        mfa_recovery_left=_mfa_recovery_left(user),
+        mfa_recovery_needs_rotation=recovery_needs_rotation,
         message=request.args.get("message", ""),
     )
 
@@ -10748,6 +10872,7 @@ if not ADMIN_INITIAL_PASSWORD:
     app.logger.info("ADMIN_PASSWORD is empty. Existing admin users will be preserved; set it only for first-time bootstrap.")
 if DATABASE_BACKEND == "sqlite":
     migrate_db()
+    migrate_legacy_mfa_data()
 else:
     app.logger.info(
         "PostgreSQL mode selected. SQLite startup migrations are disabled; "

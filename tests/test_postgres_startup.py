@@ -60,6 +60,7 @@ class PostgreSQLStartupIntegrationTests(unittest.TestCase):
 
             self.assertEqual(result["database"], "cardscanner_dev")
             self.assertEqual(set(result["schemas"]), {"app", "catalog"})
+            self.assertIn("mfa_upgrade", result)
 
             with connection() as conn:
                 row = conn.execute(
@@ -67,6 +68,13 @@ class PostgreSQLStartupIntegrationTests(unittest.TestCase):
                 ).fetchone()
 
             self.assertEqual(row["database"], "cardscanner_dev")
+            with connection() as conn:
+                column = conn.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'app' AND table_name = 'users' "
+                    "AND column_name = 'mfa_recovery_version'"
+                ).fetchone()
+            self.assertIsNotNone(column)
         finally:
             close_pool()
 

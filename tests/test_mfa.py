@@ -330,5 +330,81 @@ class TwoStepLoginTests(unittest.TestCase):
         self.assertFalse(self.logged_in())
 
 
+    def test_legacy_mfa_data_is_migrated_and_recovery_hashes_can_be_rotated(self):
+        username = "boss"
+        material = app_module._mfa_material()
+        secret = mfa.new_secret()
+        legacy_token = mfa._legacy_fernet(material).encrypt(secret.encode("ascii")).decode("ascii")
+        old_codes = mfa.new_recovery_codes()
+        legacy_key = mfa._legacy_derive(material, b"recovery")
+        legacy_hashes = [mfa.hash_recovery_code(code, legacy_key) for code in old_codes]
+
+        conn = self.db()
+        conn.execute(
+            "UPDATE users SET mfa_enabled=1, mfa_secret=?, mfa_recovery=?, "
+            "mfa_recovery_version=1 WHERE username=?",
+            (legacy_token, json.dumps(legacy_hashes), username),
+        )
+        conn.commit()
+        conn.close()
+
+        stats = app_module.migrate_legacy_mfa_data()
+        self.assertEqual(stats["secrets_migrated"], 1)
+        self.assertEqual(stats["secrets_legacy_remaining"], 0)
+        self.assertEqual(stats["recovery_sets_legacy_remaining"], 1)
+
+        conn = self.db()
+        row = conn.execute(
+            "SELECT mfa_secret, mfa_recovery_version FROM users WHERE username=?",
+            (username,),
+        ).fetchone()
+        conn.close()
+        self.assertTrue(row["mfa_secret"].startswith(mfa._SECRET_TOKEN_V2_PREFIX))
+        self.assertEqual(mfa.decrypt_secret(row["mfa_secret"], material), secret)
+        self.assertEqual(row["mfa_recovery_version"], 1)
+
+        state = app_module.mfa_load(username)
+        self.assertEqual(state["recovery_version"], 1)
+        self.assertTrue(app_module.mfa_check_code(state, old_codes[0]))
+
+        replacement_codes = mfa.new_recovery_codes()
+        app_module.mfa_replace_recovery(username, replacement_codes)
+        upgraded = app_module.mfa_load(username)
+        self.assertEqual(upgraded["recovery_version"], 2)
+        self.assertFalse(app_module.mfa_check_code(upgraded, old_codes[1]))
+        upgraded = app_module.mfa_load(username)
+        self.assertTrue(app_module.mfa_check_code(upgraded, replacement_codes[0]))
+        self.assertFalse(app_module.mfa_check_code(app_module.mfa_load(username), replacement_codes[0]))
+
+    def test_migration_upgrades_empty_recovery_sets_and_skips_unreadable_totp(self):
+        conn = self.db()
+        conn.execute(
+            "UPDATE users SET mfa_enabled=1, mfa_secret=?, mfa_recovery='[]', "
+            "mfa_recovery_version=1 WHERE username='boss'",
+            ("not-a-valid-legacy-ciphertext",),
+        )
+        conn.commit()
+        conn.close()
+
+        stats = app_module.migrate_legacy_mfa_data()
+        self.assertEqual(stats["secrets_unresolved"], 1)
+        self.assertEqual(stats["empty_recovery_sets_upgraded"], 1)
+        self.assertEqual(stats["secrets_legacy_remaining"], 1)
+        self.assertEqual(stats["recovery_sets_legacy_remaining"], 0)
+        state = app_module.mfa_load("boss")
+        self.assertEqual(state["recovery_version"], 2)
+
+    def test_preferences_identifies_legacy_recovery_codes_for_replacement(self):
+        self.enroll("boss")
+        conn = self.db()
+        conn.execute(
+            "UPDATE users SET mfa_recovery_version=1 WHERE username='boss'"
+        )
+        conn.commit()
+        conn.close()
+        page = self.client.get("/preferences").get_data(as_text=True)
+        self.assertIn("Your recovery codes use the older key format", page)
+        self.assertIn("Replace legacy recovery codes", page)
+
 if __name__ == "__main__":
     unittest.main()
