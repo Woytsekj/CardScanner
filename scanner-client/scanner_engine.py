@@ -108,9 +108,7 @@ DEBUG_MODE = os.environ.get("MTG_SCANNER_DEBUG", "0").strip().lower() in {"1", "
 _DEBUG_CALLBACK = None
 _DEBUG_HISTORY = []
 _DEBUG_SECRET_FIELD_PATTERN = re.compile(
-    r"(?i)(\b(?:password|passwd|passphrase|csrf(?:[_-]?token)?|mfa[_-]?code|"
-    r"otp|totp|token|secret|authorization|cookie|set-cookie|api[_-]?key)\b"
-    r"\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&]+)"
+    r'''(?i)(\b(?:password|passwd|passphrase|csrf(?:[_-]?token)?|mfa[_-]?code|otp|totp|token|secret|authorization|cookie|set-cookie|api[_-]?key)\b\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&]+)'''
 )
 
 
