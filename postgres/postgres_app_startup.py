@@ -51,10 +51,15 @@ def initialize_postgres_worker() -> dict[str, object]:
         # overwrite a secret changed by another worker.
         import app as cardscanner_app
 
-        with connection() as conn:
+        from postgres.postgres_app_db import connect_app_database
+
+        app_conn = connect_app_database(expected_database=expected)
+        try:
             mfa_upgrade = cardscanner_app.migrate_legacy_mfa_data(
-                conn=conn, users_table="app.users"
+                conn=app_conn, users_table="app.users"
             )
+        finally:
+            app_conn.close()
 
         with connection() as conn:
             rows = conn.execute(
