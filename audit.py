@@ -20,6 +20,9 @@ import hmac
 import json
 import re
 import unicodedata
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hmac as crypto_hmac
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
@@ -103,8 +106,10 @@ def key_id(key: bytes) -> str:
 
 def fingerprint(key: bytes, name: str) -> str:
     """Stable, non-reversible stand-in for an unknown username."""
-    digest = hmac.new(key, b"unknown-user:" + name.strip().lower().encode("utf-8"), hashlib.sha256)
-    return "unknown:" + digest.hexdigest()[:10]
+    # Keep the same HMAC-SHA256 output so historical pseudonyms remain linkable.
+    digest = crypto_hmac.HMAC(key, hashes.SHA256())
+    digest.update(b"unknown-user:" + name.strip().lower().encode("utf-8"))
+    return "unknown:" + digest.finalize().hex()[:10]
 
 
 def clean_details(details: dict | None) -> str:
