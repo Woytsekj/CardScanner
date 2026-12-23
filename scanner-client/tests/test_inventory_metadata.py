@@ -486,6 +486,7 @@ class ScannerMetadataTests(unittest.TestCase):
 
     def test_camera_probe_selects_first_backend_that_delivers_a_frame(self):
         attempts = []
+        engine = self.eng
 
         class FakeCapture:
             def __init__(self, source, backend):
@@ -494,10 +495,10 @@ class ScannerMetadataTests(unittest.TestCase):
                 attempts.append(backend)
 
             def isOpened(self):
-                return self.backend == self.eng.cv2.CAP_MSMF
+                return self.backend == engine.cv2.CAP_MSMF
 
             def read(self):
-                return True, self.eng.np.zeros((4, 4, 3), dtype=self.eng.np.uint8)
+                return True, engine.np.zeros((4, 4, 3), dtype=engine.np.uint8)
 
             def getBackendName(self):
                 return "Media Foundation"
@@ -522,6 +523,7 @@ class ScannerMetadataTests(unittest.TestCase):
 
     def test_open_camera_reuses_the_backend_that_successfully_probed(self):
         attempts = []
+        engine = self.eng
 
         class FakeCapture:
             def __init__(self, source, backend):
@@ -529,7 +531,7 @@ class ScannerMetadataTests(unittest.TestCase):
                 self.backend = backend
 
             def isOpened(self):
-                return self.backend == self.eng.cv2.CAP_MSMF
+                return self.backend == engine.cv2.CAP_MSMF
 
             def release(self):
                 pass
