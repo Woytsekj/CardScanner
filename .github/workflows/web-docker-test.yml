@@ -31,6 +31,7 @@ jobs:
           node --check static/price-history.js
           node --check static/analytics.js
           node --check static/inventory-context-menu.js
+          node --check static/deck-card-inspector.js
 
       - name: Set up Python for regression tests
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
