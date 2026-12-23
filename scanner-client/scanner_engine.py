@@ -7,6 +7,7 @@ import sqlite3
 import json
 import html
 import os
+import platform
 import easyocr
 import re
 import numpy as np
@@ -28,8 +29,18 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # Source checkouts keep their historic data files beside scanner_engine.py.
 # Packaged launchers (including the AppImage) can override this with a writable
 # per-user directory so mutable data is never written into a read-only mount.
+def _default_scanner_data_dir():
+    """Return a writable per-user directory on Windows and the legacy Linux path."""
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA") or os.path.join(
+            os.path.expanduser("~"), "AppData", "Local"
+        )
+        return os.path.join(local_app_data, "CardScanner")
+    return SCRIPT_DIR
+
+
 DATA_DIR = os.path.abspath(os.path.expanduser(
-    os.environ.get("MTG_SCANNER_DATA_DIR", SCRIPT_DIR)
+    os.environ.get("MTG_SCANNER_DATA_DIR") or _default_scanner_data_dir()
 ))
 os.makedirs(DATA_DIR, exist_ok=True)
 
@@ -63,12 +74,14 @@ _DATA_SYNC_LOCK = threading.Lock()
 # Desktop account sessions reuse CardScanner's normal account/collection checks.
 # The password is never persisted; only the signed Flask cookie and CSRF token
 # are stored in a private local file.
-SESSION_BASE_FILE = os.path.expanduser(
-    os.environ.get(
-        "MTG_SCANNER_SESSION_FILE",
-        "~/.local/share/cardscanner-desktop/scanner_session.json",
-    )
+_default_session_file = (
+    os.path.join(DATA_DIR, "scanner_session.json")
+    if os.name == "nt"
+    else "~/.local/share/cardscanner-desktop/scanner_session.json"
 )
+SESSION_BASE_FILE = os.path.abspath(os.path.expanduser(
+    os.environ.get("MTG_SCANNER_SESSION_FILE") or _default_session_file
+))
 
 
 def _normalize_server_url(value: str) -> str:
@@ -637,9 +650,68 @@ def _normalize_camera_source(source=None):
     return int(value) if value.isdigit() else value
 
 
+CAMERA_BACKEND_OVERRIDES = {}
+
+
+def camera_backend_candidates():
+    """Return OpenCV capture backends in a platform-appropriate preference order."""
+    system = platform.system().casefold()
+    if system == "windows":
+        names = ("CAP_DSHOW", "CAP_MSMF", "CAP_ANY")
+    elif system == "darwin":
+        names = ("CAP_AVFOUNDATION", "CAP_ANY")
+    else:
+        names = ("CAP_V4L2", "CAP_ANY")
+
+    backends = []
+    for name in names:
+        backend = getattr(cv2, name, None)
+        if backend is not None and backend not in backends:
+            backends.append(backend)
+    return backends or [getattr(cv2, "CAP_ANY", 0)]
+
+
+def probe_camera_source(source):
+    """Find and remember a backend that can actually deliver a frame from a camera."""
+    normalized = _normalize_camera_source(source)
+    source_key = str(normalized)
+    for backend in camera_backend_candidates():
+        capture = cv2.VideoCapture(normalized, backend)
+        try:
+            if not capture.isOpened():
+                continue
+            ok, frame = capture.read()
+            if not ok or frame is None or not getattr(frame, "size", 0):
+                continue
+            CAMERA_BACKEND_OVERRIDES[source_key] = backend
+            try:
+                backend_name = capture.getBackendName()
+            except Exception:
+                backend_name = str(backend)
+            return backend_name
+        finally:
+            capture.release()
+    return None
+
+
 def open_camera(source=None):
-    """Open a selected camera by index or V4L2 device path."""
-    return cv2.VideoCapture(_normalize_camera_source(source), cv2.CAP_V4L2)
+    """Open a camera using DirectShow/Media Foundation or V4L2 as appropriate."""
+    normalized = _normalize_camera_source(source)
+    source_key = str(normalized)
+    preferred = CAMERA_BACKEND_OVERRIDES.get(source_key)
+    backends = camera_backend_candidates()
+    if preferred in backends:
+        backends = [preferred] + [backend for backend in backends if backend != preferred]
+
+    last_capture = None
+    for backend in backends:
+        capture = cv2.VideoCapture(normalized, backend)
+        last_capture = capture
+        if capture.isOpened():
+            return capture
+        capture.release()
+    # Return a closed capture object so the GUI can display its normal camera error.
+    return last_capture if last_capture is not None else cv2.VideoCapture(normalized)
 
 
 def describe_camera_source(source=None):
