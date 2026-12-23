@@ -614,6 +614,7 @@ cards_by_set = {}
 cards_by_set_collector = {}
 all_card_sets = set()
 all_multiface_names = set()
+multiface_name_by_alias = {}
 all_card_names = []
 all_hashes_flat = []
 tcg_prices = {}
@@ -1578,6 +1579,7 @@ def build_local_catalog_indexes(entries):
     set_collector_index = {}
     set_codes = set()
     multiface_names = set()
+    multiface_alias_index = {}
     indexed_entries = list(entries)
 
     for entry in indexed_entries:
@@ -1592,10 +1594,15 @@ def build_local_catalog_indexes(entries):
                     (set_code, collector_key), []
                 ).append(entry)
 
+        aliases = card_name_aliases(name)
         if "//" in name:
             multiface_names.add(name.casefold())
+            for alias in aliases:
+                normalized_alias = str(alias or "").casefold().strip()
+                if normalized_alias:
+                    multiface_alias_index[normalized_alias] = name
 
-        for alias in card_name_aliases(name):
+        for alias in aliases:
             normalized_alias = str(alias or "").casefold().strip()
             if normalized_alias:
                 name_index.setdefault(normalized_alias, []).append(entry)
@@ -1606,6 +1613,7 @@ def build_local_catalog_indexes(entries):
         set_collector_index,
         set_codes,
         multiface_names,
+        multiface_alias_index,
         indexed_entries,
     )
 
@@ -1634,7 +1642,8 @@ def hamming_distance_matrix(scan_hash_values, catalog_hash_values):
 
 def load_local_data():
     global cards_by_name, cards_by_set, cards_by_set_collector
-    global all_card_sets, all_multiface_names, all_card_names, all_hashes_flat
+    global all_card_sets, all_multiface_names, multiface_name_by_alias
+    global all_card_names, all_hashes_flat
     global tcg_prices
 
     cards_by_name.clear()
@@ -1642,6 +1651,7 @@ def load_local_data():
     cards_by_set_collector.clear()
     all_card_sets.clear()
     all_multiface_names.clear()
+    multiface_name_by_alias.clear()
     all_card_names.clear()
     all_hashes_flat.clear()
     tcg_prices.clear()
@@ -1697,6 +1707,7 @@ def load_local_data():
         set_collector_index,
         set_codes,
         multiface_names,
+        multiface_alias_index,
         indexed_entries,
     ) = build_local_catalog_indexes(entries)
     cards_by_name.update(name_index)
@@ -1704,6 +1715,7 @@ def load_local_data():
     cards_by_set_collector.update(set_collector_index)
     all_card_sets.update(set_codes)
     all_multiface_names.update(multiface_names)
+    multiface_name_by_alias.update(multiface_alias_index)
     all_hashes_flat.extend(indexed_entries)
     all_card_names.extend(name_index.keys())
     print(
@@ -1942,12 +1954,7 @@ def _read_split_face_title(bgr_card_crop, current_best):
 
             for matched_name, score, *_rest in matches:
                 score = float(score)
-                face_entries = cards_by_name.get(str(matched_name).casefold(), [])
-                is_multiface_face = any(
-                    "//" in str(entry.get("name") or "")
-                    for entry in face_entries
-                )
-                if not is_multiface_face:
+                if str(matched_name).casefold() not in multiface_name_by_alias:
                     continue
 
                 candidate = (str(matched_name), score, text)
@@ -1970,14 +1977,8 @@ def _read_split_face_title(bgr_card_crop, current_best):
 
     minimum_score = max(78.0, float(current_best[1] or 0.0) + 2.0)
     if split_best[1] >= minimum_score:
-        physical_printings = cards_by_name.get(split_best[0].casefold(), [])
-        canonical = next(
-            (
-                str(entry.get("name") or "")
-                for entry in physical_printings
-                if "//" in str(entry.get("name") or "")
-            ),
-            split_best[0],
+        canonical = multiface_name_by_alias.get(
+            split_best[0].casefold(), split_best[0]
         )
         debug_event(
             f"Split/Room face matched '{split_best[0]}' "
@@ -2034,9 +2035,8 @@ def _read_best_title(bgr_card_crop):
     # inspect rotated split/Room face text. The fallback only accepts a face
     # alias that maps to a canonical "//" catalog name, so ordinary cards and
     # Battles keep their existing OCR path.
-    already_multiface = any(
-        "//" in str(entry.get("name") or "")
-        for entry in cards_by_name.get(str(best[0] or "").casefold(), [])
+    already_multiface = (
+        str(best[0] or "").casefold() in multiface_name_by_alias
     )
     if best[1] < 97.0 and not already_multiface:
         split_candidate = _read_split_face_title(bgr_card_crop, best)
@@ -2487,9 +2487,11 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
         detected_artist = _guess_artist_from_metadata(clean_bottom_text, words)
 
         # Basic lands and a few promo/secret-lair layouts can defeat the first
-        # tiny-text pass. Only pay for the enhanced OCR fallback when we still
-        # have an ambiguous common name and lack useful set/collector metadata.
-        if len(candidate_printings) > 8 and (not detected_sets or not detected_collector_num):
+        # tiny-text pass. Only pay for the enhanced OCR fallback when a large
+        # printing family has yielded neither a set nor a collector number.
+        # One reliable footer field already narrows the candidate family enough
+        # for the indexed matching and visual scorer to finish the scan.
+        if len(candidate_printings) > 8 and not detected_sets and not detected_collector_num:
             meta_text, meta_artist = _read_metadata_fallback(bgr_card_crop)
             if meta_text:
                 raw_bottom_text = f"{raw_bottom_text} {meta_text}".strip()
