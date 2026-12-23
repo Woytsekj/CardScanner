@@ -9715,15 +9715,13 @@ def delete_deck_card(deck_id:int, card_id:int):
             """,
             (deck_id,),
         ).fetchall()
-        released_ids = [
-            int(row["id"])
-            for row in assigned
+        released_rows = [
+            row for row in assigned
             if _deck_inventory_matches(requirement, row, fuzzy=False)
         ]
+        released_ids = [int(row["id"]) for row in released_rows]
         released_quantity = sum(
-            max(0, int(row["quantity"] or 0))
-            for row in assigned
-            if int(row["id"]) in set(released_ids)
+            max(0, int(row["quantity"] or 0)) for row in released_rows
         )
         if released_ids:
             marks = ",".join("?" for _ in released_ids)
