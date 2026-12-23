@@ -766,6 +766,7 @@ class ScannerWindow(QMainWindow):
         self.catalog_ready = False
         self.server_sync_worker = None
         self._close_when_sync_finishes = False
+        self._close_when_sync_finishes = False
         self.latest_frame = None
         self.latest_warped = None
         self.pending_scan_hashes = None
