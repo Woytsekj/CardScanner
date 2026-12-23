@@ -73,9 +73,22 @@ def _deck_card_rows(conn, deck_id: int, *, lock: bool = False) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def _inventory_rows(conn, *, owner: str | None = None, lock: bool = False) -> list[dict]:
-    owner_clause = "AND i.owner = ?" if owner is not None else ""
-    params = (owner,) if owner is not None else ()
+def _inventory_rows(
+    conn,
+    *,
+    owner: str | None = None,
+    deck_id: int | None = None,
+    lock: bool = False,
+) -> list[dict]:
+    """Load inventory rows, optionally locking only one owner's/deck's copies."""
+    clauses = ["i.game_id = 'mtg'"]
+    params: list[object] = []
+    if owner is not None:
+        clauses.append("i.owner = ?")
+        params.append(owner)
+    if deck_id is not None:
+        clauses.append("i.deck_id = ?")
+        params.append(deck_id)
     lock_clause = "FOR UPDATE OF i" if lock else ""
     rows = conn.execute(
         f"""
@@ -102,12 +115,11 @@ def _inventory_rows(conn, *, owner: str | None = None, lock: bool = False) -> li
         LEFT JOIN app.decklists AS d
           ON d.id = i.deck_id
          AND d.game_id = i.game_id
-        WHERE i.game_id = 'mtg'
-          {owner_clause}
+        WHERE {" AND ".join(clauses)}
         ORDER BY i.id
         {lock_clause}
         """,
-        params,
+        tuple(params),
     ).fetchall()
     return [dict(row) for row in rows]
 
