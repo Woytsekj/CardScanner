@@ -456,3 +456,29 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class DeckWorkspaceUiRegressionTests(unittest.TestCase):
+    """Protect the deck builder's catalog picker and PostgreSQL allocation controls."""
+
+    def test_deck_page_exposes_inventory_style_catalog_preview(self) -> None:
+        template = (Path(__file__).resolve().parents[1] / "templates" / "deck_view.html").read_text(encoding="utf-8")
+        self.assertIn('id="deckCatalogSearch"', template)
+        self.assertIn('id="deckCatalogResults"', template)
+        self.assertIn('id="deckCatalogPreview"', template)
+        self.assertIn("url_for('catalog_search')", template)
+        self.assertIn("name=\"scryfall_id\"", template)
+
+    def test_postgres_mode_does_not_hide_inventory_assignment_controls(self) -> None:
+        template = (Path(__file__).resolve().parents[1] / "templates" / "deck_view.html").read_text(encoding="utf-8")
+        self.assertIn("{% if deck_editable and source.can_move %}", template)
+        self.assertNotIn("source.can_move and not postgres_mode", template)
+
+    def test_card_inspector_has_permission_scoped_assign_action(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        inspector = (root / "static" / "deck-card-inspector.js").read_text(encoding="utf-8")
+        template = (root / "templates" / "_card_inspector.html").read_text(encoding="utf-8")
+        self.assertIn("deck-inspector-source-move-form", inspector)
+        self.assertIn("panel.dataset.deckEditable === '1'", inspector)
+        self.assertIn('name="csrf_token"', inspector)
+        self.assertIn('data-move-url=', template)
+
