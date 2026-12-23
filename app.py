@@ -9673,19 +9673,86 @@ def delete_deck_card(deck_id:int, card_id:int):
 
         if result["status"] == "deck_not_found":
             return redirect(url_for("decks_page", message="Deck not found."))
-        message = (
-            "Removed card from deck."
-            if result["status"] == "deleted"
-            else "Deck card not found."
-        )
+        if result["status"] == "deleted":
+            released_quantity = int(result.get("released_quantity") or 0)
+            message = "Removed card from deck."
+            if released_quantity:
+                message += f" Returned {released_quantity} matching inventory copies to your free pool."
+        else:
+            message = "Deck card not found."
         return redirect(url_for("deck_view", deck_id=deck_id, message=message))
 
-    conn=connect_inventory()
-    cur=conn.execute("DELETE FROM deck_cards WHERE id=? AND deck_id=?",(card_id,deck_id))
-    if cur.rowcount:
-        conn.execute("UPDATE decklists SET updated_at=? WHERE id=?",(datetime.now(timezone.utc).isoformat(),deck_id))
-    conn.commit(); conn.close()
-    return redirect(url_for("deck_view",deck_id=deck_id,message=("Removed card from deck." if cur.rowcount else "Deck card not found.")))
+    conn = connect_inventory()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        requirement = conn.execute(
+            """
+            SELECT
+                dc.id, dc.name, dc.scryfall_id, dc.finish,
+                COALESCE(dc.any_printing, 0) AS any_printing,
+                cm.oracle_id AS card_oracle_id
+            FROM deck_cards AS dc
+            LEFT JOIN card_metadata AS cm
+              ON cm.scryfall_id = dc.scryfall_id
+            WHERE dc.id = ? AND dc.deck_id = ?
+            """,
+            (card_id, deck_id),
+        ).fetchone()
+        if requirement is None:
+            conn.rollback()
+            return redirect(url_for("deck_view", deck_id=deck_id, message="Deck card not found."))
+
+        assigned = conn.execute(
+            """
+            SELECT
+                i.id, i.name, i.scryfall_id, i.finish, i.quantity,
+                i.owner, i.location, cm.oracle_id
+            FROM inventory AS i
+            LEFT JOIN card_metadata AS cm
+              ON cm.scryfall_id = i.scryfall_id
+            WHERE i.deck_id = ?
+            ORDER BY i.id
+            """,
+            (deck_id,),
+        ).fetchall()
+        released_ids = [
+            int(row["id"])
+            for row in assigned
+            if _deck_inventory_matches(requirement, row, fuzzy=False)
+        ]
+        released_quantity = sum(
+            max(0, int(row["quantity"] or 0))
+            for row in assigned
+            if int(row["id"]) in set(released_ids)
+        )
+        if released_ids:
+            marks = ",".join("?" for _ in released_ids)
+            conn.execute(
+                f"UPDATE inventory SET deck_id=NULL WHERE deck_id=? AND id IN ({marks})",
+                (deck_id, *released_ids),
+            )
+
+        deleted = conn.execute(
+            "DELETE FROM deck_cards WHERE id=? AND deck_id=?",
+            (card_id, deck_id),
+        )
+        if deleted.rowcount:
+            conn.execute(
+                "UPDATE decklists SET updated_at=? WHERE id=?",
+                (datetime.now(timezone.utc).isoformat(), deck_id),
+            )
+        conn.commit()
+        message = "Removed card from deck."
+        if deleted.rowcount and released_quantity:
+            message += f" Returned {released_quantity} matching inventory copies to your free pool."
+        elif not deleted.rowcount:
+            message = "Deck card not found."
+        return redirect(url_for("deck_view", deck_id=deck_id, message=message))
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 
