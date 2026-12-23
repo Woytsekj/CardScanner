@@ -117,8 +117,12 @@ def search_local_cards(query, limit=40):
             name_tokens.append(cleaned)
     name_query = " ".join(name_tokens).strip()
 
+    # Exact card-name searches use the prebuilt printing index. Partial/fuzzy
+    # user queries keep the historical full-catalog fallback.
+    indexed_candidates = eng.cards_by_name.get(name_query.casefold())
+    candidate_pool = indexed_candidates if indexed_candidates is not None else eng.all_hashes_flat
     results = []
-    for card in eng.all_hashes_flat:
+    for card in candidate_pool:
         name = str(card.get("name") or "")
         set_code = str(card.get("set") or "")
         collector = str(card.get("collector_number") or "")
@@ -172,11 +176,7 @@ def search_manual_printings(query, limit=40):
     if not raw:
         return []
 
-    known_sets = {
-        str(card.get("set") or "").upper()
-        for card in eng.all_hashes_flat
-        if card.get("set")
-    }
+    known_sets = {str(set_code).upper() for set_code in eng.all_card_sets}
     name_tokens = []
     set_code = None
     collector_number = None
@@ -196,6 +196,8 @@ def search_manual_printings(query, limit=40):
     if not name:
         return []
 
+    name_tokens_for_match = [token.casefold() for token in name.split() if token]
+
     def matches(card):
         if set_code and str(card.get("set") or "").upper() != set_code:
             return False
@@ -204,12 +206,42 @@ def search_manual_printings(query, limit=40):
             != _manual_collector_key(collector_number)
         ):
             return False
-        return True
+        card_name = str(card.get("name") or "").casefold()
+        return all(token in card_name for token in name_tokens_for_match)
 
-    local_query = " ".join([name, collector_number or ""]).strip()
-    local_cards = search_local_cards(local_query, max(limit * 5, 200))
-    local_cards = [card for card in local_cards if matches(card)]
+    # Prefer the narrowest prebuilt local index. A set+collector lookup remains
+    # correct even when one card has more printings than the old 200-result scan
+    # window could hold.
+    if set_code and collector_number:
+        indexed = eng.cards_by_set_collector.get(
+            (set_code.casefold(), eng._normalize_collector_number(collector_number)),
+            [],
+        )
+        local_cards = [card for card in indexed if matches(card)]
+        if local_cards:
+            return local_cards[:limit]
+
+    if set_code:
+        candidate_pool = eng.cards_by_set.get(set_code.casefold(), [])
+        local_cards = [card for card in candidate_pool if matches(card)]
+    else:
+        exact_name_candidates = eng.cards_by_name.get(name.casefold())
+        if exact_name_candidates is not None:
+            local_cards = [card for card in exact_name_candidates if matches(card)]
+        else:
+            local_query = " ".join([name, collector_number or ""]).strip()
+            local_cards = [
+                card for card in search_local_cards(local_query, max(limit * 5, 200))
+                if matches(card)
+            ]
+
     if local_cards:
+        local_cards.sort(key=lambda card: (
+            len(str(card.get("name") or "")),
+            str(card.get("name") or "").casefold(),
+            str(card.get("set") or "").casefold(),
+            _manual_collector_key(card.get("collector_number")),
+        ))
         return local_cards[:limit]
 
     # Prefer a direct Scryfall set/collector lookup when OCR supplied both.
