@@ -1954,7 +1954,20 @@ def _read_split_face_title(bgr_card_crop, current_best):
 
             for matched_name, score, *_rest in matches:
                 score = float(score)
-                if str(matched_name).casefold() not in multiface_name_by_alias:
+                face_alias = str(matched_name).casefold()
+                canonical_face_name = multiface_name_by_alias.get(face_alias)
+                if canonical_face_name is None:
+                    # Compatibility for tests/embedders that populate cards_by_name
+                    # directly instead of using load_local_data()'s index builder.
+                    canonical_face_name = next(
+                        (
+                            str(entry.get("name") or "")
+                            for entry in cards_by_name.get(face_alias, [])
+                            if "//" in str(entry.get("name") or "")
+                        ),
+                        None,
+                    )
+                if not canonical_face_name:
                     continue
 
                 candidate = (str(matched_name), score, text)
@@ -1977,9 +1990,16 @@ def _read_split_face_title(bgr_card_crop, current_best):
 
     minimum_score = max(78.0, float(current_best[1] or 0.0) + 2.0)
     if split_best[1] >= minimum_score:
-        canonical = multiface_name_by_alias.get(
-            split_best[0].casefold(), split_best[0]
-        )
+        canonical = multiface_name_by_alias.get(split_best[0].casefold())
+        if not canonical:
+            canonical = next(
+                (
+                    str(entry.get("name") or "")
+                    for entry in cards_by_name.get(split_best[0].casefold(), [])
+                    if "//" in str(entry.get("name") or "")
+                ),
+                split_best[0],
+            )
         debug_event(
             f"Split/Room face matched '{split_best[0]}' "
             f"({split_best[1]:.1f}%); canonical card='{canonical}'."
