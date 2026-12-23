@@ -23,20 +23,24 @@ The client is kept separate from the web application so it can be installed and 
 
 ## Compatibility notes
 
-The supplied build is aimed at Linux systems using the Fish shell. The desktop launcher expects `fish` and uses camera source `0` by default when no source is configured. The legacy phone-camera bridge is opt-in (`MTG_SCRCPY_CAMERA=1`) and requires `scrcpy` plus a working `v4l2loopback` device. Android users can instead install the mobile PWA from the HTTPS CardScanner site, with no phone-to-PC camera connection.
+The desktop scanner supports Linux and Windows. Linux uses the Fish launcher and V4L2 camera devices; Windows uses the PowerShell/batch launcher and probes native DirectShow / Media Foundation camera indexes. The optional `scrcpy` + `v4l2loopback` phone-to-PC camera bridge remains Linux-only. On Windows, use a built-in/USB/virtual webcam or the mobile PWA for phone scanning.
 
 The desktop scanner is based on the v36 detector path, with a conservative rotated-rectangle fallback for rounded card corners when normal quadrilateral detection fails. The mobile PWA intentionally uses a lighter camera + OCR + exact-printing-confirmation workflow rather than running the desktop image-hash matching engine in a phone browser. Results will depend on lighting, focus, card sleeves, camera angle, and the card itself. No recognition result should be treated as guaranteed.
 
 ## Requirements
 
-- Python 3.10+ recommended; dependency compatibility depends on the installed OS/Python version.
-- Fish shell.
+- Python 3.11 or 3.12 recommended for the supplied Windows launcher; Linux dependency compatibility depends on the installed OS/Python version.
+- Fish shell on Linux only. Windows uses PowerShell and a batch launcher.
 - Packages listed in `scanner_requirements.txt` (includes OpenCV, ImageHash, Pillow, EasyOCR, NumPy, TheFuzz, Requests, and PySide6).
 - Network access to the MTG Scanner server.
 - An active CardScanner account linked to an active collection/person. A shared scanner API key is no longer required.
 - For legacy phone-camera bridge mode only: Android phone, `scrcpy`, `v4l2loopback`, and a usable V4L2 device.
 - For mobile PWA: deploy the full repository behind HTTPS and Cloudflare Access. The current Flask app serves the PWA and its authenticated routes; setup is documented in [`SERVER_INTEGRATION.md`](SERVER_INTEGRATION.md).
 - Optional GPU acceleration: a compatible PyTorch build and matching GPU runtime. CPU mode may be used if GPU acceleration is unavailable.
+
+## Installation (Windows)
+
+Download the Windows x64 desktop package from a CardScanner desktop release, extract it, and double-click `start_scanner.bat`. The first launch creates a per-user Python environment, installs dependencies, and copies the configuration example. See [README-WINDOWS.md](README-WINDOWS.md) for Python requirements, camera setup, storage paths, and troubleshooting. Windows does not require Fish or administrator rights.
 
 ## Installation (Linux / Fish)
 
@@ -59,9 +63,9 @@ python -m pip install -r scanner_requirements.txt
 
 If your system's Fish activation script is unavailable, activate the environment using the shell-specific method for your environment, or run `.venv/bin/python -m pip ...` directly.
 
-## AppImage (Linux x86_64)
+## AppImage (Linux x86_64) and Windows package
 
-The **Desktop Scanner AppImage** workflow builds `CardScanner-Desktop-x86_64.AppImage` for pull requests and updates to `main`. Every successful build on `main` is published as the latest GitHub Release asset, and the website's **Scanner tools → Download Desktop App (Linux AppImage)** link always points to that latest release. Pull-request builds remain available from the workflow run's Artifacts section for testing.
+The **Desktop Scanner AppImage** workflow builds the Linux AppImage and validates/packages the Windows x64 desktop client for pull requests and updates to `main`. The Windows artifact is a source package with a first-run PowerShell dependency installer, not a bundled executable; it installs its own per-user Python environment. Successful nightly and tagged releases include both `CardScanner-Desktop-x86_64.AppImage` and `CardScanner-Desktop-Windows-x64.zip`. Pull-request builds are available from the workflow run's Artifacts section for testing.
 
 This AppImage packages the desktop scanner, icon, and click-to-launch wrapper. It intentionally reuses the host's Fish shell and Python environment rather than bundling PyTorch/ROCm. AMD ROCm libraries and PyTorch must match the installed host driver/runtime, so a single generic AppImage cannot safely bundle them. On CachyOS, the launcher automatically checks `~/.venvs/cardscanner-rocm/bin/python`; for another environment, set `MTG_SCANNER_PYTHON` in the AppImage config file.
 
@@ -144,7 +148,7 @@ If you still want the desktop PySide6 scanner to use the phone as its camera, ex
 
 ### Desktop camera sources
 
-The desktop app includes a **Camera source** dropdown and **Refresh cameras** button. It lists Linux V4L2 devices (using their system device names and `/dev/videoN` paths), switches the live preview when a different camera is selected, and remembers the last selection for the next launch. Connect or start a camera stream, then use **Refresh cameras** if it was not present when the app opened.
+The desktop app includes a **Camera source** dropdown and **Refresh cameras** button. Linux lists V4L2 devices (using their system device names and `/dev/videoN` paths). Windows probes camera indexes through DirectShow and Media Foundation and remembers the backend that successfully delivered a frame. The app switches the live preview when a different camera is selected and remembers the last selection for the next launch. Connect or start a camera stream, then use **Refresh cameras** if it was not present when the app opened.
 
 By default, `start_scanner.fish` uses camera index `0` when `MTG_VIDEO_SOURCE` is not set. Set `MTG_VIDEO_SOURCE` to a device path such as `/dev/video2` if needed and ensure the device is readable by your user. When legacy phone-camera mode is enabled, the launcher automatically uses the configured scrcpy V4L2 node (for example `/dev/video9`) instead of an old `0` setting. The dropdown can still be used to switch to another camera while the app is open.
 
