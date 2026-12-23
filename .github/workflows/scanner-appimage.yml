@@ -150,6 +150,7 @@ jobs:
           name: CardScanner-Release-Assets-${{ github.sha }}
           path: |
             dist/CardScanner-Desktop-x86_64.AppImage
+            dist/CardScanner-Desktop-Windows-x64.zip
             dist/CardScanner-Docker-Compose-Examples.zip
             dist/CardScanner-Docker-Compose.yml
             dist/CardScanner-Docker-Compose.env.example
@@ -158,10 +159,99 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  build-windows:
+    name: Build and test Windows x64 desktop package
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python 3.12 x64
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          architecture: "x64"
+
+      - name: Install Windows desktop scanner dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r scanner-client/scanner_requirements.txt
+
+      - name: Validate Windows camera backends and scanner regression tests
+        env:
+          PYTHONPATH: scanner-client
+        run: |
+          python -m py_compile scanner-client/Scanner.py scanner-client/scanner_engine.py scanner-client/scanner_tracking.py scanner-client/camera_probe.py
+          python -m unittest discover -s scanner-client/tests -v
+
+      - name: Validate PowerShell launcher syntax
+        shell: pwsh
+        run: |
+          $files = @(
+            "scanner-client/start_scanner.ps1",
+            "scanner-client/scanner.env.ps1.example"
+          )
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $file), [ref]$tokens, [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.ToString() }
+              exit 1
+            }
+          }
+
+      - name: Package Windows desktop scanner
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "CardScanner-Desktop-Windows-x64"
+          $zip = Join-Path $env:RUNNER_TEMP "CardScanner-Desktop-Windows-x64.zip"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $files = @(
+            "Scanner.py",
+            "scanner_engine.py",
+            "scanner_tracking.py",
+            "camera_probe.py",
+            "scanner_requirements.txt",
+            "start_scanner.ps1",
+            "start_scanner.bat",
+            "scanner.env.ps1.example",
+            "VERSION",
+            "README.md",
+            "README-WINDOWS.md",
+            "README_GPU.md"
+          )
+          foreach ($file in $files) {
+            $source = Join-Path "scanner-client" $file
+            if (-not (Test-Path -LiteralPath $source)) {
+              throw "Missing Windows package file: $source"
+            }
+            Copy-Item -LiteralPath $source -Destination $stage
+          }
+          if (Test-Path -LiteralPath $zip) {
+            Remove-Item -LiteralPath $zip -Force
+          }
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+          if (-not (Test-Path -LiteralPath $zip)) {
+            throw "Windows desktop package was not created."
+          }
+
+      - name: Upload Windows desktop package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CardScanner-Desktop-Windows-x64
+          path: ${{ runner.temp }}/CardScanner-Desktop-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+
   publish-nightly:
     name: Publish rolling nightly pre-release
     if: github.event_name == 'schedule'
-    needs: build-appimage
+    needs: [build-appimage, build-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -172,6 +262,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: CardScanner-Release-Assets-${{ github.sha }}
+          path: dist
+
+      - name: Download Windows desktop package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: CardScanner-Desktop-Windows-x64
           path: dist
 
       - name: Publish nightly pre-release assets
@@ -217,7 +313,7 @@ jobs:
   publish-stable:
     name: Publish stable versioned release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build-appimage
+    needs: [build-appimage, build-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -228,6 +324,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: CardScanner-Release-Assets-${{ github.sha }}
+          path: dist
+
+      - name: Download Windows desktop package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: CardScanner-Desktop-Windows-x64
           path: dist
 
       - name: Publish stable release
@@ -242,6 +344,7 @@ jobs:
             ## Downloads
 
             - **CardScanner-Desktop-x86_64.AppImage** — Linux x86_64 desktop scanner. This uses the host's Fish shell and Python environment; see the desktop scanner README for ROCm/PyTorch requirements.
+            - **CardScanner-Desktop-Windows-x64.zip** — Windows x64 desktop scanner source package with a PowerShell first-run dependency installer, native camera support, and per-user data storage. See README-WINDOWS.md in the archive.
             - **CardScanner-Docker-Compose-Examples.zip** — main self-hosted Compose stack and its environment template, plus the separate PostgreSQL development helper.
             - **CardScanner-Docker-Compose.yml** and **CardScanner-Docker-Compose.env.example** — main stack templates.
             - **CardScanner-Postgres-Dev-Compose.yml** and **CardScanner-Postgres-Dev.env.example** — development-only PostgreSQL templates.
