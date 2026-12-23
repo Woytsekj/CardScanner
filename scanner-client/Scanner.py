@@ -1,5 +1,6 @@
 import glob
 import os
+import platform
 import sys
 from pathlib import Path
 import cv2
@@ -61,8 +62,23 @@ if not LOCAL_OWNER_FALLBACK:
 
 
 def discover_camera_sources():
-    """List Linux V4L2 video nodes with friendly names from sysfs."""
+    """Discover Linux V4L2 devices or probe native camera indexes on Windows/macOS."""
     cameras = []
+    system = platform.system().casefold()
+    if system in {"windows", "darwin"}:
+        try:
+            probe_count = max(
+                1, min(16, int(os.environ.get("MTG_SCANNER_CAMERA_PROBE_COUNT", "10")))
+            )
+        except (TypeError, ValueError):
+            probe_count = 10
+
+        for index in range(probe_count):
+            backend_name = eng.probe_camera_source(index)
+            if backend_name:
+                cameras.append((f"Camera {index} ({backend_name})", str(index)))
+        return cameras
+
     paths = sorted(
         glob.glob("/dev/video[0-9]*"),
         key=lambda path: int(Path(path).name[5:]) if Path(path).name[5:].isdigit() else 9999,
@@ -1304,7 +1320,7 @@ class ScannerWindow(QMainWindow):
             self.video_label.set_frame_pixmap(QPixmap())
 
     def refresh_cameras(self):
-        """Refresh available V4L2 nodes and restore the last usable selection."""
+        """Refresh available camera devices and restore the last usable selection."""
         saved_source = str(self.camera_settings.value("camera_source", "") or "")
         previous_source = self.selected_camera_source or saved_source
         cameras = discover_camera_sources()
@@ -1320,7 +1336,7 @@ class ScannerWindow(QMainWindow):
             self.camera_combo.blockSignals(False)
             self.release_camera()
             self.video_label.setText(
-                "No camera detected. Connect a webcam or start scrcpy, then select Refresh cameras."
+                "No camera detected. Connect a webcam or virtual camera, then select Refresh cameras."
             )
             self.set_status("No camera detected. Connect a camera and refresh the device list.")
             self.scan_button.setEnabled(False)
@@ -1341,7 +1357,7 @@ class ScannerWindow(QMainWindow):
             self.open_camera_source(str(source))
 
     def open_camera_source(self, source):
-        """Switch the live preview to a selected V4L2 device and remember it."""
+        """Switch the live preview to a selected camera and remember it."""
         source = str(source).strip()
         if not source:
             return False
@@ -1507,7 +1523,7 @@ class ScannerWindow(QMainWindow):
             return
 
         if not eng.SERVER_URL:
-            self.set_status("Set MTG_SERVER_URL in scanner.env.fish before signing in.")
+            self.set_status("Choose a CardScanner server in Settings before signing in.")
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("Sign in to CardScanner")
