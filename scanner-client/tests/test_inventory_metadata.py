@@ -397,6 +397,69 @@ class ScannerMetadataTests(unittest.TestCase):
         scores = self.eng.score_printing_candidates(hashes, cards)
         self.assertEqual(scores, {"best": 2, "weaker": 7})
         
+    def test_hamming_distance_matrix_matches_scalar_64_bit_popcount(self):
+        scans = [0x0000000000000000, 0xFFFFFFFFFFFFFFFF, 0x0123456789ABCDEF]
+        catalog = [
+            0x0000000000000000,
+            0x0000000000000001,
+            0xFFFFFFFF00000000,
+            0x0123456789ABCDEF,
+            0xFEDCBA9876543210,
+        ]
+        distances = self.eng.hamming_distance_matrix(scans, catalog)
+        expected = [
+            [(scan ^ candidate).bit_count() for candidate in catalog]
+            for scan in scans
+        ]
+        self.assertEqual(distances.tolist(), expected)
+
+    def test_local_catalog_indexes_keep_every_printing_and_resolve_exact_set_number(self):
+        entries = [
+            {
+                "id": f"forest-{index}",
+                "name": "Forest",
+                "set": "TST" if index < 500 else "ALT",
+                "collector_number": str(index + 1),
+            }
+            for index in range(1000)
+        ]
+        by_name, by_set, by_set_collector, sets, multiface, indexed = (
+            self.eng.build_local_catalog_indexes(entries)
+        )
+
+        self.assertEqual(len(indexed), 1000)
+        self.assertEqual(len(by_name["forest"]), 1000)
+        self.assertEqual(len(by_set["tst"]), 500)
+        exact = by_set_collector[("alt", "750")]
+        self.assertEqual([card["id"] for card in exact], ["forest-749"])
+        self.assertEqual(sets, {"tst", "alt"})
+        self.assertEqual(multiface, set())
+
+    def test_vectorized_printing_scores_match_best_scalar_inset_distance(self):
+        class FakeHash:
+            def __init__(self, value):
+                self.value = value
+
+            def __str__(self):
+                return f"{self.value:016x}"
+
+            def __sub__(self, other):
+                return (self.value ^ other.value).bit_count()
+
+        scans = [FakeHash(0x10), FakeHash(0x18), FakeHash(0x1F)]
+        cards = [
+            {"id": "best", "hash": FakeHash(0x11), "_hash_int": 0x11},
+            {"id": "weaker", "hash": FakeHash(0xFF), "_hash_int": 0xFF},
+        ]
+        scores = self.eng.score_printing_candidates(scans, cards)
+        expected = {
+            card["id"]: min(
+                (scan.value ^ card["_hash_int"]).bit_count() for scan in scans
+            )
+            for card in cards
+        }
+        self.assertEqual(scores, expected)
+
     def test_queued_validation_rejection_is_preserved_and_does_not_block_queue(self):
         payload = {"name": "Sol Ring", "is_vending": True}
         queued = {"server_url": self.eng.SERVER_URL, "account_username": "alice", "payload": payload}
