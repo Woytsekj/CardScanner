@@ -238,6 +238,58 @@ class PostgreSQLDeckComparisonTests(unittest.TestCase):
         self.assertIn('name="inventory_id"', detail_html)
         self.assertIn("Assign here", detail_html)
 
+    def test_removing_deck_card_returns_assigned_copies_to_free_pool(self):
+        card_id = self.add_requirement(
+            "PG Returned Pool Card", 1, f"pg-returned-pool-{self.token}"
+        )
+        assigned_id = self.add_inventory(
+            "PG Returned Pool Card", f"pg-returned-pool-{self.token}", 2,
+            deck_id=self.deck_id,
+        )
+        foil_id = self.add_inventory(
+            "PG Returned Pool Card", f"pg-returned-pool-{self.token}", 1,
+            deck_id=self.deck_id, finish="foil",
+        )
+        unrelated_id = self.add_inventory(
+            "PG Unrelated Assigned Card", f"pg-unrelated-{self.token}", 3,
+            deck_id=self.deck_id,
+        )
+
+        response = self.client.post(
+            f"/decks/{self.deck_id}/cards/{card_id}/delete",
+            data={"csrf_token": f"csrf-{self.token}"},
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 302)
+
+        conn = connect_app_database(expected_database="cardscanner_dev")
+        try:
+            rows = {
+                int(row["id"]): dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT id, deck_id, quantity, owner, location, finish
+                    FROM app.inventory
+                    WHERE id IN (?, ?, ?)
+                    """,
+                    (assigned_id, foil_id, unrelated_id),
+                ).fetchall()
+            }
+            remaining = conn.execute(
+                "SELECT COUNT(*) AS n FROM app.deck_cards WHERE id = ? AND deck_id = ?",
+                (card_id, self.deck_id),
+            ).fetchone()["n"]
+        finally:
+            conn.close()
+
+        self.assertIsNone(rows[assigned_id]["deck_id"])
+        self.assertEqual(rows[assigned_id]["quantity"], 2)
+        self.assertEqual(rows[assigned_id]["owner"], self.owner)
+        self.assertEqual(rows[assigned_id]["location"], "PG Test Storage")
+        self.assertEqual(rows[foil_id]["deck_id"], self.deck_id)
+        self.assertEqual(rows[unrelated_id]["deck_id"], self.deck_id)
+        self.assertEqual(remaining, 0)
+
     def test_deck_detail_get_does_not_assign_missing_owner_or_update_timestamp(self):
         conn = connect_app_database(expected_database="cardscanner_dev")
         try:
