@@ -478,6 +478,7 @@ class DeckWorkspaceUiRegressionTests(unittest.TestCase):
         self.assertIn("panel.dataset.deckEditable === '1'", inspector)
         self.assertIn('name="csrf_token"', inspector)
         self.assertIn('data-move-url=', template)
+        self.assertIn("deck is defined and deck is not none", template)
 
 
 if __name__ == "__main__":
