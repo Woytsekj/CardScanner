@@ -423,9 +423,10 @@ class ScannerMetadataTests(unittest.TestCase):
             }
             for index in range(1000)
         ]
-        by_name, by_set, by_set_collector, sets, multiface, indexed = (
-            self.eng.build_local_catalog_indexes(entries)
-        )
+        (
+            by_name, by_set, by_set_collector, sets,
+            multiface, multiface_aliases, indexed,
+        ) = self.eng.build_local_catalog_indexes(entries)
 
         self.assertEqual(len(indexed), 1000)
         self.assertEqual(len(by_name["forest"]), 1000)
@@ -434,6 +435,17 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertEqual([card["id"] for card in exact], ["forest-749"])
         self.assertEqual(sets, {"tst", "alt"})
         self.assertEqual(multiface, set())
+        self.assertEqual(multiface_aliases, {})
+
+        split_entry = {
+            "id": "split-1",
+            "name": "Fire // Ice",
+            "set": "TST",
+            "collector_number": "999",
+        }
+        split_indexes = self.eng.build_local_catalog_indexes([split_entry])
+        self.assertEqual(split_indexes[5]["fire"], "Fire // Ice")
+        self.assertEqual(split_indexes[5]["ice"], "Fire // Ice")
 
     def test_vectorized_printing_scores_match_best_scalar_inset_distance(self):
         class FakeHash:
