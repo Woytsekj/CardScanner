@@ -205,11 +205,12 @@ class PostgreSQLDeckComparisonTests(unittest.TestCase):
             self.deck_id, self.owner, fuzzy=fuzzy
         )
 
-    def test_postgres_deck_pages_render_and_hide_unmigrated_actions(self):
+    def test_postgres_deck_pages_render_and_expose_allocation_actions(self):
         self.add_requirement(
             "PG Rendered Card", 1, "pg-rendered-card-printing",
             role_tags=["Ramp", "Draw"],
         )
+        self.add_inventory("PG Rendered Card", "pg-rendered-card-printing", 1)
 
         listing = self.client.get("/decks", base_url="http://localhost")
         self.assertEqual(listing.status_code, 200, listing.get_data(as_text=True))
@@ -233,7 +234,9 @@ class PostgreSQLDeckComparisonTests(unittest.TestCase):
         self.assertIn(f"/decks/{self.deck_id}/settings", detail_html)
         self.assertIn(f"/decks/{self.deck_id}/cover", detail_html)
         self.assertIn(f"/decks/{self.deck_id}/missing.csv", detail_html)
-        self.assertNotIn(f"/decks/{self.deck_id}/move-inventory", detail_html)
+        self.assertIn(f'action="/decks/{self.deck_id}/move-inventory"', detail_html)
+        self.assertIn('name="inventory_id"', detail_html)
+        self.assertIn("Assign here", detail_html)
 
     def test_deck_detail_get_does_not_assign_missing_owner_or_update_timestamp(self):
         conn = connect_app_database(expected_database="cardscanner_dev")
