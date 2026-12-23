@@ -378,15 +378,13 @@ def delete_deck_card(conn, deck_id: int, card_id: int) -> dict:
         return {"status": "card_not_found"}
 
     assigned_inventory = _inventory_rows(conn, deck_id=deck_id, lock=True)
-    released_ids = [
-        int(row["id"])
-        for row in assigned_inventory
+    released_rows = [
+        row for row in assigned_inventory
         if _inventory_matches(requirement, row, fuzzy=False)
     ]
+    released_ids = [int(row["id"]) for row in released_rows]
     released_quantity = sum(
-        max(0, int(row.get("quantity") or 0))
-        for row in assigned_inventory
-        if int(row["id"]) in set(released_ids)
+        max(0, int(row.get("quantity") or 0)) for row in released_rows
     )
 
     if released_ids:
