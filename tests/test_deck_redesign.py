@@ -454,9 +454,6 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
         self.assertEqual(status, "proxied")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class DeckWorkspaceUiRegressionTests(unittest.TestCase):
     """Protect the deck builder's catalog picker and PostgreSQL allocation controls."""
 
@@ -482,3 +479,6 @@ class DeckWorkspaceUiRegressionTests(unittest.TestCase):
         self.assertIn('name="csrf_token"', inspector)
         self.assertIn('data-move-url=', template)
 
+
+if __name__ == "__main__":
+    unittest.main()
