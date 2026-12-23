@@ -685,6 +685,19 @@ class ScannerMobileApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:1000])
         self.assertIn('href="https://www.tcgplayer.com/product/123456"', response.get_data(as_text=True))
 
+    def test_scanner_tools_menu_links_linux_and_windows_desktop_downloads(self):
+        response = self.client.get("/", base_url="http://localhost")
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:1000])
+        html = response.get_data(as_text=True)
+        self.assertIn(
+            "releases/latest/download/CardScanner-Desktop-x86_64.AppImage",
+            html,
+        )
+        self.assertIn(
+            "releases/latest/download/CardScanner-Desktop-Windows-x64.zip",
+            html,
+        )
+
     def test_desktop_download_contains_only_client_bundle_files(self):
         from zipfile import ZipFile
         response = self.client.get("/scanner/desktop/download", base_url="http://localhost")
