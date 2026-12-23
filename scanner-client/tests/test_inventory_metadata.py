@@ -472,6 +472,88 @@ class ScannerMetadataTests(unittest.TestCase):
         }
         self.assertEqual(scores, expected)
 
+    def test_camera_backend_order_prefers_native_windows_capture_apis(self):
+        with patch.object(self.eng.platform, "system", return_value="Windows"):
+            backends = self.eng.camera_backend_candidates()
+        self.assertEqual(
+            backends,
+            [
+                self.eng.cv2.CAP_DSHOW,
+                self.eng.cv2.CAP_MSMF,
+                self.eng.cv2.CAP_ANY,
+            ],
+        )
+
+    def test_camera_probe_selects_first_backend_that_delivers_a_frame(self):
+        attempts = []
+
+        class FakeCapture:
+            def __init__(self, source, backend):
+                self.source = source
+                self.backend = backend
+                attempts.append(backend)
+
+            def isOpened(self):
+                return self.backend == self.eng.cv2.CAP_MSMF
+
+            def read(self):
+                return True, self.eng.np.zeros((4, 4, 3), dtype=self.eng.np.uint8)
+
+            def getBackendName(self):
+                return "Media Foundation"
+
+            def release(self):
+                pass
+
+        with (
+            patch.object(self.eng.platform, "system", return_value="Windows"),
+            patch.object(self.eng.cv2, "VideoCapture", side_effect=FakeCapture),
+        ):
+            backend_name = self.eng.probe_camera_source(2)
+
+        self.assertEqual(backend_name, "Media Foundation")
+        self.assertEqual(
+            attempts,
+            [self.eng.cv2.CAP_DSHOW, self.eng.cv2.CAP_MSMF],
+        )
+        self.assertEqual(
+            self.eng.CAMERA_BACKEND_OVERRIDES["2"], self.eng.cv2.CAP_MSMF
+        )
+
+    def test_open_camera_reuses_the_backend_that_successfully_probed(self):
+        attempts = []
+
+        class FakeCapture:
+            def __init__(self, source, backend):
+                attempts.append((source, backend))
+                self.backend = backend
+
+            def isOpened(self):
+                return self.backend == self.eng.cv2.CAP_MSMF
+
+            def release(self):
+                pass
+
+        self.eng.CAMERA_BACKEND_OVERRIDES["3"] = self.eng.cv2.CAP_MSMF
+        with (
+            patch.object(self.eng.platform, "system", return_value="Windows"),
+            patch.object(self.eng.cv2, "VideoCapture", side_effect=FakeCapture),
+        ):
+            capture = self.eng.open_camera("3")
+
+        self.assertEqual(capture.backend, self.eng.cv2.CAP_MSMF)
+        self.assertEqual(attempts[0], (3, self.eng.cv2.CAP_MSMF))
+
+    def test_windows_data_directory_defaults_to_local_app_data(self):
+        with (
+            patch.object(self.eng.os, "name", "nt"),
+            patch.dict(self.eng.os.environ, {"LOCALAPPDATA": "C:\\Users\\Alice\\AppData\\Local"}),
+        ):
+            expected = self.eng.os.path.join(
+                "C:\\Users\\Alice\\AppData\\Local", "CardScanner"
+            )
+            self.assertEqual(self.eng._default_scanner_data_dir(), expected)
+
     def test_queued_validation_rejection_is_preserved_and_does_not_block_queue(self):
         payload = {"name": "Sol Ring", "is_vending": True}
         queued = {"server_url": self.eng.SERVER_URL, "account_username": "alice", "payload": payload}
