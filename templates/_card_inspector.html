@@ -1,5 +1,9 @@
 <div id="deckCardInspectorBackdrop" class="deck-card-inspector-backdrop" hidden></div>
 <aside id="deckCardInspector" class="oracle-dialog deck-card-inspector" data-display-mode="sidebar"
+       data-deck-id="{{ deck.id|default('') }}"
+       data-move-url="{{ url_for('move_inventory_to_deck', deck_id=deck.id) if deck is defined else '' }}"
+       data-deck-editable="{{ '1' if deck_editable|default(false) else '0' }}"
+       data-fuzzy="{{ '1' if fuzzy|default(false) else '0' }}"
        role="dialog" aria-modal="true" aria-labelledby="oracleTitle" aria-hidden="true" hidden>
   <div class="card-detail-panel-heading">
     <div><span class="panel-eyebrow">{{ card_inspector_eyebrow|default("Card") }}</span><h2 id="oracleTitle">Card Details</h2></div>
