@@ -605,6 +605,59 @@ class ScanRecognitionWorker(QThread):
             self.error_ready.emit(str(exc), traceback.format_exc())
 
 
+class ServerDataSyncWorker(QThread):
+    """Restore, synchronize, and load scanner data without blocking the GUI."""
+
+    result_ready = Signal(object)
+
+    def __init__(
+        self,
+        *,
+        restore_session=False,
+        sync=True,
+        load_catalog=True,
+        fetch_options=True,
+        flush_queue=True,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.restore_session = bool(restore_session)
+        self.sync_enabled = bool(sync)
+        self.load_catalog = bool(load_catalog)
+        self.fetch_options = bool(fetch_options)
+        self.flush_queue = bool(flush_queue)
+
+    def run(self):
+        result = {
+            "restore": None,
+            "sync": None,
+            "catalog_loaded": None,
+            "options": None,
+            "queued": 0,
+            "error": "",
+        }
+        try:
+            if self.restore_session and eng.SERVER_URL:
+                result["restore"] = eng.restore_server_session()
+
+            authenticated = eng.server_authenticated()
+            if self.sync_enabled and authenticated:
+                result["sync"] = eng.sync_server_data()
+
+            if self.load_catalog:
+                result["catalog_loaded"] = bool(eng.load_local_data())
+
+            if self.fetch_options:
+                result["options"] = fetch_scanner_options()
+
+            if self.flush_queue and eng.server_authenticated():
+                result["queued"] = int(eng.flush_pending_queue() or 0)
+        except Exception as exc:
+            result["error"] = str(exc)
+            eng.debug_event(f"Background server task failed: {type(exc).__name__}")
+        self.result_ready.emit(result)
+
+
 class ScannerWindow(QMainWindow):
     # Engine diagnostics can originate in OCR/network worker threads. Always
     # marshal them to the GUI thread before touching QPlainTextEdit.
@@ -707,34 +760,12 @@ class ScannerWindow(QMainWindow):
                 print(f"[SERVER] Ignoring invalid saved server URL: {exc}")
         self.camera_frame_error_shown = False
 
-        # Restore only the session file belonging to the selected server.
+        # Network validation and catalog loading begin after the window is visible.
         self.initial_auth_result = None
-        if eng.SERVER_URL:
-            self.initial_auth_result = eng.restore_server_session()
-
-        # Synchronize after account authentication; keep the last good local copies.
         self.initial_sync_result = None
-        if eng.DATA_SYNC_ON_STARTUP and eng.SERVER_URL and eng.server_authenticated():
-            print("[SYNC] Checking CardScanner catalog and price data...")
-            self.initial_sync_result = eng.sync_server_data()
-            if self.initial_sync_result.get("success"):
-                changed = self.initial_sync_result.get("downloaded", [])
-                print(f"[SYNC] Complete. Updated: {', '.join(changed) if changed else 'already current'}.")
-            else:
-                print("[SYNC] Could not fully synchronize selected server data:")
-                for error in self.initial_sync_result.get("errors", []):
-                    print(f"       {error}")
-                if self.initial_sync_result.get("error"):
-                    print(f"       {self.initial_sync_result['error']}")
-
-        local_catalog_loaded = eng.load_local_data()
-        eng.debug_event(
-            f"Local art catalog loaded={bool(local_catalog_loaded)}; "
-            f"database_exists={os.path.isfile(eng.DB_NAME)}; "
-            f"database_path={eng.DB_NAME}"
-        )
-        if eng.SERVER_URL and eng.server_authenticated():
-            eng.flush_pending_queue()
+        self.catalog_ready = False
+        self.server_sync_worker = None
+        self._close_when_sync_finishes = False
         self.latest_frame = None
         self.latest_warped = None
         self.pending_scan_hashes = None
@@ -1220,12 +1251,15 @@ class ScannerWindow(QMainWindow):
                 f"saved session present={bool(eng.SESSION_AUTHENTICATED)}"
             )
 
-        self.refresh_people()
+        self.people_options = []
+        self.current_person = None
+        self.scanner_options_endpoint_ok = False
         self.update_connection_status()
         self.refresh_cameras()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update_frame)
         self.timer.start(30)
+        QTimer.singleShot(0, self.startup_background_tasks)
 
     def release_camera(self):
         if self.capture is not None:
@@ -1322,7 +1356,7 @@ class ScannerWindow(QMainWindow):
         self.latest_frame = frame.copy()
         self.latest_warped = None
         self.show_cv_frame(frame)
-        self.scan_button.setEnabled(self.pending_card is None)
+        self.scan_button.setEnabled(self.catalog_ready and self.pending_card is None)
         self.debug_event(f"Camera ready: {source}; first frame={frame.shape[1]}x{frame.shape[0]}")
         self.set_status(f"Camera ready: {self.camera_combo.currentText()}")
         return True
@@ -1381,7 +1415,7 @@ class ScannerWindow(QMainWindow):
         self.set_status("Switching CardScanner server…")
         QApplication.processEvents()
         try:
-            result = eng.configure_server_url(requested, restore_session=True)
+            result = eng.configure_server_url(requested, restore_session=False)
             self.debug_event(
                 f"Server selection result: active={eng._safe_debug_url(eng.SERVER_URL) if eng.SERVER_URL else 'local-only'}; "
                 f"session restored={result.get('authenticated')}; "
@@ -1416,23 +1450,19 @@ class ScannerWindow(QMainWindow):
         self.server_combo.setEditText(active_url)
         self.server_combo.blockSignals(False)
 
-        self.refresh_people()
         self.update_connection_status()
         if not active_url:
-            self.set_status("Local-only mode selected. Scans will stay on this computer.")
-        elif eng.server_authenticated():
-            queued = eng.flush_pending_queue()
-            self.set_status(
-                f"Connected to {active_url} as {eng.SESSION_USERNAME}. "
-                f"{queued} pending scan(s) uploaded for this server."
-            )
-            if eng.DATA_SYNC_ON_STARTUP:
-                self.sync_server_data()
+            self.set_status("Local-only mode selected. Loading the local card catalog…")
         else:
-            self.set_status(
-                f"Server selected: {active_url}. Sign in to use your account-scoped collection."
-            )
-        self.use_server_button.setEnabled(True)
+            self.set_status(f"Checking the saved session for {active_url} in the background…")
+        self.start_server_data_tasks(
+            restore_session=bool(active_url),
+            sync=bool(active_url and eng.DATA_SYNC_ON_STARTUP),
+            load_catalog=True,
+            fetch_options=True,
+            flush_queue=True,
+            reason="server selection",
+        )
 
     def authenticate_server(self):
         """Sign in/out using a normal CardScanner account, never a shared key."""
@@ -1570,92 +1600,184 @@ class ScannerWindow(QMainWindow):
             self.update_connection_status()
             return
 
-        self.refresh_people()
         self.update_connection_status()
-        self.set_status(f"Signed in as {result.get('username')}. Synchronizing catalog and prices…")
-        if eng.DATA_SYNC_ON_STARTUP:
-            self.sync_server_data()
-        queued = eng.flush_pending_queue()
+        self.set_status(
+            f"Signed in as {result.get('username')}. "
+            "Synchronizing the card catalog and prices in the background…"
+        )
+        self.start_server_data_tasks(
+            restore_session=False,
+            sync=eng.DATA_SYNC_ON_STARTUP,
+            load_catalog=True,
+            fetch_options=True,
+            flush_queue=True,
+            reason="sign-in",
+        )
+
+    def startup_background_tasks(self):
+        """Restore the saved account and load server/local data after the window is shown."""
+        self.start_server_data_tasks(
+            restore_session=bool(eng.SERVER_URL),
+            sync=bool(eng.DATA_SYNC_ON_STARTUP),
+            load_catalog=True,
+            fetch_options=True,
+            flush_queue=True,
+            reason="startup",
+        )
+
+    def start_server_data_tasks(
+        self,
+        *,
+        restore_session=False,
+        sync=True,
+        load_catalog=True,
+        fetch_options=True,
+        flush_queue=True,
+        reason="server",
+    ):
+        """Run server and catalog work in a QThread; the UI remains responsive."""
+        if self.server_sync_worker is not None and self.server_sync_worker.isRunning():
+            self.set_status("A server synchronization task is already running.")
+            return False
+        if load_catalog and (self.scan_busy or self.pending_card is not None or self.review_active):
+            self.set_status("Save or cancel the pending card review before refreshing the card catalog.")
+            return False
+
+        if load_catalog:
+            self.catalog_ready = False
+            if hasattr(self, "scan_button"):
+                self.scan_button.setEnabled(False)
+        if hasattr(self, "sync_data_button"):
+            self.sync_data_button.setEnabled(False)
+        if hasattr(self, "use_server_button"):
+            self.use_server_button.setEnabled(False)
+        if hasattr(self, "server_combo"):
+            self.server_combo.setEnabled(False)
+        if hasattr(self, "auth_button"):
+            self.auth_button.setEnabled(False)
+
+        message = (
+            "Checking the selected server data manifest and downloading changes…"
+            if sync and eng.SERVER_URL
+            else "Loading the local card catalog and checking the selected account…"
+        )
+        self.set_status(message)
+        self.debug_event(
+            f"Background server task started ({reason}); "
+            f"server={eng._safe_debug_url(eng.SERVER_URL) if eng.SERVER_URL else 'local-only'}; "
+            f"restore={bool(restore_session)}; sync={bool(sync)}; load_catalog={bool(load_catalog)}"
+        )
+
+        worker = ServerDataSyncWorker(
+            restore_session=restore_session,
+            sync=sync,
+            load_catalog=load_catalog,
+            fetch_options=fetch_options,
+            flush_queue=flush_queue,
+            parent=self,
+        )
+        worker.result_ready.connect(self.on_server_data_tasks_finished)
+        worker.finished.connect(self.on_server_data_worker_stopped)
+        self.server_sync_worker = worker
+        worker.start()
+        return True
+
+    def on_server_data_tasks_finished(self, result):
+        """Apply background task results to Qt widgets on the GUI thread."""
+        result = result if isinstance(result, dict) else {}
+        self.initial_auth_result = result.get("restore")
+        self.initial_sync_result = result.get("sync")
+        if "options" in result and isinstance(result.get("options"), dict):
+            self.refresh_people(result["options"])
+
+        if result.get("catalog_loaded") is not None:
+            self.catalog_ready = bool(result.get("catalog_loaded"))
+        if hasattr(self, "scan_button"):
+            self.scan_button.setEnabled(
+                self.catalog_ready
+                and self.capture is not None
+                and self.pending_card is None
+                and not self.scan_busy
+            )
+
+        sync_result = result.get("sync")
+        if not self.catalog_ready:
+            self.set_status(
+                "The card catalog could not be loaded. Existing local data was left untouched; "
+                "check the debug log or terminal for details."
+            )
+        elif result.get("error"):
+            self.set_status(f"Background server task finished with an error: {result['error']}")
+        elif isinstance(sync_result, dict) and not sync_result.get("success"):
+            errors = sync_result.get("errors", [])
+            detail = "; ".join(str(value) for value in errors if value)
+            detail = detail or str(sync_result.get("error") or "The server did not provide updated data.")
+            self.set_status(
+                "Catalog synchronization did not complete. The last working local catalog was retained. "
+                + detail
+            )
+        elif isinstance(sync_result, dict):
+            changed = sync_result.get("downloaded", [])
+            if changed:
+                details = []
+                for name in changed:
+                    info = sync_result.get("details", {}).get(name, {})
+                    if name == "mtg_art_hashes.db":
+                        rows = info.get("row_count")
+                        hashes = info.get("phash_count")
+                        rows_text = f"{int(rows):,}" if rows is not None else "unknown"
+                        hashes_text = f"{int(hashes):,}" if hashes is not None else "unknown"
+                        details.append(f"{rows_text} printings / {hashes_text} image hashes")
+                    elif name == "tcg_prices.json":
+                        price_rows = info.get("price_rows")
+                        price_rows_text = f"{int(price_rows):,}" if price_rows is not None else "unknown"
+                        details.append(f"{price_rows_text} price rows")
+                note = "; ".join(details) if details else ", ".join(changed)
+                if not eng.SERVER_URL or self.current_person is not None:
+                    self.set_status(f"Server data synchronized. Updated: {note}.")
+            elif not eng.SERVER_URL or self.current_person is not None:
+                self.set_status("Server data is already up to date. Local catalog is ready.")
+        elif not eng.SERVER_URL or self.current_person is not None:
+            self.set_status("Local card catalog loaded. Scanner is ready.")
+
+        queued = int(result.get("queued") or 0)
         if queued:
-            self.set_status(f"Signed in as {result.get('username')}. Uploaded {queued} queued scan(s) for this account.")
+            self.set_status(
+                f"{self.status_text} Uploaded {queued} queued scan(s) for this account."
+            )
+        self.debug_event(
+            f"Background server task result: catalog_loaded={self.catalog_ready}; "
+            f"sync_success={sync_result.get('success') if isinstance(sync_result, dict) else 'not requested'}; "
+            f"downloaded={sync_result.get('downloaded', []) if isinstance(sync_result, dict) else []}; "
+            f"queued={queued}; error={result.get('error', '')}"
+        )
+        self.update_connection_status()
+
+    def on_server_data_worker_stopped(self):
+        """Release the worker and controls after its finished signal reaches the GUI."""
+        self.server_sync_worker = None
+        self.sync_data_button.setEnabled(True)
+        self.use_server_button.setEnabled(True)
+        self.server_combo.setEnabled(True)
         self.auth_button.setEnabled(True)
+        if self.capture is not None and self.pending_card is None and not self.scan_busy:
+            self.scan_button.setEnabled(self.catalog_ready)
+        if self._close_when_sync_finishes:
+            self._close_when_sync_finishes = False
+            QTimer.singleShot(0, self.close)
 
     def sync_server_data(self):
-        """Manually synchronize local card catalog and prices from CardScanner."""
-        if self.scan_busy or self.pending_card is not None:
-            self.set_status("Save or cancel the pending card before synchronizing scanner data.")
-            return
-        self.sync_data_button.setEnabled(False)
-        self.debug_event(
-            f"Catalog sync started for {eng._safe_debug_url(eng.SERVER_URL)}"
+        """Start a manual catalog/price refresh without blocking the scanner window."""
+        return self.start_server_data_tasks(
+            restore_session=False,
+            sync=True,
+            load_catalog=True,
+            fetch_options=False,
+            flush_queue=False,
+            reason="manual sync",
         )
-        self.set_status("Checking selected server data manifest and downloading any changes…")
-        QApplication.processEvents()
-        try:
-            result = eng.sync_server_data()
-            self.debug_event(
-                f"Catalog sync finished: success={result.get('success')}; "
-                f"downloaded={result.get('downloaded', [])}; errors={result.get('errors', [])}; "
-                f"error={result.get('error', '')}"
-            )
-            changed = result.get("downloaded", [])
-            errors = result.get("errors", [])
-            if changed:
-                loaded = eng.load_local_data()
-                self.debug_event(
-                    f"Downloaded catalog reload success={bool(loaded)}; "
-                    f"database_exists={os.path.isfile(eng.DB_NAME)}"
-                )
-                if not loaded:
-                    self.set_status(
-                        "Data downloaded, but the local card catalog could not be loaded. "
-                        "Check the terminal for details."
-                    )
-                    return
-            if result.get("success"):
-                if changed:
-                    details = []
-                    for name in changed:
-                        info = result.get("details", {}).get(name, {})
-                        if name == "mtg_art_hashes.db":
-                            rows = info.get("row_count")
-                            hashes = info.get("phash_count")
-                            rows_text = f"{int(rows):,}" if rows is not None else "unknown"
-                            hashes_text = f"{int(hashes):,}" if hashes is not None else "unknown"
-                            details.append(f"{rows_text} printings / {hashes_text} image hashes")
-                        elif name == "tcg_prices.json":
-                            price_rows = info.get("price_rows")
-                            price_rows_text = f"{int(price_rows):,}" if price_rows is not None else "unknown"
-                            details.append(
-                                f"{price_rows_text} price rows "
-                                f"(TCGCSV {info.get('source_updated') or 'source date unavailable'})"
-                            )
-                    note = "; ".join(details) if details else ", ".join(changed)
-                    self.set_status(f"Server data synchronized. Updated: {note}.")
-                else:
-                    self.set_status(
-                        "Server data is already up to date. "
-                        "Local art catalog and TCGCSV prices were not replaced."
-                    )
-            else:
-                if changed:
-                    self.set_status(
-                        f"Partially synchronized {', '.join(changed)}. "
-                        f"Some files were not updated: {'; '.join(errors)}"
-                    )
-                else:
-                    self.set_status(
-                        "Data synchronization failed; existing local files were kept. "
-                        + "; ".join(errors or [result.get("error", "Unknown error")])
-                    )
-        except Exception as exc:
-            traceback.print_exc()
-            self.set_status(f"Data synchronization failed; existing local files were kept: {exc}")
-        finally:
-            self.sync_data_button.setEnabled(True)
-            self.update_connection_status()
 
-    def refresh_people(self):
+    def refresh_people(self, options=None):
         """Resolve exactly the person linked to the signed-in account.
 
         Admin/manager accounts may be offered several authorized people by the API.
@@ -1663,7 +1785,7 @@ class ScannerWindow(QMainWindow):
         matches the authenticated username; it never lets the operator scan for
         another person.
         """
-        options = fetch_scanner_options()
+        options = options if isinstance(options, dict) else fetch_scanner_options()
         self.scanner_options_endpoint_ok = bool(options.get("options_endpoint_ok"))
         self.people_options = options.get("people", [])
         self.current_person = None
@@ -2851,6 +2973,9 @@ class ScannerWindow(QMainWindow):
     def scan_card(self):
         if self.scan_busy or self.review_active:
             return
+        if not self.catalog_ready:
+            self.set_status("The card catalog is still loading. Scanning will be available when synchronization finishes.")
+            return
         if self.scan_worker is not None and self.scan_worker.isRunning():
             return
         if time.monotonic() < self.scan_block_until:
@@ -2984,7 +3109,7 @@ class ScannerWindow(QMainWindow):
         self.scan_busy = False
         self.scan_block_until = time.monotonic() + 1.10
         if not self.review_active:
-            self.scan_button.setEnabled(True)
+            self.scan_button.setEnabled(self.catalog_ready and self.capture is not None)
             self.scan_button.blockSignals(False)
         self.scan_worker = None
 
@@ -3090,9 +3215,14 @@ class ScannerWindow(QMainWindow):
         self.cancel_button.setEnabled(False)
         self.change_printing_button.setEnabled(False)
         self.scan_button.blockSignals(False)
-        self.scan_button.setEnabled(True)
+        self.scan_button.setEnabled(self.catalog_ready and self.capture is not None)
 
     def closeEvent(self, event):
+        if self.server_sync_worker is not None and self.server_sync_worker.isRunning():
+            self._close_when_sync_finishes = True
+            self.set_status("The scanner will close after the current background server task finishes.")
+            event.ignore()
+            return
         if self.scan_worker is not None and self.scan_worker.isRunning():
             self.scan_worker.wait()
         self.release_camera()
