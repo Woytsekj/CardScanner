@@ -2554,3 +2554,43 @@ body.login-screen { background:var(--bg) url("login-background.svg") center / 10
 .audit-verify { margin:8px 0 12px; }
 .audit-table { min-width:900px; font-size:.9rem; }
 .audit-table td { vertical-align:top; word-break:break-word; }
+
+/* Deck catalog search and direct inventory allocation actions */
+.deck-add-catalog-picker {
+  display:grid;
+  flex:1 0 100%;
+  width:100%;
+  min-width:0;
+  gap:9px;
+}
+.deck-add-catalog-picker > label { display:grid; gap:6px; }
+.deck-add-catalog-picker .search-inline { display:flex; gap:8px; min-width:0; }
+.deck-add-catalog-picker .search-inline input { flex:1 1 auto; min-width:0; }
+.deck-add-catalog-picker .catalog-results { max-height:280px; }
+.deck-add-printing-preview {
+  justify-content:flex-start;
+  min-height:110px;
+  padding:8px 12px;
+}
+.deck-add-printing-preview img { height:150px; max-width:106px; }
+.deck-inspector-move-form {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:flex-end;
+  gap:8px;
+  margin-top:9px;
+}
+.deck-inspector-move-quantity {
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  color:var(--muted);
+  font-size:11px;
+}
+.deck-inspector-move-quantity input { width:64px; }
+.deck-inspector-source-row .deck-source-action { min-height:34px; }
+@media (max-width:600px) {
+  .deck-add-printing-preview { min-height:96px; }
+  .deck-inspector-move-form { align-items:stretch; }
+  .deck-inspector-move-form .deck-source-action { flex:1 1 120px; }
+}
