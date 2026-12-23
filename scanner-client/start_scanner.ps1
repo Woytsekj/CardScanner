@@ -19,7 +19,8 @@ if (-not (Test-Path -LiteralPath $ConfigFile)) {
 }
 
 $env:MTG_SCANNER_DATA_DIR = $DataDir
-$env:MTG_SCANNER_SESSION_FILE = Join-Path $DataDir "scanner_session.json"
+$DefaultSessionFile = Join-Path $DataDir "scanner_session.json"
+$env:MTG_SCANNER_SESSION_FILE = $DefaultSessionFile
 $env:PYTHONUNBUFFERED = "1"
 
 try {
@@ -33,7 +34,7 @@ catch {
 if (-not $env:MTG_SCANNER_DATA_DIR) {
     $env:MTG_SCANNER_DATA_DIR = $DataDir
 }
-if (-not $env:MTG_SCANNER_SESSION_FILE) {
+if (-not $env:MTG_SCANNER_SESSION_FILE -or $env:MTG_SCANNER_SESSION_FILE -eq $DefaultSessionFile) {
     $env:MTG_SCANNER_SESSION_FILE = Join-Path $env:MTG_SCANNER_DATA_DIR "scanner_session.json"
 }
 
