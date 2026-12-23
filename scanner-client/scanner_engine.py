@@ -610,6 +610,10 @@ SCRYFALL_LOOKUP_ENABLED = os.environ.get("MTG_SCRYFALL_LOOKUP_ENABLED", "1").str
 SCRYFALL_TIMEOUT = float(os.environ.get("MTG_SCRYFALL_TIMEOUT", "8"))
 
 cards_by_name = {}
+cards_by_set = {}
+cards_by_set_collector = {}
+all_card_sets = set()
+all_multiface_names = set()
 all_card_names = []
 all_hashes_flat = []
 tcg_prices = {}
@@ -1567,10 +1571,77 @@ def save_scan(
 
 
 # ----------------- Data Loading -----------------
+def build_local_catalog_indexes(entries):
+    """Build reusable name, set, and exact set/collector indexes for printings."""
+    name_index = {}
+    set_index = {}
+    set_collector_index = {}
+    set_codes = set()
+    multiface_names = set()
+    indexed_entries = list(entries)
+
+    for entry in indexed_entries:
+        name = str(entry.get("name") or "")
+        set_code = str(entry.get("set") or "").strip().casefold()
+        collector_key = _normalize_collector_number(entry.get("collector_number"))
+        if set_code:
+            set_codes.add(set_code)
+            set_index.setdefault(set_code, []).append(entry)
+            if collector_key:
+                set_collector_index.setdefault(
+                    (set_code, collector_key), []
+                ).append(entry)
+
+        if "//" in name:
+            multiface_names.add(name.casefold())
+
+        for alias in card_name_aliases(name):
+            normalized_alias = str(alias or "").casefold().strip()
+            if normalized_alias:
+                name_index.setdefault(normalized_alias, []).append(entry)
+
+    return (
+        name_index,
+        set_index,
+        set_collector_index,
+        set_codes,
+        multiface_names,
+        indexed_entries,
+    )
+
+
+def _phash_to_int(value):
+    """Convert an ImageHash/hex pHash to its unsigned 64-bit integer form."""
+    try:
+        raw = str(value).strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{1,16}", raw):
+            return None
+        return int(raw, 16)
+    except (TypeError, ValueError):
+        return None
+
+
+def hamming_distance_matrix(scan_hash_values, catalog_hash_values):
+    """Vectorized 64-bit Hamming distances; rows are scans, columns are printings."""
+    if not scan_hash_values or not catalog_hash_values:
+        return np.empty((len(scan_hash_values), len(catalog_hash_values)), dtype=np.uint8)
+    scans = np.asarray(scan_hash_values, dtype=np.uint64)
+    catalog = np.asarray(catalog_hash_values, dtype=np.uint64)
+    xor = np.bitwise_xor(scans[:, None], catalog[None, :])
+    byte_values = xor.view(np.uint8).reshape(len(scans), len(catalog), 8)
+    return np.unpackbits(byte_values, axis=2).sum(axis=2).astype(np.uint8)
+
+
 def load_local_data():
-    global cards_by_name, all_card_names, all_hashes_flat, tcg_prices
+    global cards_by_name, cards_by_set, cards_by_set_collector
+    global all_card_sets, all_multiface_names, all_card_names, all_hashes_flat
+    global tcg_prices
 
     cards_by_name.clear()
+    cards_by_set.clear()
+    cards_by_set_collector.clear()
+    all_card_sets.clear()
+    all_multiface_names.clear()
     all_card_names.clear()
     all_hashes_flat.clear()
     tcg_prices.clear()
@@ -1592,7 +1663,10 @@ def load_local_data():
         c.execute("SELECT scryfall_id, name, set_code, rarity, tcgplayer_id, phash FROM card_art")
         rows = c.fetchall()
         has_cn = False
+    finally:
+        conn.close()
 
+    entries = []
     for row in rows:
         if has_cn:
             scryfall_id, name, set_code, rarity, tcg_id, phash_str, col_num = row
@@ -1601,28 +1675,41 @@ def load_local_data():
             col_num = None
         try:
             phash = imagehash.hex_to_hash(phash_str)
+            hash_int = _phash_to_int(phash)
+            if hash_int is None:
+                continue
         except Exception:
             continue
-        entry = {
+        entries.append({
             "id": scryfall_id,
             "name": name,
             "set": str(set_code).upper(),
             "rarity": str(rarity).capitalize(),
             "tcg_id": tcg_id,
             "hash": phash,
+            "_hash_int": hash_int,
             "collector_number": str(col_num) if col_num else None,
-        }
-        # Scryfall stores split / Room / multi-faced names as one
-        # "Face A // Face B" printing. Index each face as an alias to the
-        # same physical printing, so either door resolves to one inventory card.
-        for alias in card_name_aliases(name):
-            norm_alias = alias.casefold().strip()
-            cards_by_name.setdefault(norm_alias, []).append(entry)
-        all_hashes_flat.append(entry)
+        })
 
-    all_card_names = list(cards_by_name.keys())
-    conn.close()
-    print(f"Indexed {len(all_hashes_flat)} total card printings across {len(all_card_names)} unique names.")
+    (
+        name_index,
+        set_index,
+        set_collector_index,
+        set_codes,
+        multiface_names,
+        indexed_entries,
+    ) = build_local_catalog_indexes(entries)
+    cards_by_name.update(name_index)
+    cards_by_set.update(set_index)
+    cards_by_set_collector.update(set_collector_index)
+    all_card_sets.update(set_codes)
+    all_multiface_names.update(multiface_names)
+    all_hashes_flat.extend(indexed_entries)
+    all_card_names.extend(name_index.keys())
+    print(
+        f"Indexed {len(all_hashes_flat)} total card printings across "
+        f"{len(all_card_names)} unique names and {len(all_card_sets)} sets."
+    )
 
     if os.path.exists(PRICE_FILE):
         print("Loading TCGplayer offline prices...")
@@ -1681,13 +1768,32 @@ def build_printing_scan_hashes(bgr_card_crop):
 
 
 def score_printing_candidates(scan_hashes, cards):
-    """Return the best whole-card pHash Hamming distance for each local printing."""
+    """Return the best whole-card pHash distance for each local printing."""
     if not scan_hashes or not cards:
         return {}
+
+    usable = [
+        card for card in cards
+        if isinstance(card, dict) and card.get("id") and card.get("hash") is not None
+    ]
+    if not usable:
+        return {}
+
+    scan_values = [_phash_to_int(value) for value in scan_hashes]
+    catalog_values = [card.get("_hash_int") for card in usable]
+    if all(value is not None for value in scan_values) and all(
+        isinstance(value, int) for value in catalog_values
+    ):
+        distances = hamming_distance_matrix(scan_values, catalog_values)
+        best_distances = distances.min(axis=0)
+        return {
+            str(card["id"]): max(0, min(64, int(best_distances[index])))
+            for index, card in enumerate(usable)
+        }
+
+    # Compatibility path for older/custom card dictionaries without the packed hash index.
     scores = {}
-    for card in cards:
-        if not isinstance(card, dict) or not card.get("id") or card.get("hash") is None:
-            continue
+    for card in usable:
         try:
             distance = min(int(scan_hash - card["hash"]) for scan_hash in scan_hashes)
         except Exception:
@@ -2321,10 +2427,20 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
             # misspelled OCR string does not eliminate the correct printing.
             near = process.extract(scanned_name, all_card_names, scorer=fuzz.WRatio, limit=8)
             threshold = max(72.0, title_score - 10.0)
+            candidate_by_id = {}
             for item in near:
                 name_choice, score = item[0], float(item[1])
-                if score >= threshold:
-                    candidate_printings.extend(cards_by_name.get(name_choice, []))
+                if score < threshold:
+                    continue
+                for printing in cards_by_name.get(str(name_choice).casefold(), []):
+                    printing_id = str(printing.get("id") or "").strip()
+                    key = printing_id or (
+                        str(printing.get("name") or "").casefold(),
+                        str(printing.get("set") or "").casefold(),
+                        str(printing.get("collector_number") or "").casefold(),
+                    )
+                    candidate_by_id.setdefault(key, printing)
+            candidate_printings = list(candidate_by_id.values())
             if not candidate_printings:
                 candidate_printings = list(cards_by_name.get(best_name, []))
             print(f"[OCR] '{scanned_name}' -> '{best_name}' ({title_score:.1f}%)")
@@ -2341,7 +2457,7 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
     detected_sets = []
     detected_collector_num = None
     detected_artist = None
-    unique_sets = {str(c["set"]).lower() for c in all_hashes_flat}
+    unique_sets = all_card_sets
 
     if h > 0 and w > 0:
         bottom_y1, bottom_y2 = int(h * 0.87), int(h * 0.998)
@@ -2457,7 +2573,13 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
 
     global_pool = all_hashes_flat
     if detected_sets:
-        global_pool = [c for c in global_pool if str(c["set"]).lower() in set(detected_sets)]
+        # OCR set hints narrow directly to those sets instead of scanning every
+        # printing in the full catalog on each card capture.
+        global_pool = [
+            printing
+            for set_code in dict.fromkeys(str(value).casefold() for value in detected_sets)
+            for printing in cards_by_set.get(set_code, [])
+        ]
         if detected_rarities:
             rarity_pool = [c for c in global_pool if c["rarity"] in detected_rarities]
             if rarity_pool:
@@ -2470,9 +2592,14 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
         target_set = detected_sets[0]
         target_num = detected_collector_num.lstrip("0") or "0"
         ranked = []
-        for c in all_hashes_flat:
-            if str(c["set"]).lower() != target_set.lower():
-                continue
+        target_collector = _normalize_collector_number(detected_collector_num)
+        exact_indexed = cards_by_set_collector.get(
+            (target_set.casefold(), target_collector), []
+        )
+        # The index covers exact numeric/SET-prefixed forms. If it misses, scan
+        # only this set to retain the lower-priority promotional-prefix rules.
+        set_candidates = exact_indexed or cards_by_set.get(target_set.casefold(), [])
+        for c in set_candidates:
             rank = _collector_match_rank(c.get("collector_number"), detected_collector_num)
             if rank >= 0:
                 name_score = fuzz.WRatio(scanned_name, str(c["name"]).lower()) if scanned_name else 0
@@ -2527,12 +2654,42 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
 
     max_dist = 26 if candidate_printings and title_score >= 88 else (24 if candidate_printings else 8)
     valid_matches = []
-    for item in pool_to_search:
-        distances = sorted(hh - item["hash"] for hh in hashes)
-        # Weight the best match, but require the other crops to agree.
-        combined = (distances[0] * 0.50) + (distances[1] * 0.30) + (distances[2] * 0.20)
-        if distances[0] <= max_dist and combined <= max_dist:
-            valid_matches.append((combined, distances, item))
+    packed_catalog_hashes = [item.get("_hash_int") for item in pool_to_search]
+    packed_scan_hashes = [_phash_to_int(value) for value in hashes]
+    if (
+        all(isinstance(value, int) for value in packed_catalog_hashes)
+        and all(value is not None for value in packed_scan_hashes)
+    ):
+        distance_matrix = hamming_distance_matrix(
+            packed_scan_hashes, packed_catalog_hashes
+        )
+        ordered_distances = np.sort(distance_matrix, axis=0)
+        best_distances = ordered_distances[0]
+        combined_distances = (
+            best_distances.astype(np.float32) * 0.50
+            + ordered_distances[1].astype(np.float32) * 0.30
+            + ordered_distances[2].astype(np.float32) * 0.20
+        )
+        valid_indexes = np.flatnonzero(
+            (best_distances <= max_dist)
+            & (combined_distances <= max_dist)
+        )
+        valid_matches = [
+            (
+                float(combined_distances[index]),
+                [int(value) for value in ordered_distances[:, index]],
+                pool_to_search[int(index)],
+            )
+            for index in valid_indexes
+        ]
+    else:
+        # Compatibility path for cards supplied by older caches or tests that
+        # do not carry the packed 64-bit hash prepared by load_local_data().
+        for item in pool_to_search:
+            distances = sorted(hh - item["hash"] for hh in hashes)
+            combined = (distances[0] * 0.50) + (distances[1] * 0.30) + (distances[2] * 0.20)
+            if distances[0] <= max_dist and combined <= max_dist:
+                valid_matches.append((combined, distances, item))
     if not valid_matches:
         # Local image hashes can be stale or missing for some printings.
         # Fall back to an exact-name Scryfall lookup rather than guessing a
