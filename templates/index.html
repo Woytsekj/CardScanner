@@ -502,7 +502,7 @@
         <label>Scanned / acquisition price<input id="inventoryManualPrice" name="price" value="0.00" inputmode="decimal"></label>
         <label>Quantity<input name="quantity" type="number" min="1" step="1" value="1" required></label>
         <label>Collection owner<select name="owner" required>{% for owner in owners %}<option value="{{ owner }}"{% if selected_owner == owner %} selected{% endif %}>{{ owner }}</option>{% endfor %}</select></label>
-        <label>Finish<select name="finish"><option value="normal">Normal</option><option value="foil">Foil</option></select></label>
+        <label>Finish<select name="finish"><option value="normal">Normal</option><option value="foil">Foil</option><option value="etched">Etched Foil</option></select></label>
         <label>Storage location<input name="location" value="Free" list="location-options" placeholder="Free or a storage place"></label>
       </div>
       <div class="manual-preview"><img id="inventoryManualPreview" src="" alt="" hidden><span id="inventoryManualPreviewText">Select a catalog printing to preview its image.</span></div>
