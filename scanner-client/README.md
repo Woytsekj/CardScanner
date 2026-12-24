@@ -31,7 +31,7 @@ The desktop scanner is based on the v36 detector path, with a conservative rotat
 
 - The standalone Windows installer and Linux AppImage include their Python runtimes; no system Python installation is required for those packages.
 - Python 3.11 or 3.12 and Fish are required only when running a Linux/Windows source checkout with the developer launchers.
-- The AppImage targets x86-64 Linux distributions using glibc 2.28 or newer. Alpine/musl is not supported by this build.
+- The AppImage targets x86-64 Linux distributions using glibc 2.28 or newer. Alpine/musl is not supported by this build. Its package includes the EGL/OpenGL dispatch libraries needed by Qt; actual graphics drivers remain supplied by the host system.
 - Packages listed in `scanner_requirements.txt` (includes OpenCV, ImageHash, Pillow, EasyOCR, NumPy, TheFuzz, Requests, and PySide6).
 - Network access to the MTG Scanner server.
 - An active CardScanner account linked to an active collection/person. A shared scanner API key is no longer required.
