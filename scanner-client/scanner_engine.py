@@ -10,16 +10,29 @@ import os
 import platform
 import shutil
 import sys
-import easyocr
+import importlib
 import re
 import numpy as np
 import requests
 import uuid
 
-try:
-    import torch
-except Exception:
-    torch = None
+OCR_DISABLED = os.environ.get("MTG_SCANNER_DISABLE_OCR", "0").strip().casefold() in {
+    "1", "true", "yes", "on"
+}
+easyocr = None
+torch = None
+OCR_IMPORT_ERROR = None
+
+if not OCR_DISABLED:
+    try:
+        easyocr = importlib.import_module("easyocr")
+    except Exception as exc:
+        OCR_IMPORT_ERROR = exc
+        print(f"[OCR] EasyOCR is unavailable: {exc}")
+    try:
+        torch = importlib.import_module("torch")
+    except Exception:
+        torch = None
 from datetime import datetime, timezone
 from io import BytesIO
 from urllib.parse import urlsplit
@@ -599,8 +612,11 @@ def configure_server_url(value: str, *, restore_session: bool = True) -> dict:
 
 
 _load_saved_server_session()
+OCR_AVAILABLE = easyocr is not None and not OCR_DISABLED
 OCR_GPU_SETTING = os.environ.get("MTG_OCR_GPU", "auto").strip().lower()
-if OCR_GPU_SETTING in {"0", "false", "no", "off", "cpu"}:
+if not OCR_AVAILABLE:
+    OCR_GPU = False
+elif OCR_GPU_SETTING in {"0", "false", "no", "off", "cpu"}:
     OCR_GPU = False
 elif OCR_GPU_SETTING in {"1", "true", "yes", "on", "gpu"}:
     OCR_GPU = True
@@ -617,8 +633,13 @@ if torch is not None:
             print(f"[OCR] PyTorch CUDA available={torch.cuda.is_available()}")
     except Exception as exc:
         print(f"[OCR] Could not query PyTorch GPU status: {exc}")
-else:
+elif OCR_AVAILABLE:
     print("[OCR] PyTorch is unavailable; EasyOCR will use CPU.")
+
+if OCR_DISABLED:
+    print("[OCR] CardScanner Lite build: PyTorch and EasyOCR are disabled.")
+elif not OCR_AVAILABLE:
+    print("[OCR] EasyOCR could not be imported; OCR-dependent recognition is disabled.")
 SCRYFALL_USER_AGENT = os.environ.get("MTG_SCRYFALL_USER_AGENT", f"MTGScannerClient/2.0 ({SCANNER_DEVICE})")
 SCRYFALL_CACHE_FILE = os.path.join(DATA_DIR, "scryfall_print_cache.json")
 SCRYFALL_LOOKUP_ENABLED = os.environ.get("MTG_SCRYFALL_LOOKUP_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
@@ -662,21 +683,24 @@ def _prepare_easyocr_model_directory():
 
 
 EASYOCR_MODEL_DIR = _prepare_easyocr_model_directory()
-print(f"Initializing EasyOCR reader (GPU={OCR_GPU})...")
-try:
-    reader = easyocr.Reader(
-        ["en"],
-        gpu=OCR_GPU,
-        model_storage_directory=EASYOCR_MODEL_DIR,
-    )
-except Exception as exc:
-    print(f"[!] EasyOCR GPU initialization failed ({exc}); falling back to CPU.")
-    OCR_GPU = False
-    reader = easyocr.Reader(
-        ["en"],
-        gpu=False,
-        model_storage_directory=EASYOCR_MODEL_DIR,
-    )
+reader = None
+if OCR_AVAILABLE:
+    print(f"Initializing EasyOCR reader (GPU={OCR_GPU})...")
+    try:
+        reader = easyocr.Reader(
+            ["en"],
+            gpu=OCR_GPU,
+            model_storage_directory=EASYOCR_MODEL_DIR,
+        )
+    except Exception as exc:
+        print(f"[!] EasyOCR GPU initialization failed ({exc}); falling back to CPU.")
+        OCR_GPU = False
+        reader = easyocr.Reader(
+            ["en"],
+            gpu=False,
+            model_storage_directory=EASYOCR_MODEL_DIR,
+        )
+    OCR_AVAILABLE = reader is not None
 
 
 def _normalize_camera_source(source=None):
@@ -2013,7 +2037,7 @@ def _read_split_face_title(bgr_card_crop, current_best):
     individual OCR text lines. A result is eligible only when that face name
     aliases to a catalog printing whose canonical name contains "//".
     """
-    if bgr_card_crop is None or not getattr(bgr_card_crop, "size", 0):
+    if reader is None or bgr_card_crop is None or not getattr(bgr_card_crop, "size", 0):
         return None
 
     split_best = ("", 0.0, "")
@@ -2125,6 +2149,8 @@ def _read_best_title(bgr_card_crop):
     as soon as a high-confidence catalog name is found.
     """
     best = ("", 0.0, "")
+    if reader is None:
+        return best
     for label, variant in _title_ocr_variants(bgr_card_crop):
         try:
             raw_parts = reader.readtext(variant, detail=0)
@@ -2451,6 +2477,8 @@ def _guess_artist_from_metadata(raw_text: str, words: list[str]) -> str | None:
 
 
 def _read_metadata_fallback(bgr_card_crop):
+    if reader is None:
+        return "", None
     """A second, targeted OCR pass for tiny collector/set/artist text.
 
     Only called for ambiguous title matches when the first metadata pass failed
@@ -2597,11 +2625,14 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
             big_bottom = cv2.resize(bottom_crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         else:
             big_bottom = bottom_crop
-        try:
-            bottom_results = reader.readtext(big_bottom, detail=0)
-        except Exception as exc:
-            print(f"[OCR META] footer OCR failed; continuing with title/image matching: {exc}")
+        if reader is None:
             bottom_results = []
+        else:
+            try:
+                bottom_results = reader.readtext(big_bottom, detail=0)
+            except Exception as exc:
+                print(f"[OCR META] footer OCR failed; continuing with title/image matching: {exc}")
+                bottom_results = []
         raw_bottom_text = " ".join(bottom_results).lower()
         clean_bottom_text = re.sub(r"[^a-z0-9/ -]", " ", raw_bottom_text)
         clean_bottom_text = re.sub(r"\s+", " ", clean_bottom_text).strip()
