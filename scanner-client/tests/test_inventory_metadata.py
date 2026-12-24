@@ -24,7 +24,7 @@ def load_engine(disable_ocr=False):
     thefuzz = types.ModuleType("thefuzz")
     thefuzz.fuzz = types.SimpleNamespace()
     thefuzz.process = types.SimpleNamespace()
-    env = {"MTG_SCANNER_DISABLE_OCR": "1"} if disable_ocr else {}
+    env = {"MTG_SCANNER_DISABLE_OCR": "1" if disable_ocr else "0"}
     with (
         patch.dict(sys.modules, {
             "imagehash": imagehash,
