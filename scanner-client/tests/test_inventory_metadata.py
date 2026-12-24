@@ -296,6 +296,57 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertTrue(captured["is_vending"])
         self.assertTrue(captured["vending"])
 
+    def test_scryfall_image_metadata_returns_front_and_back_for_double_faced_cards(self):
+        card = {
+            "id": "double-faced-test",
+            "name": "Daybound // Nightbound",
+            "layout": "transform",
+            "card_faces": [
+                {"name": "Daybound", "image_uris": {"normal": "https://img.example/front.jpg"}},
+                {"name": "Nightbound", "image_uris": {"normal": "https://img.example/back.jpg"}},
+            ],
+        }
+        metadata = self.eng.scryfall_printing_image_metadata(card)
+        self.assertEqual(metadata["layout"], "transform")
+        self.assertEqual(metadata["image_url"], "https://img.example/front.jpg")
+        self.assertEqual(metadata["face_names"], ["Daybound", "Nightbound"])
+        self.assertEqual(
+            [(face["side"], face["name"], face["image_url"]) for face in metadata["image_faces"]],
+            [
+                ("Front", "Daybound", "https://img.example/front.jpg"),
+                ("Back", "Nightbound", "https://img.example/back.jpg"),
+            ],
+        )
+
+    def test_single_faced_adventure_does_not_split_into_two_review_images(self):
+        card = {
+            "name": "Adventure Card // Adventure",
+            "layout": "adventure",
+            "image_uris": {"normal": "https://img.example/adventure-card.jpg"},
+            "card_faces": [
+                {"name": "Adventure Card", "image_uris": {"normal": "https://img.example/adventure-card.jpg"}},
+                {"name": "Adventure", "image_uris": {"normal": "https://img.example/adventure-side.jpg"}},
+            ],
+        }
+        metadata = self.eng.scryfall_printing_image_metadata(card)
+        self.assertEqual(len(metadata["image_faces"]), 1)
+        self.assertEqual(metadata["image_faces"][0]["side"], "Card")
+        self.assertEqual(metadata["image_url"], "https://img.example/adventure-card.jpg")
+
+    def test_etched_finish_is_distinct_and_selected_when_supported(self):
+        self.assertEqual(self.eng.normalize_print_finish("nonfoil"), "normal")
+        self.assertEqual(self.eng.normalize_print_finish("foil"), "foil")
+        self.assertEqual(self.eng.normalize_print_finish("foil etched"), "etched")
+        self.assertEqual(
+            self.eng.choose_supported_print_finish("normal", ["etched"]),
+            "etched",
+        )
+        self.assertEqual(
+            self.eng.choose_supported_print_finish("etched", ["nonfoil", "foil", "etched"]),
+            "etched",
+        )
+        self.assertEqual(self.eng.print_finish_label("etched"), "Etched Foil")
+
     def test_account_price_response_preserves_local_printing_finish_metadata(self):
         self.eng.SESSION_USERNAME = "alice"
         self.eng.SESSION_CSRF_TOKEN = "csrf"

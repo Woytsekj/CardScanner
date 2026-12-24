@@ -989,7 +989,119 @@ def sync_server_data() -> dict:
 
 
 def normalized_finish(is_foil_mode: bool) -> str:
+    """Compatibility helper for the legacy Normal/Foil image matcher."""
     return "foil" if is_foil_mode else "normal"
+
+
+def normalize_print_finish(value) -> str:
+    """Preserve Scryfall's distinct nonfoil, foil, and etched finishes."""
+    if isinstance(value, bool):
+        return "foil" if value else "normal"
+    raw = str(value or "normal").strip().casefold().replace("_", " ").replace("-", " ")
+    raw = " ".join(raw.split())
+    if raw in {"etched", "etched foil", "foil etched"}:
+        return "etched"
+    if raw in {
+        "foil", "traditional foil", "surge foil", "galaxy foil",
+        "textured foil", "glossy foil",
+    }:
+        return "foil"
+    return "normal"
+
+
+def choose_supported_print_finish(preferred, finishes=None) -> str:
+    """Choose an exact physical finish supported by the selected Scryfall printing."""
+    wanted = normalize_print_finish(preferred)
+    available = {
+        normalize_print_finish(value)
+        for value in (finishes or [])
+        if str(value or "").strip()
+    }
+    if not available:
+        return wanted
+    if wanted in available:
+        return wanted
+    for candidate in ("normal", "foil", "etched"):
+        if candidate in available:
+            return candidate
+    return wanted
+
+
+def print_finish_label(value) -> str:
+    return {
+        "normal": "Normal",
+        "foil": "Foil",
+        "etched": "Etched Foil",
+    }[normalize_print_finish(value)]
+
+
+DOUBLE_SIDED_LAYOUTS = {
+    "transform", "modal_dfc", "double_faced_token", "reversible_card",
+}
+
+
+def scryfall_printing_image_metadata(card: dict) -> dict:
+    """Return face-specific image URLs for true double-sided Scryfall layouts."""
+    if not isinstance(card, dict):
+        card = {}
+    layout = str(card.get("layout") or "").strip().casefold()
+    raw_faces = card.get("card_faces")
+    raw_faces = raw_faces if isinstance(raw_faces, list) else []
+    face_names = [
+        str(face.get("name") or "").strip()
+        for face in raw_faces
+        if isinstance(face, dict) and str(face.get("name") or "").strip()
+    ]
+    image_faces = []
+
+    if layout in DOUBLE_SIDED_LAYOUTS:
+        for index, face in enumerate(raw_faces):
+            if not isinstance(face, dict):
+                continue
+            uris = face.get("image_uris")
+            if not isinstance(uris, dict):
+                continue
+            image_url = uris.get("normal") or uris.get("large") or uris.get("png")
+            if not image_url:
+                continue
+            side = "Front" if index == 0 else ("Back" if index == 1 else f"Face {index + 1}")
+            image_faces.append({
+                "side": side,
+                "name": str(face.get("name") or "").strip(),
+                "image_url": str(image_url),
+            })
+
+    # Single-faced cards, and layouts such as Adventure/Split that present
+    # multiple names on one physical face, use the card-level image.
+    if not image_faces:
+        uris = card.get("image_uris")
+        if isinstance(uris, dict):
+            image_url = uris.get("normal") or uris.get("large") or uris.get("png")
+            if image_url:
+                image_faces = [{
+                    "side": "Card",
+                    "name": str(card.get("name") or "").strip(),
+                    "image_url": str(image_url),
+                }]
+        if not image_faces and raw_faces:
+            # Some API responses omit the top-level image for non-DFC layouts.
+            first = raw_faces[0] if isinstance(raw_faces[0], dict) else {}
+            uris = first.get("image_uris") if isinstance(first, dict) else None
+            if isinstance(uris, dict):
+                image_url = uris.get("normal") or uris.get("large") or uris.get("png")
+                if image_url:
+                    image_faces = [{
+                        "side": "Card",
+                        "name": str(first.get("name") or "").strip(),
+                        "image_url": str(image_url),
+                    }]
+
+    return {
+        "layout": layout,
+        "face_names": face_names,
+        "image_faces": image_faces,
+        "image_url": image_faces[0]["image_url"] if image_faces else None,
+    }
 
 
 # ----------------- CV Math Helpers -----------------
@@ -2267,6 +2379,7 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
         data = response.json()
         prints = []
         for card in data.get("data", []):
+            image_metadata = scryfall_printing_image_metadata(card)
             prints.append({
                 "id": card.get("id"),
                 "name": card.get("name"),
@@ -2274,14 +2387,11 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
                 "collector_number": str(card.get("collector_number") or ""),
                 "tcg_id": card.get("tcgplayer_id"),
                 "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
-                "image_url": ((card.get("image_uris") or {}).get("normal") if isinstance(card.get("image_uris"), dict) else None),
+                "image_url": image_metadata["image_url"],
+                "image_faces": image_metadata["image_faces"],
                 "rarity": str(card.get("rarity") or "?").capitalize(),
-                "layout": str(card.get("layout") or "").lower(),
-                "face_names": [
-                    str(face.get("name") or "").strip()
-                    for face in (card.get("card_faces") or [])
-                    if isinstance(face, dict) and str(face.get("name") or "").strip()
-                ],
+                "layout": image_metadata["layout"],
+                "face_names": image_metadata["face_names"],
             })
         cache[key] = prints
         _write_scryfall_cache(cache)
@@ -2330,10 +2440,7 @@ def _scryfall_exact_set_collector_print(set_code: str, collector_number: str, ex
             )
             return None
 
-        image_uris = card.get("image_uris") or {}
-        if not image_uris and isinstance(card.get("card_faces"), list) and card["card_faces"]:
-            image_uris = card["card_faces"][0].get("image_uris") or {}
-
+        image_metadata = scryfall_printing_image_metadata(card)
         return {
             "id": card.get("id"),
             "name": card_name,
@@ -2341,14 +2448,11 @@ def _scryfall_exact_set_collector_print(set_code: str, collector_number: str, ex
             "collector_number": str(card.get("collector_number") or number),
             "tcg_id": card.get("tcgplayer_id"),
             "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
-            "image_url": image_uris.get("normal") if isinstance(image_uris, dict) else None,
+            "image_url": image_metadata["image_url"],
+            "image_faces": image_metadata["image_faces"],
             "rarity": str(card.get("rarity") or "?").capitalize(),
-            "layout": str(card.get("layout") or "").lower(),
-            "face_names": [
-                str(face.get("name") or "").strip()
-                for face in (card.get("card_faces") or [])
-                if isinstance(face, dict) and str(face.get("name") or "").strip()
-            ],
+            "layout": image_metadata["layout"],
+            "face_names": image_metadata["face_names"],
         }
     except Exception as exc:
         print(f"[SCRYFALL] Exact set/collector lookup failed for {code.upper()} #{number}: {exc}")
@@ -2543,7 +2647,7 @@ def _scryfall_name_artist_prints(name: str, artist: str) -> list[dict]:
                 "tcg_id": card.get("tcgplayer_id"),
                 "artist": card.get("artist") or "",
                 "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
-                "image_url": ((card.get("image_uris") or {}).get("normal") if isinstance(card.get("image_uris"), dict) else None),
+                **scryfall_printing_image_metadata(card),
             })
         cache[cache_key] = prints
         _write_scryfall_cache(cache)

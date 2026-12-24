@@ -534,15 +534,22 @@ class ClickableImageLabel(QLabel):
 
 
 class ExpandedCardImageDialog(QDialog):
-    def __init__(self, printing_pixmap, captured_pixmap=None, parent=None):
+    def __init__(self, printing_images, captured_pixmap=None, parent=None):
         super().__init__(parent)
-        self.printing_pixmap = printing_pixmap
+        if isinstance(printing_images, QPixmap):
+            printing_images = [("Selected Printing", printing_images)]
+        self.printing_images = [
+            (str(label), pixmap)
+            for label, pixmap in (printing_images or [])
+            if isinstance(pixmap, QPixmap) and not pixmap.isNull()
+        ]
         self.captured_pixmap = (
             captured_pixmap if isinstance(captured_pixmap, QPixmap) else QPixmap()
         )
+        column_count = len(self.printing_images) + (0 if self.captured_pixmap.isNull() else 1)
         self.setWindowTitle("Card Review · Printing Comparison")
-        self.setMinimumSize(760, 620)
-        self.resize(1040, 900)
+        self.setMinimumSize(max(760, 340 * max(1, column_count)), 620)
+        self.resize(max(1040, 360 * max(1, column_count)), 900)
         self.setStyleSheet(
             "QDialog { background:#09111f; color:#e9f2ff; } "
             "QLabel { color:#e9f2ff; }"
@@ -550,16 +557,16 @@ class ExpandedCardImageDialog(QDialog):
         layout = QVBoxLayout(self)
         images_row = QHBoxLayout()
         images_row.setSpacing(12)
+        self.image_columns = []
 
         if not self.captured_pixmap.isNull():
-            self.captured_image = self._add_image_column(
-                images_row, "CAPTURED CAMERA IMAGE", self.captured_pixmap
+            self.image_columns.append(
+                self._add_image_column(images_row, "CAPTURED CAMERA IMAGE", self.captured_pixmap)
             )
-        else:
-            self.captured_image = None
-        self.printing_image = self._add_image_column(
-            images_row, "SELECTED PRINTING", self.printing_pixmap
-        )
+        for label, pixmap in self.printing_images:
+            self.image_columns.append(
+                self._add_image_column(images_row, f"SELECTED PRINTING · {label}", pixmap)
+            )
         layout.addLayout(images_row, 1)
 
         close_button = QPushButton("Close")
@@ -570,11 +577,12 @@ class ExpandedCardImageDialog(QDialog):
     def _add_image_column(self, row, heading, pixmap):
         column = QVBoxLayout()
         label = QLabel(heading)
+        label.setWordWrap(True)
         label.setStyleSheet("color:#9eb2cc; font-size:12px; font-weight:800;")
         column.addWidget(label)
         image = QLabel()
         image.setAlignment(Qt.AlignCenter)
-        image.setMinimumSize(300, 520)
+        image.setMinimumSize(280, 500)
         image.setStyleSheet(
             "background:#07101e; border:1px solid #304765; border-radius:8px;"
         )
@@ -584,9 +592,7 @@ class ExpandedCardImageDialog(QDialog):
         return image
 
     def _refresh_images(self):
-        for image in (self.captured_image, self.printing_image):
-            if image is None:
-                continue
+        for image in self.image_columns:
             pixmap = getattr(image, "_source_pixmap", QPixmap())
             if not pixmap.isNull():
                 image.setPixmap(
@@ -600,16 +606,57 @@ class ExpandedCardImageDialog(QDialog):
         self._refresh_images()
 
 
+def compose_review_face_preview(face_items):
+    """Create a compact side-by-side front/back thumbnail for a double-faced card."""
+    valid = [
+        (str(label), pixmap)
+        for label, pixmap in (face_items or [])
+        if isinstance(pixmap, QPixmap) and not pixmap.isNull()
+    ]
+    if not valid:
+        return QPixmap()
+    if len(valid) == 1:
+        return valid[0][1]
+
+    card_width = 300
+    card_height = 420
+    margin = 14
+    gap = 12
+    header_height = 28
+    width = margin * 2 + len(valid) * card_width + (len(valid) - 1) * gap
+    height = margin * 2 + header_height + card_height
+    preview = QPixmap(width, height)
+    preview.fill(QColor("#07101e"))
+    painter = QPainter(preview)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    painter.setPen(QColor("#d8e6f7"))
+    painter.setFont(QFont("Sans Serif", 15, QFont.Weight.Bold))
+    for index, (label, pixmap) in enumerate(valid):
+        x = margin + index * (card_width + gap)
+        painter.drawText(x, margin + 19, label.upper())
+        scaled = pixmap.scaled(
+            QSize(card_width, card_height),
+            Qt.KeepAspectRatio,
+            Qt.SmoothTransformation,
+        )
+        image_x = x + (card_width - scaled.width()) // 2
+        image_y = margin + header_height + (card_height - scaled.height()) // 2
+        painter.drawPixmap(image_x, image_y, scaled)
+    painter.end()
+    return preview
+
+
 class ScanRecognitionWorker(QThread):
     """Run OCR, catalog matching, and price lookups without blocking the camera UI."""
 
     result_ready = Signal(object)
     error_ready = Signal(str, str)
 
-    def __init__(self, scan_crop, is_foil_mode):
+    def __init__(self, scan_crop, requested_finish):
         super().__init__()
         self.scan_crop = scan_crop.copy()
-        self.is_foil_mode = bool(is_foil_mode)
+        self.finish = eng.normalize_print_finish(requested_finish)
+        self.is_foil_mode = self.finish != "normal"
 
     def run(self):
         try:
@@ -626,7 +673,7 @@ class ScanRecognitionWorker(QThread):
             prices = {}
             card_pricing = None
             price = "N/A"
-            finish = eng.normalized_finish(self.is_foil_mode)
+            finish = self.finish
 
             if match:
                 tcg_raw = match.get("tcg_id")
@@ -654,26 +701,19 @@ class ScanRecognitionWorker(QThread):
                 if prices is None:
                     prices = eng.tcg_prices.get(tcg_id, {}) if tcg_id else {}
 
-                available_finishes = {
-                    str(value).lower()
-                    for value in (
-                        (card_pricing or {}).get("finishes")
-                        or match.get("server_finishes")
-                        or match.get("finishes")
-                        or []
-                    )
-                }
-                if (
-                    finish == "normal"
-                    and available_finishes
-                    and "nonfoil" not in available_finishes
-                    and ("foil" in available_finishes or "etched" in available_finishes)
-                ):
-                    finish = "foil"
+                available_finishes = (
+                    (card_pricing or {}).get("finishes")
+                    or match.get("server_finishes")
+                    or match.get("finishes")
+                    or []
+                )
+                finish = eng.choose_supported_print_finish(finish, available_finishes)
 
+                # There is no generic Etched price. Never substitute ordinary
+                # foil/nonfoil pricing for a distinct etched physical finish.
                 chosen = prices.get(finish) if isinstance(prices, dict) else None
-                if chosen is None and isinstance(prices, dict):
-                    chosen = prices.get("normal") if finish == "foil" else prices.get("foil")
+                if chosen is None and isinstance(prices, dict) and finish == "foil":
+                    chosen = prices.get("normal")
                 price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
 
             self.result_ready.emit({
@@ -863,6 +903,8 @@ class ScannerWindow(QMainWindow):
         self.review_active = False
         self.current_person = None
         self.review_image_cache = {}
+        self.review_image_face_cache = {}
+        self.current_review_image_sid = None
         self.pending_price = None
         self.pending_finish = "normal"
         self.pending_quantity = 1
@@ -1010,7 +1052,7 @@ class ScannerWindow(QMainWindow):
         self.review_image_label = ClickableImageLabel("Scan a card to preview its printing")
         self.review_image_label.setAlignment(Qt.AlignCenter)
         self.review_image_label.clicked.connect(self.open_expanded_review_image)
-        self.review_image_label.setFixedSize(150, 208)
+        self.review_image_label.setFixedSize(220, 180)
         self.review_image_label.setStyleSheet(
             "background:#07101e; border:1px solid #304765; border-radius:8px; color:#9eb2cc;"
         )
@@ -1046,8 +1088,9 @@ class ScannerWindow(QMainWindow):
         finish_heading = QLabel("Finish")
         review_layout.addWidget(finish_heading)
         self.finish_combo = QComboBox()
-        self.finish_combo.addItem("Normal", False)
-        self.finish_combo.addItem("Foil", True)
+        self.finish_combo.addItem("Normal", "normal")
+        self.finish_combo.addItem("Foil", "foil")
+        self.finish_combo.addItem("Etched Foil", "etched")
         self.finish_combo.currentIndexChanged.connect(self.on_finish_changed)
         review_layout.addWidget(self.finish_combo)
 
@@ -2211,8 +2254,8 @@ class ScannerWindow(QMainWindow):
         if key_text == self.hotkeys["finish"].casefold():
             if self.pending_card is None and not self.scan_busy:
                 print("[HOTKEY] finish key handler activated", flush=True)
-                self.debug_event("Normal/Foil shortcut activated.")
-                next_index = 1 if not self.is_foil_mode else 0
+                self.debug_event("Finish shortcut activated.")
+                next_index = (self.finish_combo.currentIndex() + 1) % max(1, self.finish_combo.count())
                 self.finish_combo.setCurrentIndex(next_index)
                 return True
 
@@ -2287,25 +2330,29 @@ class ScannerWindow(QMainWindow):
         dialog.exec()
 
     def open_expanded_review_image(self):
-        pixmap = getattr(self.review_image_label, "source_pixmap", QPixmap())
-        if pixmap is None or pixmap.isNull():
+        sid = str(getattr(self, "current_review_image_sid", "") or "")
+        face_items = getattr(self, "review_image_face_cache", {}).get(sid, [])
+        if not face_items:
+            pixmap = getattr(self.review_image_label, "source_pixmap", QPixmap())
+            face_items = [("Selected Printing", pixmap)] if not pixmap.isNull() else []
+        if not face_items:
             return
         captured = getattr(self, "captured_card_pixmap", QPixmap())
         if (
-            not captured.isNull()
-            and not pixmap.isNull()
-            and captured.cacheKey() == pixmap.cacheKey()
+            len(face_items) == 1
+            and not captured.isNull()
+            and captured.cacheKey() == face_items[0][1].cacheKey()
         ):
-            # During OCR the review thumbnail is the captured image itself;
-            # avoid showing that same image twice until a printing is selected.
+            # During OCR the review thumbnail is the captured image itself.
             captured = QPixmap()
-        dialog = ExpandedCardImageDialog(pixmap, captured, self)
+        dialog = ExpandedCardImageDialog(face_items, captured, self)
         dialog.exec()
 
     def show_review_card_image(self, card):
-        """Load the selected Scryfall printing artwork into the review panel."""
+        """Load the selected printing and every face of a double-sided card."""
         sid = str((card or {}).get("id") or "").strip()
         if not sid:
+            self.current_review_image_sid = None
             captured = getattr(self, "captured_card_pixmap", QPixmap())
             if not captured.isNull():
                 self.review_image_label.setText("")
@@ -2314,56 +2361,103 @@ class ScannerWindow(QMainWindow):
                 self.review_image_label.set_source_pixmap(QPixmap())
                 self.review_image_label.setText("No matched printing yet")
             return
+
+        self.current_review_image_sid = sid
         if sid in self.review_image_cache:
-            pix = self.review_image_cache[sid]
             self.review_image_label.setText("")
-            self.review_image_label.set_source_pixmap(pix)
+            self.review_image_label.set_source_pixmap(self.review_image_cache[sid])
             return
 
-        image_url = (card or {}).get("image_url")
-        if not image_url:
+        selected = dict(card or {})
+        cached_printing = None
+        if not selected.get("image_faces") or not selected.get("image_url"):
             try:
                 cached = eng._read_scryfall_cache()
                 for prints in cached.values():
                     if not isinstance(prints, list):
                         continue
-                    found = next(
-                        (item for item in prints if isinstance(item, dict) and str(item.get("id") or "") == sid),
+                    cached_printing = next(
+                        (
+                            item for item in prints
+                            if isinstance(item, dict) and str(item.get("id") or "") == sid
+                        ),
                         None,
                     )
-                    if found:
-                        image_url = found.get("image_url")
-                        if image_url:
-                            break
+                    if cached_printing:
+                        break
             except Exception:
-                image_url = None
-        if not image_url:
+                cached_printing = None
+        if cached_printing:
+            for key in ("image_url", "image_faces", "layout", "face_names"):
+                if not selected.get(key) and cached_printing.get(key):
+                    selected[key] = cached_printing[key]
+
+        layout = str(selected.get("layout") or "").casefold()
+        face_names = selected.get("face_names") if isinstance(selected.get("face_names"), list) else []
+        is_double_faced = (
+            layout in getattr(eng, "DOUBLE_SIDED_LAYOUTS", set())
+            or len(face_names) > 1
+            or "//" in str(selected.get("name") or "")
+        )
+        image_faces = selected.get("image_faces")
+        image_faces = image_faces if isinstance(image_faces, list) else []
+        image_url = str(selected.get("image_url") or "").strip()
+
+        # Old cache records and local-art matches may only have a front image.
+        # Fetch the full Scryfall object for a DFC so the back face is not lost.
+        if not image_faces or (is_double_faced and len(image_faces) < 2) or not image_url:
             try:
                 scryfall_card = eng._request_scryfall_card(sid)
-                uris = scryfall_card.get("image_uris") or {}
-                image_url = uris.get("normal") or uris.get("large")
+                metadata = eng.scryfall_printing_image_metadata(scryfall_card)
+                if metadata.get("image_faces"):
+                    image_faces = metadata["image_faces"]
+                image_url = metadata.get("image_url") or image_url
             except Exception as exc:
                 print(f"[REVIEW IMAGE] Could not retrieve printing {sid}: {exc}")
 
-        if not image_url:
+        if not image_faces and image_url:
+            image_faces = [{
+                "side": "Card",
+                "name": str(selected.get("name") or "").strip(),
+                "image_url": image_url,
+            }]
+
+        if not image_faces:
             self.review_image_label.set_source_pixmap(QPixmap())
             self.review_image_label.setText("Printing image unavailable")
             return
+
+        downloaded_faces = []
         try:
-            response = requests.get(
-                image_url,
-                headers={"User-Agent": eng.SCRYFALL_USER_AGENT},
-                timeout=eng.SCRYFALL_TIMEOUT,
-            )
-            response.raise_for_status()
-            pix = QPixmap()
-            if not pix.loadFromData(response.content):
-                raise RuntimeError("Downloaded printing image could not be decoded")
-            self.review_image_cache[sid] = pix
+            for index, face in enumerate(image_faces):
+                if not isinstance(face, dict):
+                    continue
+                face_url = str(face.get("image_url") or "").strip()
+                if not face_url:
+                    continue
+                response = requests.get(
+                    face_url,
+                    headers={"User-Agent": eng.SCRYFALL_USER_AGENT},
+                    timeout=eng.SCRYFALL_TIMEOUT,
+                )
+                response.raise_for_status()
+                pixmap = QPixmap()
+                if not pixmap.loadFromData(response.content):
+                    raise RuntimeError(f"Downloaded face {index + 1} could not be decoded")
+                side = str(face.get("side") or ("Front" if index == 0 else "Back")).strip()
+                face_name = str(face.get("name") or "").strip()
+                label = f"{side} · {face_name}" if face_name else side
+                downloaded_faces.append((label, pixmap))
+
+            if not downloaded_faces:
+                raise RuntimeError("Scryfall did not provide any usable printing images")
+            self.review_image_face_cache[sid] = downloaded_faces
+            preview = compose_review_face_preview(downloaded_faces)
+            self.review_image_cache[sid] = preview
             self.review_image_label.setText("")
-            self.review_image_label.set_source_pixmap(pix)
+            self.review_image_label.set_source_pixmap(preview)
         except Exception as exc:
-            print(f"[REVIEW IMAGE] Could not load printing image {sid}: {exc}")
+            print(f"[REVIEW IMAGE] Could not load printing {sid}: {exc}")
             self.review_image_label.set_source_pixmap(QPixmap())
             self.review_image_label.setText("Printing image unavailable")
 
@@ -2687,11 +2781,10 @@ class ScannerWindow(QMainWindow):
         manual_entry = not self.review_active
         selected = dict(selected)
         quantity = max(1, int(self.review_quantity_spin.value()))
-        finish = str(getattr(self, "pending_finish", "normal") or "normal").lower()
-        finishes = {str(value).lower() for value in selected.get("finishes", [])}
-        if finish == "normal" and finishes and "nonfoil" not in finishes:
-            if "foil" in finishes or "etched" in finishes:
-                finish = "foil"
+        finish = eng.choose_supported_print_finish(
+            getattr(self, "pending_finish", "normal"),
+            selected.get("server_finishes") or selected.get("finishes") or [],
+        )
 
         self.set_status(f"Looking up price for {selected.get('name', 'card')}…")
         QApplication.processEvents()
@@ -2702,6 +2795,7 @@ class ScannerWindow(QMainWindow):
         ) else None
         if pricing:
             selected["server_finishes"] = pricing.get("finishes") or selected.get("finishes") or []
+            finish = eng.choose_supported_print_finish(finish, selected["server_finishes"])
             if prices is None:
                 prices = {
                     "normal": pricing.get("normal"),
@@ -2711,9 +2805,10 @@ class ScannerWindow(QMainWindow):
         if prices is None:
             prices = eng.tcg_prices.get(str(tcg_id), {}) if tcg_id else {}
 
+        # Do not substitute a generic foil price for an etched physical finish.
         chosen = prices.get(finish) if prices else None
-        if chosen is None and prices:
-            chosen = prices.get("normal") if finish == "foil" else prices.get("foil")
+        if chosen is None and prices and finish == "foil":
+            chosen = prices.get("normal")
         price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
 
         self.pending_card = selected
@@ -2730,7 +2825,8 @@ class ScannerWindow(QMainWindow):
             ocr_set_guess=("" if manual_entry else None),
             ocr_collector_guess=("" if manual_entry else None),
         )
-        self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
+        self.set_finish_options(selected.get("server_finishes") or selected.get("finishes"), finish)
+        finish = self.pending_finish
         self.review_quantity_spin.setValue(quantity)
         self.update_review_save_state()
         self.cancel_button.setEnabled(True)
@@ -2743,16 +2839,47 @@ class ScannerWindow(QMainWindow):
         price_text = f"${price}" if price != "N/A" else "Price unavailable"
         label = "Manual printing selected" if manual_entry else "Printing confirmed"
         self.set_status(
-            f"{label}: {selected.get('name')} · {finish.title()} · "
+            f"{label}: {selected.get('name')} · {eng.print_finish_label(finish)} · "
             f"{selected.get('set')} #{collector} · Qty {quantity} · {price_text}. "
             "Review and save when correct."
         )
 
+    def set_finish_options(self, finishes=None, preferred=None):
+        """Populate the review selector with the exact finishes available on a printing."""
+        supported = []
+        for raw in finishes or []:
+            finish = eng.normalize_print_finish(raw)
+            if finish not in supported:
+                supported.append(finish)
+        if not supported:
+            supported = ["normal", "foil", "etched"]
+        supported = [finish for finish in ("normal", "foil", "etched") if finish in supported]
+        selected = eng.choose_supported_print_finish(
+            preferred if preferred is not None else self.pending_finish,
+            finishes,
+        )
+        if selected not in supported:
+            selected = supported[0] if supported else "normal"
+
+        was_blocked = self.finish_combo.blockSignals(True)
+        self.finish_combo.clear()
+        labels = {
+            "normal": "Normal",
+            "foil": "Foil",
+            "etched": "Etched Foil",
+        }
+        for finish in supported:
+            self.finish_combo.addItem(labels[finish], finish)
+        self.finish_combo.setCurrentIndex(max(0, self.finish_combo.findData(selected)))
+        self.finish_combo.blockSignals(was_blocked)
+        self.pending_finish = selected
+        self.is_foil_mode = selected != "normal"
+
     def on_finish_changed(self):
-        self.is_foil_mode = bool(self.finish_combo.currentData())
-        self.pending_finish = eng.normalized_finish(self.is_foil_mode)
+        self.pending_finish = eng.normalize_print_finish(self.finish_combo.currentData())
+        self.is_foil_mode = self.pending_finish != "normal"
         if self.pending_card is None and not self.review_active:
-            self.set_status("Finish: Foil." if self.is_foil_mode else "Finish: Normal.")
+            self.set_status(f"Finish: {eng.print_finish_label(self.pending_finish)}.")
         elif self.review_active:
             self.update_review_save_state()
 
@@ -3133,7 +3260,7 @@ class ScannerWindow(QMainWindow):
         self.set_status("Card captured. Recognizing in the background; live preview remains active…")
         self.show_captured_card_preview(scan_crop)
 
-        worker = ScanRecognitionWorker(scan_crop, self.is_foil_mode)
+        worker = ScanRecognitionWorker(scan_crop, self.pending_finish)
         self.scan_worker = worker
         worker.result_ready.connect(self.on_scan_recognition_result)
         worker.error_ready.connect(self.on_scan_recognition_error)
@@ -3225,7 +3352,7 @@ class ScannerWindow(QMainWindow):
         price = str(result.get("price") or "N/A")
 
         self.pending_card = match
-        self.pending_finish = finish
+        self.pending_finish = eng.normalize_print_finish(finish)
         self.pending_quantity = 1
         self.pending_price = price
         self.populate_review_panel(
@@ -3240,7 +3367,7 @@ class ScannerWindow(QMainWindow):
                 "CardScanner Lite · candidate found through artwork matching only. "
                 "OCR is not included; verify the name and printing manually."
             )
-        self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
+        self.set_finish_options(match.get("server_finishes") or match.get("finishes"), finish)
         self.update_review_save_state()
         self.cancel_button.setEnabled(True)
         self.video_label.set_capture_message("CAPTURED CARD · REVIEW")
@@ -3348,7 +3475,8 @@ class ScannerWindow(QMainWindow):
         self.pending_card = None
         self.pending_scan_hashes = None
         self.pending_price = None
-        self.pending_finish = eng.normalized_finish(self.is_foil_mode)
+        self.pending_finish = eng.normalize_print_finish(self.finish_combo.currentData())
+        self.set_finish_options(None, self.pending_finish)
         self.pending_quantity = 1
         self.review_quantity_spin.setValue(1)
         self.vending_checkbox.setChecked(self.vending_default)
