@@ -2631,3 +2631,45 @@ body.login-screen { background:var(--bg) url("login-background.svg") center / 10
 @media (max-width:430px) {
   .deck-inspector-allocation-summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
+
+
+/* Explicit destructive choice on the saved-decks dashboard. */
+.deck-delete-form {
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  gap:7px;
+  min-width:190px;
+  max-width:290px;
+}
+.deck-delete-inventory-option {
+  display:flex;
+  align-items:flex-start;
+  gap:8px;
+  padding:8px 9px;
+  border:1px solid var(--border);
+  border-radius:8px;
+  background:var(--panel-2);
+  font-size:12px;
+  line-height:1.35;
+}
+.deck-delete-inventory-option input {
+  flex:0 0 auto;
+  margin-top:2px;
+}
+.deck-delete-inventory-option span {
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+}
+.deck-delete-inventory-option strong {
+  font-size:12px;
+}
+.deck-delete-inventory-option small,
+.deck-delete-no-inventory {
+  color:var(--muted);
+  font-size:11px;
+}
+.deck-delete-form > button {
+  align-self:flex-start;
+}
