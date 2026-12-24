@@ -47,6 +47,20 @@ class ModuleTests(unittest.TestCase):
         }))
         self.assertEqual(out, {"reason": "bad line", "new_role": "admin"})
 
+    def test_scanner_vending_preference_audit_event_keeps_only_enabled_state(self):
+        row = audit.build_row(
+            key=KEY,
+            prev_hash=audit.GENESIS,
+            event="scanner_vending_default_changed",
+            outcome="success",
+            actor="alice",
+            target="alice",
+            ip=None,
+            agent=None,
+            details={"enabled": False, "password": "never-record-this"},
+        )
+        self.assertEqual(json.loads(row["details"]), {"enabled": False})
+
     def test_unknown_event_or_outcome_is_rejected(self):
         with self.assertRaises(ValueError):
             audit.build_row(key=KEY, prev_hash=audit.GENESIS, event="made_up", outcome="success",
