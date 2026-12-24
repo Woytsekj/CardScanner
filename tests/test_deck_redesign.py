@@ -161,7 +161,7 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
 
     def test_inventory_to_deck_supports_ajax_json_without_redirect(self) -> None:
         deck_id = self.add_deck("AJAX allocation")
-        self.add_requirement(deck_id)
+        requirement_id = self.add_requirement(deck_id)
         inventory_id = self.add_inventory("Jonathan", quantity=2)
 
         response = self.client.post(
@@ -169,6 +169,7 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
             data={
                 "csrf_token": self.csrf,
                 "inventory_id": str(inventory_id),
+                "deck_card_id": str(requirement_id),
                 "quantity": "1",
             },
             headers={
@@ -190,6 +191,45 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
         self.assertEqual(sum(int(row["quantity"]) for row in rows), 2)
         self.assertEqual(sum(int(row["quantity"]) for row in rows if row["deck_id"] == deck_id), 1)
         self.assertEqual(sum(int(row["quantity"]) for row in rows if row["deck_id"] is None), 1)
+
+    def test_ajax_assignment_targets_the_selected_duplicate_deck_requirement(self) -> None:
+        deck_id = self.add_deck("Selected duplicate requirement")
+        first_id = self.add_requirement(
+            deck_id, name="Psychosis Crawler", quantity=1, sid="first-placeholder"
+        )
+        second_id = self.add_requirement(
+            deck_id, name="Psychosis Crawler", quantity=1, sid="second-placeholder"
+        )
+        inventory_id = self.add_inventory(
+            "Jonathan", name="Psychosis Crawler", sid="owned-alt-printing", quantity=1
+        )
+
+        response = self.client.post(
+            f"/decks/{deck_id}/move-inventory",
+            data={
+                "csrf_token": self.csrf,
+                "inventory_id": str(inventory_id),
+                "deck_card_id": str(second_id),
+                "quantity": "1",
+                "fuzzy": "1",
+            },
+            headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertTrue(response.get_json()["success"])
+
+        conn = self.connect()
+        rows = {
+            int(row["id"]): row["scryfall_id"]
+            for row in conn.execute(
+                "SELECT id,scryfall_id FROM deck_cards WHERE deck_id=?",
+                (deck_id,),
+            ).fetchall()
+        }
+        conn.close()
+        self.assertEqual(rows[first_id], "first-placeholder")
+        self.assertEqual(rows[second_id], "owned-alt-printing")
 
     def test_deck_view_exposes_inventory_assignment_in_sidebar_not_bottom_table(self) -> None:
         deck_id = self.add_deck("Sidebar allocation")
