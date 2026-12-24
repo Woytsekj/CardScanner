@@ -8985,7 +8985,9 @@ def decks_page():
     else:
         conn = connect_inventory()
         rows = conn.execute(
-            "SELECT d.*,COALESCE(SUM(dc.quantity),0) card_count FROM decklists d "
+            "SELECT d.*,COALESCE(SUM(dc.quantity),0) card_count, "
+            "COALESCE((SELECT SUM(i.quantity) FROM inventory i WHERE i.deck_id=d.id),0) "
+            "AS allocated_inventory_count FROM decklists d "
             "LEFT JOIN deck_cards dc ON dc.deck_id=d.id "
             "GROUP BY d.id ORDER BY d.updated_at DESC, d.name COLLATE NOCASE"
         ).fetchall()
@@ -10913,22 +10915,31 @@ def enrich_metadata():
 def delete_deck(deck_id: int):
     if not _can_manage_deck(deck_id):
         return redirect(url_for("decks_page", message="You can only change decks assigned to collections you manage."))
+    delete_inventory = str(request.form.get("delete_inventory") or "").strip().lower() in {"1", "true", "yes", "on"}
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_app_db import connect_app_database
         from postgres.postgres_deck_lifecycle import delete_deck as pg_delete_deck
 
         conn = connect_app_database()
         try:
-            result = pg_delete_deck(conn, deck_id)
+            result = pg_delete_deck(
+                conn, deck_id, delete_inventory=delete_inventory
+            )
             if result["status"] == "deleted":
                 conn.commit()
                 if result.get("cover_filename"):
                     _remove_deck_cover_file(result["cover_filename"])
-                moved_qty = int(result["moved_quantity"])
-                message = (
-                    f"Deck deleted. Unassigned {moved_qty} inventory copies; "
-                    "physical storage locations were preserved."
-                )
+                affected_qty = int(result.get("inventory_quantity", 0))
+                if delete_inventory:
+                    message = (
+                        f"Deck deleted. Permanently removed {affected_qty} assigned "
+                        "inventory copies from your collection."
+                    )
+                else:
+                    message = (
+                        f"Deck deleted. Unassigned {affected_qty} inventory copies; "
+                        "physical storage locations were preserved."
+                    )
                 return redirect(url_for("decks_page", message=message))
             conn.rollback()
             return redirect(url_for("decks_page", message="Deck not found."))
@@ -10947,15 +10958,25 @@ def delete_deck(deck_id: int):
             conn.rollback()
             return redirect(url_for("decks_page", message="Deck not found."))
         rows = conn.execute("SELECT id,quantity FROM inventory WHERE deck_id=?", (deck_id,)).fetchall()
-        moved_qty = sum(max(0, int(row["quantity"] or 0)) for row in rows)
-        # Unassign copies, preserving physical location, quantity, finish, owner, and sale flag.
-        conn.execute("UPDATE inventory SET deck_id=NULL WHERE deck_id=?", (deck_id,))
+        inventory_qty = sum(max(0, int(row["quantity"] or 0)) for row in rows)
+        if delete_inventory:
+            # Only physical rows allocated to this deck are removed. Free-pool
+            # copies and allocations belonging to other decks are untouched.
+            conn.execute("DELETE FROM inventory WHERE deck_id=?", (deck_id,))
+        else:
+            # Default behavior preserves copies and their physical metadata.
+            conn.execute("UPDATE inventory SET deck_id=NULL WHERE deck_id=?", (deck_id,))
         conn.execute("DELETE FROM deck_cards WHERE deck_id=?", (deck_id,))
         cur = conn.execute("DELETE FROM decklists WHERE id=?", (deck_id,))
         conn.commit()
         if cur.rowcount and deck["cover_filename"]:
             _remove_deck_cover_file(deck["cover_filename"])
-        message = f"Deck deleted. Unassigned {moved_qty} inventory copies; physical storage locations were preserved." if cur.rowcount else "Deck not found."
+        if not cur.rowcount:
+            message = "Deck not found."
+        elif delete_inventory:
+            message = f"Deck deleted. Permanently removed {inventory_qty} assigned inventory copies from your collection."
+        else:
+            message = f"Deck deleted. Unassigned {inventory_qty} inventory copies; physical storage locations were preserved."
         return redirect(url_for("decks_page", message=message))
     except Exception as exc:
         conn.rollback()
