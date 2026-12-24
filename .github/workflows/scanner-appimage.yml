@@ -273,7 +273,7 @@ jobs:
             throw "The Lite Windows executable did not start in OCR-disabled mode."
           }
           $forbidden = Get-ChildItem -LiteralPath $liteDir -Recurse -Force |
-            Where-Object { $_.Name -match '^(easyocr|torch|torchvision|torchaudio|torchgen|triton)(\.|$)' }
+            Where-Object { $_.Name -match '^(easyocr|torch|torchvision|torchaudio|torchgen|triton)(_|\.|$)' }
           if ($forbidden) {
             throw "Lite build unexpectedly contains PyTorch/EasyOCR payload: $($forbidden.Name -join ', ')"
           }
@@ -326,7 +326,7 @@ jobs:
             "/DConfigExample=$configExample",
             '/DAppGuid={{C36B6C91-0A57-4CC0-86E7-18F27D783B5D}}',
             '/DAppDisplayName="CardScanner Lite"',
-            "/DAppDirName=CardScanner Lite",
+            '/DAppDirName="CardScanner Lite"',
             "/DOutputName=CardScanner-Lite-Setup-x64",
             $script
           )
