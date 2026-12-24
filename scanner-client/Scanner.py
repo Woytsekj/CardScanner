@@ -3317,11 +3317,16 @@ class ScannerWindow(QMainWindow):
 
 def main():
     if "--self-test" in sys.argv[1:]:
+        # Initialize Qt's platform plugin as well as the Python modules. CI sets
+        # QT_QPA_PLATFORM=offscreen so missing bundled plugins fail the package.
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        test_app = QApplication(["CardScanner", "--self-test"])
         torch_version = getattr(eng.torch, "__version__", "unavailable") if eng.torch else "unavailable"
         print(f"CardScanner Desktop {APP_VERSION} ({APP_BUILD})")
         print(f"Python: {sys.version.split()[0]}")
         print(f"OpenCV: {cv2.__version__}")
         print(f"PySide6: {__import__('PySide6').__version__}")
+        print(f"Qt platform: {test_app.platformName()}")
         print(f"PyTorch: {torch_version}; OCR GPU enabled={eng.OCR_GPU}")
         print(f"EasyOCR model directory: {eng.EASYOCR_MODEL_DIR}")
         return 0
