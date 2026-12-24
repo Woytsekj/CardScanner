@@ -159,6 +159,52 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
         old_comparison, _ = app_module.deck_comparison(previous, "Jonathan")
         self.assertEqual(old_comparison[0]["sources"][0]["status"], "other-deck")
 
+    def test_inventory_to_deck_supports_ajax_json_without_redirect(self) -> None:
+        deck_id = self.add_deck("AJAX allocation")
+        self.add_requirement(deck_id)
+        inventory_id = self.add_inventory("Jonathan", quantity=2)
+
+        response = self.client.post(
+            f"/decks/{deck_id}/move-inventory",
+            data={
+                "csrf_token": self.csrf,
+                "inventory_id": str(inventory_id),
+                "quantity": "1",
+            },
+            headers={
+                "Accept": "application/json",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload["success"], payload)
+        self.assertIn("Moved 1", payload["message"])
+
+        conn = self.connect()
+        rows = conn.execute(
+            "SELECT deck_id,quantity FROM inventory WHERE owner='Jonathan' AND scryfall_id='deck-printing' ORDER BY id"
+        ).fetchall()
+        conn.close()
+        self.assertEqual(sum(int(row["quantity"]) for row in rows), 2)
+        self.assertEqual(sum(int(row["quantity"]) for row in rows if row["deck_id"] == deck_id), 1)
+        self.assertEqual(sum(int(row["quantity"]) for row in rows if row["deck_id"] is None), 1)
+
+    def test_deck_view_exposes_inventory_assignment_in_sidebar_not_bottom_table(self) -> None:
+        deck_id = self.add_deck("Sidebar allocation")
+        self.add_requirement(deck_id)
+        self.add_inventory("Jonathan", quantity=1)
+
+        response = self.client.get(f"/decks/{deck_id}", base_url="http://localhost")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('id="deckInspectorInventoryPanel"', html)
+        self.assertIn('id="deckInspectorMoveStatus"', html)
+        self.assertIn("Inventory &amp; deck assignment", html)
+        self.assertNotIn("Inventory matching and allocation details", html)
+        self.assertNotIn('class="deck-allocation-details"', html)
+
     def test_removing_deck_card_returns_its_assigned_copies_to_free_pool(self) -> None:
         deck_id = self.add_deck("Remove card returns copies")
         card_id = self.add_requirement(
