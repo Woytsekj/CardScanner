@@ -601,8 +601,19 @@ class DeckWorkspaceUiRegressionTests(unittest.TestCase):
         self.assertIn("name=\"scryfall_id\"", template)
 
     def test_postgres_mode_does_not_hide_inventory_assignment_controls(self) -> None:
-        template = (Path(__file__).resolve().parents[1] / "templates" / "deck_view.html").read_text(encoding="utf-8")
-        self.assertIn("{% if deck_editable and source.can_move %}", template)
+        root = Path(__file__).resolve().parents[1]
+        template = (root / "templates" / "deck_view.html").read_text(encoding="utf-8")
+        inspector = (root / "templates" / "_card_inspector.html").read_text(encoding="utf-8")
+        script = (root / "static" / "deck-card-inspector.js").read_text(encoding="utf-8")
+
+        self.assertIn("{% include '_card_inspector.html' %}", template)
+        self.assertIn('id="deckInspectorInventoryPanel"', inspector)
+        self.assertIn('id="deckInspectorInventoryList"', inspector)
+        self.assertIn('data-move-url=', inspector)
+        self.assertIn("panel.dataset.deckEditable === '1'", script)
+        self.assertIn("source.can_move === true", script)
+        self.assertIn("deck-inspector-source-move-form", script)
+        self.assertIn('name="deck_card_id"', script)
         self.assertNotIn("source.can_move and not postgres_mode", template)
 
     def test_card_inspector_has_permission_scoped_assign_action(self) -> None:
