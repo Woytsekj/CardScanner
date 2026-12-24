@@ -42,21 +42,49 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install desktop packaging tools
+      - name: Install AppImage packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes fish desktop-file-utils librsvg2-bin
+          sudo apt-get install --yes desktop-file-utils librsvg2-bin
 
-      - name: Validate launchers and desktop entry
+      - name: Validate AppImage launchers and desktop entry
         run: |
           bash -n scanner-client/appimage/AppRun
           bash -n scanner-client/appimage/build_appimage.sh
-          fish --no-config --no-execute scanner-client/start_scanner.fish
           desktop-file-validate scanner-client/appimage/cardscanner.desktop
           python3 -m py_compile scanner-client/Scanner.py scanner-client/scanner_engine.py scanner-client/scanner_tracking.py scanner-client/camera_probe.py
 
-      - name: Build AppImage
-        run: bash scanner-client/appimage/build_appimage.sh
+      - name: Build standalone Linux runtime on the glibc 2.28 baseline
+        run: |
+          mkdir -p build/packaging/easyocr-models
+          docker run --rm \
+            --volume "${GITHUB_WORKSPACE}:/work" \
+            --workdir /work \
+            quay.io/pypa/manylinux_2_28_x86_64 \
+            /bin/bash -lc '
+              set -eux
+              PYTHON=/opt/python/cp312-cp312/bin/python
+              "$PYTHON" -m pip install --upgrade pip
+              "$PYTHON" -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+              "$PYTHON" -m pip install -r scanner-client/scanner_requirements.txt -c scanner-client/scanner_appimage_constraints.txt
+              "$PYTHON" -m pip install -r scanner-client/scanner_packaging_requirements.txt
+              mkdir -p build/packaging/easyocr-models
+              MTG_OCR_GPU=0 "$PYTHON" -c "import easyocr; easyocr.Reader([\x27en\x27], gpu=False, model_storage_directory=\x27build/packaging/easyocr-models\x27)"
+              "$PYTHON" -m PyInstaller --noconfirm --clean --distpath dist/linux --workpath build/linux-pyinstaller scanner-client/CardScanner.spec
+              dist/linux/CardScanner/CardScanner --self-test
+            '
+
+      - name: Build self-contained AppImage
+        run: |
+          bash scanner-client/appimage/build_appimage.sh
+          mkdir -p "$RUNNER_TEMP/cardscanner-appimage-home"
+          HOME="$RUNNER_TEMP/cardscanner-appimage-home" \
+            XDG_CONFIG_HOME="$RUNNER_TEMP/cardscanner-appimage-home/config" \
+            XDG_DATA_HOME="$RUNNER_TEMP/cardscanner-appimage-home/data" \
+            XDG_STATE_HOME="$RUNNER_TEMP/cardscanner-appimage-home/state" \
+            QT_QPA_PLATFORM=offscreen \
+            APPIMAGE_EXTRACT_AND_RUN=1 \
+            ./dist/CardScanner-Desktop-x86_64.AppImage --self-test
 
       - name: Package Docker Compose examples
         run: |
@@ -159,9 +187,9 @@ jobs:
           retention-days: 30
 
   build-windows:
-    name: Build and test Windows x64 desktop package
+    name: Build and test Windows x64 EXE installer
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
 
     steps:
       - name: Check out repository
@@ -173,25 +201,33 @@ jobs:
           python-version: "3.12"
           architecture: "x64"
 
-      - name: Install Windows desktop scanner dependencies
+      - name: Install CPU OCR and packaging dependencies
         run: |
           python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
           python -m pip install -r scanner-client/scanner_requirements.txt
+          python -m pip install -r scanner-client/scanner_packaging_requirements.txt
 
-      - name: Validate Windows camera backends and scanner regression tests
+      - name: Download EasyOCR models for offline first launch
+        run: |
+          New-Item -ItemType Directory -Force -Path "build/packaging/easyocr-models" | Out-Null
+          $env:MTG_OCR_GPU = "0"
+          python -c "import easyocr; easyocr.Reader(['en'], gpu=False, model_storage_directory=r'build/packaging/easyocr-models')"
+          if (-not (Get-ChildItem "build/packaging/easyocr-models" -File)) {
+            throw "EasyOCR model download did not produce model files."
+          }
+
+      - name: Run Windows scanner tests
         env:
           PYTHONPATH: scanner-client
         run: |
           python -m py_compile scanner-client/Scanner.py scanner-client/scanner_engine.py scanner-client/scanner_tracking.py scanner-client/camera_probe.py
           python -m unittest discover -s scanner-client/tests -v
 
-      - name: Validate PowerShell launcher syntax
+      - name: Validate PowerShell source launcher syntax
         shell: pwsh
         run: |
-          $files = @(
-            "scanner-client/start_scanner.ps1",
-            "scanner-client/scanner.env.ps1.example"
-          )
+          $files = @("scanner-client/start_scanner.ps1", "scanner-client/scanner.env.ps1.example")
           foreach ($file in $files) {
             $tokens = $null
             $errors = $null
@@ -204,48 +240,62 @@ jobs:
             }
           }
 
-      - name: Package Windows desktop scanner
+      - name: Build standalone Windows desktop application
+        run: |
+          python -m PyInstaller --noconfirm --clean --distpath dist/windows --workpath build/windows scanner-client/CardScanner.spec
+          if (-not (Test-Path "dist/windows/CardScanner/CardScanner.exe")) {
+            throw "PyInstaller did not produce CardScanner.exe."
+          }
+          & "dist/windows/CardScanner/CardScanner.exe" --self-test
+          if ($LASTEXITCODE -ne 0) {
+            throw "The frozen Windows executable failed its startup self-test."
+          }
+          Copy-Item "scanner-client/README-WINDOWS.md" "dist/windows/CardScanner/README-WINDOWS.md"
+
+      - name: Install Inno Setup 7
         shell: pwsh
         run: |
-          $stage = Join-Path $env:RUNNER_TEMP "CardScanner-Desktop-Windows-x64"
-          $zip = Join-Path $env:RUNNER_TEMP "CardScanner-Desktop-Windows-x64.zip"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          $files = @(
-            "Scanner.py",
-            "scanner_engine.py",
-            "scanner_tracking.py",
-            "camera_probe.py",
-            "scanner_requirements.txt",
-            "start_scanner.ps1",
-            "start_scanner.bat",
-            "scanner.env.ps1.example",
-            "VERSION",
-            "README.md",
-            "README-WINDOWS.md",
-            "README_GPU.md"
+          winget install --id JRSoftware.InnoSetup.7 -e --silent --accept-package-agreements --accept-source-agreements
+          $compilerCandidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 7\ISCC.exe"
           )
-          foreach ($file in $files) {
-            $source = Join-Path "scanner-client" $file
-            if (-not (Test-Path -LiteralPath $source)) {
-              throw "Missing Windows package file: $source"
-            }
-            Copy-Item -LiteralPath $source -Destination $stage
+          $compiler = $compilerCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $compiler) {
+            throw "Inno Setup 7 ISCC.exe was not found after installation."
           }
-          if (Test-Path -LiteralPath $zip) {
-            Remove-Item -LiteralPath $zip -Force
-          }
-          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
-          if (-not (Test-Path -LiteralPath $zip)) {
-            throw "Windows desktop package was not created."
+          "INNO_SETUP_COMPILER=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build Windows setup executable
+        shell: pwsh
+        run: |
+          $version = (Get-Content "scanner-client/VERSION" -Raw).Trim()
+          $buildDir = (Resolve-Path "dist/windows/CardScanner").Path
+          $outputDir = (Resolve-Path "dist/windows").Path
+          & $env:INNO_SETUP_COMPILER "/DAppVersion=$version" "/DBuildDir=$buildDir" "/DOutputDir=$outputDir" "scanner-client/windows/CardScanner.iss"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist/windows/CardScanner-Setup-x64.exe")) {
+            throw "Inno Setup failed to produce CardScanner-Setup-x64.exe."
           }
 
-      - name: Upload Windows desktop package
+      - name: Package portable Windows folder
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "CardScanner-Desktop-Windows-x64.zip"
+          Compress-Archive -Path "dist/windows/CardScanner/*" -DestinationPath $zip -CompressionLevel Optimal
+          if (-not (Test-Path -LiteralPath $zip)) {
+            throw "Portable Windows package was not created."
+          }
+
+      - name: Upload Windows desktop packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: CardScanner-Desktop-Windows-x64
-          path: ${{ runner.temp }}/CardScanner-Desktop-Windows-x64.zip
+          path: |
+            dist/windows/CardScanner-Setup-x64.exe
+            ${{ runner.temp }}/CardScanner-Desktop-Windows-x64.zip
           if-no-files-found: error
           retention-days: 30
+
 
   publish-nightly:
     name: Publish rolling nightly pre-release
@@ -287,6 +337,7 @@ jobs:
           overwrite_files: true
           files: |
             dist/CardScanner-Desktop-x86_64.AppImage
+            dist/CardScanner-Setup-x64.exe
             dist/CardScanner-Desktop-Windows-x64.zip
             dist/CardScanner-Docker-Compose-Examples.zip
             dist/CardScanner-Docker-Compose.yml
@@ -343,8 +394,9 @@ jobs:
 
             ## Downloads
 
-            - **CardScanner-Desktop-x86_64.AppImage** — Linux x86_64 desktop scanner. This uses the host's Fish shell and Python environment; see the desktop scanner README for ROCm/PyTorch requirements.
-            - **CardScanner-Desktop-Windows-x64.zip** — Windows x64 desktop scanner source package with a PowerShell first-run dependency installer, native camera support, and per-user data storage. See README-WINDOWS.md in the archive.
+            - **CardScanner-Desktop-x86_64.AppImage** — self-contained Linux x86_64 desktop scanner with bundled Python, Qt, OpenCV, CPU PyTorch/EasyOCR and OCR model files. Optional host ROCm/CUDA Python override remains available.
+            - **CardScanner-Setup-x64.exe** — Windows x64 per-user installer. It bundles Python and all desktop dependencies; no Python installation is required.
+            - **CardScanner-Desktop-Windows-x64.zip** — portable Windows folder build for users who prefer not to run an installer.
             - **CardScanner-Docker-Compose-Examples.zip** — main self-hosted Compose stack and its environment template, plus the separate PostgreSQL development helper.
             - **CardScanner-Docker-Compose.yml** and **CardScanner-Docker-Compose.env.example** — main stack templates.
             - **CardScanner-Postgres-Dev-Compose.yml** and **CardScanner-Postgres-Dev.env.example** — development-only PostgreSQL templates.
@@ -355,6 +407,7 @@ jobs:
           overwrite_files: true
           files: |
             dist/CardScanner-Desktop-x86_64.AppImage
+            dist/CardScanner-Setup-x64.exe
             dist/CardScanner-Desktop-Windows-x64.zip
             dist/CardScanner-Docker-Compose-Examples.zip
             dist/CardScanner-Docker-Compose.yml
