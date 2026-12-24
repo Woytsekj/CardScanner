@@ -2740,7 +2740,12 @@ def inventory_rows(
             price_sort_join = f"LEFT JOIN inventory_price_sort ips ON ips.tcgplayer_id = {joined_tcg_id}"
             finish_expr = "IFNULL(NULLIF(i.finish, ''), 'normal')"
             quantity_expr = "CASE WHEN i.quantity IS NULL OR CAST(i.quantity AS INTEGER) < 1 THEN 1 ELSE CAST(i.quantity AS INTEGER) END"
-            unit_price_expr = f"CASE WHEN {finish_expr} = 'foil' THEN COALESCE(ips.foil_price, CAST(i.price AS REAL), 0) ELSE COALESCE(ips.normal_price, CAST(i.price AS REAL), 0) END"
+            unit_price_expr = (
+                f"CASE WHEN {finish_expr} = 'foil' "
+                "THEN COALESCE(ips.foil_price, CAST(i.price AS REAL), 0) "
+                f"WHEN {finish_expr} = 'etched' THEN COALESCE(CAST(i.price AS REAL), 0) "
+                "ELSE COALESCE(ips.normal_price, CAST(i.price AS REAL), 0) END"
+            )
             if sort_key == "normal":
                 sql_sort = "COALESCE(ips.normal_price, 0)"
             elif sort_key == "foil":
