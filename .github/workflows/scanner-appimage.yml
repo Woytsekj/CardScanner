@@ -69,7 +69,7 @@ jobs:
               "$PYTHON" -m pip install -r scanner-client/scanner_requirements.txt -c scanner-client/scanner_appimage_constraints.txt
               "$PYTHON" -m pip install -r scanner-client/scanner_packaging_requirements.txt
               mkdir -p build/packaging/easyocr-models
-              MTG_OCR_GPU=0 "$PYTHON" -c "import easyocr; easyocr.Reader([\x27en\x27], gpu=False, model_storage_directory=\x27build/packaging/easyocr-models\x27)"
+              MTG_OCR_GPU=0 "$PYTHON" -c "import easyocr; easyocr.Reader([chr(101)+chr(110)], gpu=False, model_storage_directory=chr(98)+chr(117)+chr(105)+chr(108)+chr(100)+chr(47)+chr(112)+chr(97)+chr(99)+chr(107)+chr(97)+chr(103)+chr(105)+chr(110)+chr(103)+chr(47)+chr(101)+chr(97)+chr(115)+chr(121)+chr(111)+chr(99)+chr(114)+chr(45)+chr(109)+chr(111)+chr(100)+chr(101)+chr(108)+chr(115))"
               "$PYTHON" -m PyInstaller --noconfirm --clean --distpath dist/linux --workpath build/linux-pyinstaller scanner-client/CardScanner.spec
               dist/linux/CardScanner/CardScanner --self-test
             '
@@ -272,7 +272,8 @@ jobs:
           $version = (Get-Content "scanner-client/VERSION" -Raw).Trim()
           $buildDir = (Resolve-Path "dist/windows/CardScanner").Path
           $outputDir = (Resolve-Path "dist/windows").Path
-          & $env:INNO_SETUP_COMPILER "/DAppVersion=$version" "/DBuildDir=$buildDir" "/DOutputDir=$outputDir" "scanner-client/windows/CardScanner.iss"
+          $configExample = (Resolve-Path "scanner-client/scanner.env.example").Path
+          & $env:INNO_SETUP_COMPILER "/DAppVersion=$version" "/DBuildDir=$buildDir" "/DOutputDir=$outputDir" "/DConfigExample=$configExample" "scanner-client/windows/CardScanner.iss"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist/windows/CardScanner-Setup-x64.exe")) {
             throw "Inno Setup failed to produce CardScanner-Setup-x64.exe."
           }
@@ -280,7 +281,7 @@ jobs:
       - name: Package portable Windows folder
         shell: pwsh
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP "CardScanner-Desktop-Windows-x64.zip"
+          $zip = "dist/windows/CardScanner-Desktop-Windows-x64.zip"
           Compress-Archive -Path "dist/windows/CardScanner/*" -DestinationPath $zip -CompressionLevel Optimal
           if (-not (Test-Path -LiteralPath $zip)) {
             throw "Portable Windows package was not created."
@@ -292,7 +293,7 @@ jobs:
           name: CardScanner-Desktop-Windows-x64
           path: |
             dist/windows/CardScanner-Setup-x64.exe
-            ${{ runner.temp }}/CardScanner-Desktop-Windows-x64.zip
+            dist/windows/CardScanner-Desktop-Windows-x64.zip
           if-no-files-found: error
           retention-days: 30
 
