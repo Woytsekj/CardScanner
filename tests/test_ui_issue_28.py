@@ -280,8 +280,16 @@ class Issue28UIFoundationTests(unittest.TestCase):
                 self.assertIn(f'deck-availability-chip {state}', source)
                 self.assertIn(f'.deck-availability-chip.{state}', css)
         self.assertIn('title="{% for source in item.sources', source)
-        self.assertIn('<details class="deck-allocation-details">', source)
-        self.assertNotIn('<details class="deck-allocation-details" open>', source)
+        self.assertNotIn('<details class="deck-allocation-details">', source)
+
+        inspector = self.read("templates/_card_inspector.html")
+        script = self.read("static/deck-card-inspector.js")
+        self.assertIn('id="deckInspectorInventoryPanel"', inspector)
+        self.assertIn('id="deckInspectorInventoryList"', inspector)
+        self.assertIn('id="deckInspectorAllocationSummary"', inspector)
+        self.assertIn("renderAllocationSummary", script)
+        self.assertIn("refreshDeckAfterMove", script)
+        self.assertIn("fetch(form.action", script)
 
     def test_deck_dashboard_keeps_all_import_options_and_exposes_format(self):
         source = self.read("templates/decks.html")
