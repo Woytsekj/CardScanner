@@ -9,6 +9,7 @@ import requests
 import traceback
 import faulthandler
 import re
+import shlex
 import time
 
 try:
@@ -29,6 +30,42 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QSizePolicy, QSpinBox, QSplitter, QVBoxLayout, QWidget,
     QToolButton, QMenu, QKeySequenceEdit
 )
+
+def _load_per_user_environment():
+    """Load safe KEY=value settings for a frozen Windows install without shell execution."""
+    if os.name != "nt":
+        return
+    app_data = os.environ.get("APPDATA") or os.path.join(
+        os.path.expanduser("~"), "AppData", "Roaming"
+    )
+    config_file = Path(app_data) / "CardScanner" / "scanner.env"
+    try:
+        lines = config_file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[7:].lstrip()
+        if "=" not in stripped:
+            continue
+        key, raw_value = stripped.split("=", 1)
+        key = key.strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            continue
+        try:
+            parts = shlex.split(raw_value.strip(), comments=False, posix=True)
+        except ValueError:
+            continue
+        value = parts[0] if parts else ""
+        os.environ.setdefault(key, value)
+
+
+_load_per_user_environment()
+
 
 import scanner_engine as eng
 from scanner_tracking import (
