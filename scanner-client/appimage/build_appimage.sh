@@ -36,7 +36,10 @@ cp -a "$FROZEN_DIR/." "$APPDIR/usr/bin/"
 for filename in Scanner.py scanner_engine.py scanner_tracking.py VERSION README.md README_GPU.md; do
     install -m 0644 "$SCANNER_DIR/$filename" "$SOURCE_BUNDLE/$filename"
 done
-install -m 0644 "$SCRIPT_DIR/scanner.env.example" "$SOURCE_BUNDLE/scanner.env.example"
+install -m 0644 "$SCANNER_DIR/scanner.env.example" "$SOURCE_BUNDLE/scanner.env.example"
+if [ -d "$FROZEN_DIR/_internal/easyocr_models" ]; then
+    cp -a "$FROZEN_DIR/_internal/easyocr_models" "$SOURCE_BUNDLE/easyocr_models"
+fi
 
 BUILD_COMMIT="${GITHUB_SHA:-}"
 if [ -z "$BUILD_COMMIT" ]; then
