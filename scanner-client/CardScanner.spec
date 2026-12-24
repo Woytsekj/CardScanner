@@ -1,6 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Standalone CardScanner build shared by Windows installer and Linux AppImage."""
+"""Standalone CardScanner build shared by Windows installers and Linux AppImage.
 
+Set CARD_SCANNER_BUILD_VARIANT=lite to omit EasyOCR/PyTorch entirely. The Lite
+runtime hook sets MTG_SCANNER_DISABLE_OCR before Scanner imports scanner_engine.
+"""
+
+import os
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, copy_metadata
@@ -8,18 +13,13 @@ from PyInstaller.utils.hooks import collect_all, copy_metadata
 SCANNER_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCANNER_DIR.parent
 MODEL_DIR = REPO_ROOT / "build" / "packaging" / "easyocr-models"
+LITE_BUILD = os.environ.get("CARD_SCANNER_BUILD_VARIANT", "full").strip().casefold() == "lite"
 
 datas = []
 binaries = []
 hiddenimports = []
 
-# These packages load modules and native libraries dynamically. Collecting
-# their package data and binaries prevents a developer's environment from
-# accidentally supplying dependencies missing on a clean client machine.
-for package in (
-    "easyocr",
-    "torch",
-    "torchvision",
+packages = [
     "cv2",
     "PySide6",
     "numpy",
@@ -27,7 +27,13 @@ for package in (
     "imagehash",
     "thefuzz",
     "rapidfuzz",
-):
+]
+if not LITE_BUILD:
+    packages += ["easyocr", "torch", "torchvision"]
+
+# These packages load modules and native libraries dynamically. Collecting
+# their package data and binaries avoids relying on the build host at runtime.
+for package in packages:
     package_datas, package_binaries, package_hiddenimports = collect_all(package)
     datas += package_datas
     binaries += package_binaries
@@ -41,17 +47,21 @@ VERSION_FILE = SCANNER_DIR / "VERSION"
 if VERSION_FILE.is_file():
     datas.append((str(VERSION_FILE), "."))
 
-if not MODEL_DIR.is_dir():
-    raise SystemExit(
-        "EasyOCR models are missing. Run the model-download step before PyInstaller."
-    )
-
-model_files = [path for path in MODEL_DIR.iterdir() if path.is_file()]
-if not model_files:
-    raise SystemExit(f"No EasyOCR model files were downloaded into {MODEL_DIR}")
-
-for model_file in model_files:
-    datas.append((str(model_file), "easyocr_models"))
+runtime_hooks = []
+excludes = []
+if LITE_BUILD:
+    runtime_hooks.append(str(SCANNER_DIR / "pyinstaller_lite_runtime_hook.py"))
+    excludes += ["easyocr", "torch", "torchvision", "torchaudio", "torchgen", "triton"]
+else:
+    if not MODEL_DIR.is_dir():
+        raise SystemExit(
+            "EasyOCR models are missing. Run the model-download step before PyInstaller."
+        )
+    model_files = [path for path in MODEL_DIR.iterdir() if path.is_file()]
+    if not model_files:
+        raise SystemExit(f"No EasyOCR model files found in {MODEL_DIR}")
+    for model_file in model_files:
+        datas.append((str(model_file), "easyocr_models"))
 
 a = Analysis(
     [str(SCANNER_DIR / "Scanner.py")],
@@ -61,8 +71,8 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
-    excludes=[],
+    runtime_hooks=runtime_hooks,
+    excludes=excludes,
     noarchive=False,
     optimize=1,
 )
