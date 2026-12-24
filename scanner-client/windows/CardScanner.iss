@@ -15,7 +15,7 @@
 #endif
 
 #ifndef AppGuid
-  #define AppGuid "{{1C3C2A1B-7D5C-4C7A-A9C8-08D61D9B4A21}}"
+  #define AppGuid "{{1C3C2A1B-7D5C-4C7A-A9C8-08D61D9B4A21}"
 #endif
 
 #ifndef AppDisplayName
