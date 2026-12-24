@@ -1006,7 +1006,7 @@ def _account_snapshot(username: str) -> dict | None:
         row = conn.execute(
             f"""SELECT u.username, u.active, u.role, u.is_admin, u.is_superadmin,
                        u.manager_username, u.person_id, u.password_hash, u.mfa_enabled,
-                       u.mfa_recovery, u.session_version, p.is_public
+                       u.mfa_recovery, u.session_version, u.scanner_vending_default, p.is_public
                 FROM {users} u LEFT JOIN {people} p ON p.id = u.person_id
                 WHERE lower(u.username) = lower(?)""",
             (username,),
@@ -1025,6 +1025,7 @@ def _account_snapshot(username: str) -> dict | None:
         "mfa": bool(row["mfa_enabled"]),
         "recovery": _account_state_fingerprint(row["mfa_recovery"]),
         "sv": _row_int(row, "session_version", 1),
+        "scanner_vending_default": bool(row["scanner_vending_default"]),
         "public": None if row["is_public"] is None else bool(row["is_public"]),
     }
 
@@ -1119,6 +1120,16 @@ def _d_visibility(b, a, ctx):
     return [("collection_visibility_change", "failure", {"reason": "no change"})]
 
 
+def _d_scanner_vending_default(b, a, ctx):
+    if b and a and b["scanner_vending_default"] != a["scanner_vending_default"]:
+        return [(
+            "scanner_vending_default_changed",
+            "success",
+            {"enabled": a["scanner_vending_default"]},
+        )]
+    return [("scanner_vending_default_change", "failure", {"reason": "no change"})]
+
+
 def _audit_subject(kind: str, kwargs: dict) -> str:
     if kind == "route":
         return str(kwargs.get("username") or "")
@@ -1148,6 +1159,7 @@ AUDIT_ACTIONS = {
     "password_change": ("self", _d_pw_change),
     "sessions_revoke": ("self", _d_sessions),
     "visibility": ("self", _d_visibility),
+    "scanner_vending_default": ("self", _d_scanner_vending_default),
 }
 
 
