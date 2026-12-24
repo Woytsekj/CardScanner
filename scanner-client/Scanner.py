@@ -3225,8 +3225,12 @@ class ScannerWindow(QMainWindow):
         self.video_label.set_capture_message("CAPTURED CARD · REVIEW")
 
         collector = f" #{match.get('collector_number')}" if match.get("collector_number") else ""
+        if ocr_available:
+            status_prefix = f"OCR guess: {ocr_guess or match.get('name')}"
+        else:
+            status_prefix = f"Artwork match: {match.get('name')}"
         self.set_status(
-            f"OCR guess: {ocr_guess or match.get('name')} · candidate: {match['name']} · "
+            f"{status_prefix} · candidate: {match['name']} · "
             f"{match.get('set')}{collector}. Review the captured card and confirm the printing."
         )
 
