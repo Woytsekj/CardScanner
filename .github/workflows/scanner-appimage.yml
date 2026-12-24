@@ -240,18 +240,44 @@ jobs:
             }
           }
 
-      - name: Build standalone Windows desktop application
+      - name: Build full Windows desktop application with PyTorch
+        shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --distpath dist/windows --workpath build/windows scanner-client/CardScanner.spec
-          if (-not (Test-Path "dist/windows/CardScanner/CardScanner.exe")) {
-            throw "PyInstaller did not produce CardScanner.exe."
+          $env:CARD_SCANNER_BUILD_VARIANT = "full"
+          python -m PyInstaller --noconfirm --clean --distpath dist/windows/full --workpath build/windows-full scanner-client/CardScanner.spec
+          $fullDir = "dist/windows/full/CardScanner"
+          if (-not (Test-Path "$fullDir/CardScanner.exe")) {
+            throw "PyInstaller did not produce the full CardScanner.exe."
           }
           $env:QT_QPA_PLATFORM = "offscreen"
-          & "dist/windows/CardScanner/CardScanner.exe" --self-test
-          if ($LASTEXITCODE -ne 0) {
-            throw "The frozen Windows executable failed its startup self-test."
+          $fullOutput = (& "$fullDir/CardScanner.exe" --self-test 2>&1 | Out-String)
+          Write-Host $fullOutput
+          if ($LASTEXITCODE -ne 0 -or $fullOutput -notmatch "OCR available: yes") {
+            throw "The full Windows executable failed its OCR-enabled startup self-test."
           }
-          Copy-Item "scanner-client/README-WINDOWS.md" "dist/windows/CardScanner/README-WINDOWS.md"
+          Copy-Item "scanner-client/README-WINDOWS.md" "$fullDir/README-WINDOWS.md"
+
+      - name: Build Lite Windows desktop application without PyTorch
+        shell: pwsh
+        run: |
+          $env:CARD_SCANNER_BUILD_VARIANT = "lite"
+          Remove-Item Env:MTG_SCANNER_DISABLE_OCR -ErrorAction SilentlyContinue
+          python -m PyInstaller --noconfirm --clean --distpath dist/windows/lite --workpath build/windows-lite scanner-client/CardScanner.spec
+          $liteDir = "dist/windows/lite/CardScanner"
+          if (-not (Test-Path "$liteDir/CardScanner.exe")) {
+            throw "PyInstaller did not produce the Lite CardScanner.exe."
+          }
+          $liteOutput = (& "$liteDir/CardScanner.exe" --self-test 2>&1 | Out-String)
+          Write-Host $liteOutput
+          if ($LASTEXITCODE -ne 0 -or $liteOutput -notmatch "OCR available: no") {
+            throw "The Lite Windows executable did not start in OCR-disabled mode."
+          }
+          $forbidden = Get-ChildItem -LiteralPath $liteDir -Recurse -Force |
+            Where-Object { $_.Name -match '^(easyocr|torch|torchvision|torchaudio|torchgen|triton)(\.|$)' }
+          if ($forbidden) {
+            throw "Lite build unexpectedly contains PyTorch/EasyOCR payload: $($forbidden.Name -join ', ')"
+          }
+          Copy-Item "scanner-client/README-WINDOWS.md" "$liteDir/README-WINDOWS.md"
 
       - name: Install Inno Setup 7
         shell: pwsh
@@ -267,23 +293,53 @@ jobs:
           }
           "INNO_SETUP_COMPILER=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Build Windows setup executable
+      - name: Build full and Lite Windows setup executables
         shell: pwsh
         run: |
           $version = (Get-Content "scanner-client/VERSION" -Raw).Trim()
-          $buildDir = (Resolve-Path "dist/windows/CardScanner").Path
           $outputDir = (Resolve-Path "dist/windows").Path
           $configExample = (Resolve-Path "scanner-client/scanner.env.example").Path
-          & $env:INNO_SETUP_COMPILER "/DAppVersion=$version" "/DBuildDir=$buildDir" "/DOutputDir=$outputDir" "/DConfigExample=$configExample" "scanner-client/windows/CardScanner.iss"
+          $script = "scanner-client/windows/CardScanner.iss"
+
+          $fullDir = (Resolve-Path "dist/windows/full/CardScanner").Path
+          $fullArgs = @(
+            "/DAppVersion=$version",
+            "/DBuildDir=$fullDir",
+            "/DOutputDir=$outputDir",
+            "/DConfigExample=$configExample",
+            '/DAppGuid={{1C3C2A1B-7D5C-4C7A-A9C8-08D61D9B4A21}}',
+            '/DAppDisplayName="CardScanner Desktop"',
+            "/DAppDirName=CardScanner",
+            "/DOutputName=CardScanner-Setup-x64",
+            $script
+          )
+          & $env:INNO_SETUP_COMPILER @fullArgs
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist/windows/CardScanner-Setup-x64.exe")) {
             throw "Inno Setup failed to produce CardScanner-Setup-x64.exe."
           }
 
-      - name: Package portable Windows folder
+          $liteDir = (Resolve-Path "dist/windows/lite/CardScanner").Path
+          $liteArgs = @(
+            "/DAppVersion=$version",
+            "/DBuildDir=$liteDir",
+            "/DOutputDir=$outputDir",
+            "/DConfigExample=$configExample",
+            '/DAppGuid={{C36B6C91-0A57-4CC0-86E7-18F27D783B5D}}',
+            '/DAppDisplayName="CardScanner Lite"',
+            "/DAppDirName=CardScanner Lite",
+            "/DOutputName=CardScanner-Lite-Setup-x64",
+            $script
+          )
+          & $env:INNO_SETUP_COMPILER @liteArgs
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist/windows/CardScanner-Lite-Setup-x64.exe")) {
+            throw "Inno Setup failed to produce CardScanner-Lite-Setup-x64.exe."
+          }
+
+      - name: Package portable full Windows folder
         shell: pwsh
         run: |
           $zip = "dist/windows/CardScanner-Desktop-Windows-x64.zip"
-          Compress-Archive -Path "dist/windows/CardScanner/*" -DestinationPath $zip -CompressionLevel Optimal
+          Compress-Archive -Path "dist/windows/full/CardScanner/*" -DestinationPath $zip -CompressionLevel Optimal
           if (-not (Test-Path -LiteralPath $zip)) {
             throw "Portable Windows package was not created."
           }
@@ -294,6 +350,7 @@ jobs:
           name: CardScanner-Desktop-Windows-x64
           path: |
             dist/windows/CardScanner-Setup-x64.exe
+            dist/windows/CardScanner-Lite-Setup-x64.exe
             dist/windows/CardScanner-Desktop-Windows-x64.zip
           if-no-files-found: error
           retention-days: 30
@@ -340,6 +397,7 @@ jobs:
           files: |
             dist/CardScanner-Desktop-x86_64.AppImage
             dist/CardScanner-Setup-x64.exe
+            dist/CardScanner-Lite-Setup-x64.exe
             dist/CardScanner-Desktop-Windows-x64.zip
             dist/CardScanner-Docker-Compose-Examples.zip
             dist/CardScanner-Docker-Compose.yml
@@ -397,8 +455,9 @@ jobs:
             ## Downloads
 
             - **CardScanner-Desktop-x86_64.AppImage** — self-contained Linux x86_64 desktop scanner with bundled Python, Qt, OpenCV, CPU PyTorch/EasyOCR and OCR model files. Optional host ROCm/CUDA Python override remains available.
-            - **CardScanner-Setup-x64.exe** — Windows x64 per-user installer. It bundles Python and all desktop dependencies; no Python installation is required.
-            - **CardScanner-Desktop-Windows-x64.zip** — portable Windows folder build for users who prefer not to run an installer.
+            - **CardScanner-Setup-x64.exe** — Windows x64 full installer with CPU PyTorch and EasyOCR for automatic card-name, set and collector recognition.
+            - **CardScanner-Lite-Setup-x64.exe** — smaller Windows x64 installer without PyTorch or EasyOCR. Camera capture, artwork matching and manual catalog search remain available; automatic text recognition is not included.
+            - **CardScanner-Desktop-Windows-x64.zip** — portable full-OCR Windows folder build for users who prefer not to run an installer.
             - **CardScanner-Docker-Compose-Examples.zip** — main self-hosted Compose stack and its environment template, plus the separate PostgreSQL development helper.
             - **CardScanner-Docker-Compose.yml** and **CardScanner-Docker-Compose.env.example** — main stack templates.
             - **CardScanner-Postgres-Dev-Compose.yml** and **CardScanner-Postgres-Dev.env.example** — development-only PostgreSQL templates.
@@ -410,6 +469,7 @@ jobs:
           files: |
             dist/CardScanner-Desktop-x86_64.AppImage
             dist/CardScanner-Setup-x64.exe
+            dist/CardScanner-Lite-Setup-x64.exe
             dist/CardScanner-Desktop-Windows-x64.zip
             dist/CardScanner-Docker-Compose-Examples.zip
             dist/CardScanner-Docker-Compose.yml
