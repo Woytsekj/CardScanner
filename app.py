@@ -457,7 +457,8 @@ def _ensure_people_and_auth(conn: sqlite3.Connection) -> None:
         active INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         last_login_at TEXT,
-        person_id INTEGER REFERENCES people(id) ON DELETE SET NULL
+        person_id INTEGER REFERENCES people(id) ON DELETE SET NULL,
+        scanner_vending_default INTEGER NOT NULL DEFAULT 1
     )""")
     for ddl in (
         "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'",
@@ -474,6 +475,7 @@ def _ensure_people_and_auth(conn: sqlite3.Connection) -> None:
         "ALTER TABLE users ADD COLUMN mfa_last_counter INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE users ADD COLUMN mfa_enabled_at TEXT",
         "ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE users ADD COLUMN scanner_vending_default INTEGER NOT NULL DEFAULT 1",
     ):
         try: c.execute(ddl)
         except sqlite3.OperationalError: pass
@@ -757,6 +759,7 @@ def _load_current_user(username: str) -> sqlite3.Row | None:
                            u.is_superadmin, u.active, u.created_at,
                            u.last_login_at, u.person_id, u.manager_username,
                            u.mfa_enabled, u.session_version,
+                           u.scanner_vending_default,
                            p.name AS person_name, p.is_public AS collection_is_public
                     FROM users u
                     LEFT JOIN people p ON p.id = u.person_id
@@ -4025,7 +4028,7 @@ def _mfa_recovery_left(user) -> int:
 @app.get("/preferences")
 @login_required
 def preferences_page():
-    """Show account and browser-local display preferences."""
+    """Show account, scanner, and browser-local display preferences."""
     user = current_user()
     mfa_state = mfa_load(str(user["username"])) if _mfa_flag(user) else None
     recovery_raw = str(mfa_state["recovery_raw"] or "").strip() if mfa_state else ""
@@ -4038,12 +4041,56 @@ def preferences_page():
         "preferences.html",
         postgres_mode=(DATABASE_BACKEND == "postgres"),
         collection_is_public=bool(user["collection_is_public"]),
+        scanner_vending_default=bool(user["scanner_vending_default"]),
         mfa_enabled=_mfa_flag(user),
         mfa_required=mfa_required_for(user),
         mfa_recovery_left=_mfa_recovery_left(user),
         mfa_recovery_needs_rotation=recovery_needs_rotation,
         message=request.args.get("message", ""),
     )
+
+
+@app.post("/account/scanner-vending-default")
+@login_required
+@audited("scanner_vending_default")
+def set_scanner_vending_default():
+    """Update only the signed-in account's default vending mark."""
+    user = current_user()
+    if not user:
+        return redirect(url_for("preferences_page", message="Please sign in again."))
+
+    enabled = request.form.get("scanner_vending_default") == "1"
+    if DATABASE_BACKEND == "postgres":
+        from postgres.postgres_app_db import connect_app_database
+
+        conn = connect_app_database()
+        try:
+            conn.execute(
+                "UPDATE app.users SET scanner_vending_default = ? WHERE lower(username) = lower(?)",
+                (enabled, str(user["username"])),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    else:
+        conn = connect_inventory()
+        try:
+            ensure_people_and_auth(conn)
+            conn.execute(
+                "UPDATE users SET scanner_vending_default = ? WHERE username = ?",
+                (1 if enabled else 0, str(user["username"])),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    g._current_user = None
+    message = (
+        "New desktop scans will be marked for vending by default."
+        if enabled else
+        "New desktop scans will not be marked for vending by default."
+    )
+    return redirect(url_for("preferences_page", message=message))
 
 
 @app.post("/account/collection-visibility")
@@ -6977,6 +7024,7 @@ def api_scanner_mobile_options():
             owner = people[0]["name"] if people else None
             locations = _scanner_location_options(conn, owner)
         return jsonify({"success": True, "people": people, "locations": locations, "storage_locations": locations,
+                        "scanner_vending_default": bool(user["scanner_vending_default"]),
                         "account": {"id": str(user["username"]), "name": str(user["username"])}})
     finally:
         conn.close()
