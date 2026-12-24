@@ -19,11 +19,13 @@ fi
 
 mkdir -p "$BUILD_ROOT" "$OUTPUT_DIR"
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR/usr/bin" "$SOURCE_BUNDLE"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/metainfo" "$SOURCE_BUNDLE"
 
 install -m 0755 "$SCRIPT_DIR/AppRun" "$APPDIR/AppRun"
 install -m 0644 "$SCRIPT_DIR/cardscanner.desktop" "$APPDIR/cardscanner.desktop"
 install -m 0644 "$SCRIPT_DIR/cardscanner.svg" "$APPDIR/cardscanner.svg"
+install -m 0644 "$SCRIPT_DIR/io.github.woytsekj.cardscanner.metainfo.xml" \
+    "$APPDIR/usr/share/metainfo/io.github.woytsekj.cardscanner.metainfo.xml"
 rsvg-convert --width 256 --height 256 --output "$APPDIR/cardscanner.png" "$SCRIPT_DIR/cardscanner.svg"
 ln -s cardscanner.png "$APPDIR/.DirIcon"
 
