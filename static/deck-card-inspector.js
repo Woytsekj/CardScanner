@@ -36,6 +36,7 @@
   const sourcePanel = byId('deckInspectorInventoryPanel');
   const sourceList = byId('deckInspectorInventoryList');
   const moveStatus = byId('deckInspectorMoveStatus');
+  const allocationSummary = byId('deckInspectorAllocationSummary');
   let activeSourceRecords = [];
   let activeDeckCardElement = null;
   let activeSourceFilter = 'all';
@@ -218,6 +219,7 @@
         ? '<form method="post" action="' + escapeHtml(moveUrl) + '" class="deck-source-move-form deck-inspector-move-form" data-confirm="' + escapeHtml(confirmation) + '">' +
           '<input type="hidden" name="csrf_token" value="' + escapeHtml(csrfToken) + '">' +
           '<input type="hidden" name="inventory_id" value="' + inventoryId + '">' +
+          '<input type="hidden" name="deck_card_id" value="' + escapeHtml(activeDeckCardElement?.dataset.cardId || '') + '">' +
           '<input type="hidden" name="fuzzy" value="' + fuzzy + '">' +
           '<label class="deck-inspector-move-quantity">Copies<input class="deck-source-quantity" type="number" name="quantity" min="1" max="' + quantity + '" value="1" aria-label="Copies to move"></label>' +
           '<button class="button secondary deck-source-action" type="submit">' + moveLabel + '</button></form>'
@@ -232,6 +234,28 @@
         '</span><span><strong>Printing:</strong> ' + escapeHtml(printing || 'Printing not recorded') +
         '</span></div>' + allocation + moveForm + '</article>';
     }).join('');
+  }
+
+  function renderAllocationSummary(data, isDeckCard) {
+    if (!allocationSummary) return;
+    if (!isDeckCard) {
+      allocationSummary.hidden = true;
+      allocationSummary.innerHTML = '';
+      return;
+    }
+    const entries = [
+      ['Required', data.required],
+      ['Assigned', data.assigned],
+      ['Free', data.freeAvailable],
+      ['Other decks', data.otherDeckAvailable],
+      ['Other owners', data.otherPeopleAvailable],
+      ['Need', data.missing]
+    ];
+    allocationSummary.innerHTML = entries.map(([label, raw]) => {
+      const value = Math.max(0, Number(raw || 0));
+      return '<div><span>' + escapeHtml(label) + '</span><strong>' + value + '</strong></div>';
+    }).join('');
+    allocationSummary.hidden = false;
   }
 
   function formatRulingDate(value) {
@@ -361,6 +385,7 @@
     const isDeckCard = cardElement.matches('[data-deck-card]');
     activeDeckCardElement = isDeckCard ? cardElement : null;
     activeSourceFilter = trigger.dataset.sourceFilter || 'all';
+    renderAllocationSummary(data, isDeckCard);
     renderInventorySources(sourceRecords, activeSourceFilter, isDeckCard || Boolean(trigger.dataset.sourceFilter));
     if (moveStatus) {
       moveStatus.hidden = true;
