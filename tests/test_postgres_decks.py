@@ -237,6 +237,7 @@ class PostgreSQLDeckComparisonTests(unittest.TestCase):
         self.assertIn(f'data-move-url="/decks/{self.deck_id}/move-inventory"', detail_html)
         self.assertIn('id="deckInspectorInventoryPanel"', detail_html)
         self.assertIn('id="deckInspectorInventoryList"', detail_html)
+        self.assertIn('id="deckInspectorAllocationSummary"', detail_html)
         self.assertNotIn("Inventory matching and allocation details", detail_html)
 
     def test_removing_deck_card_returns_assigned_copies_to_free_pool(self):
