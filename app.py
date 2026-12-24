@@ -10203,8 +10203,10 @@ def move_inventory_to_deck(deck_id: int):
     try:
         inventory_id = int(request.form.get("inventory_id") or 0)
         quantity = max(1, int(request.form.get("quantity") or 1))
+        deck_card_id_raw = str(request.form.get("deck_card_id") or "").strip()
+        deck_card_id = int(deck_card_id_raw) if deck_card_id_raw else None
     except (TypeError, ValueError):
-        return respond("Choose a valid inventory copy and quantity.", status_code=400)
+        return respond("Choose a valid inventory copy, deck card, and quantity.", status_code=400)
     if not _can_manage_inventory_row(inventory_id):
         return respond(
             "You can only move cards in collections you manage.",
@@ -10220,7 +10222,8 @@ def move_inventory_to_deck(deck_id: int):
         status_code = 400
         try:
             result = pg_move_inventory_to_deck(
-                conn, deck_id, inventory_id, quantity, fuzzy=fuzzy
+                conn, deck_id, inventory_id, quantity,
+                fuzzy=fuzzy, deck_card_id=deck_card_id,
             )
             if result["status"] == "moved":
                 conn.commit()
@@ -10282,13 +10285,19 @@ def move_inventory_to_deck(deck_id: int):
         matching_requirements = [card for card in requirements if _deck_inventory_matches(card, source, fuzzy=fuzzy)]
         if not matching_requirements:
             raise ValueError("That inventory copy does not match a card required by this deck.")
-        # Prefer a row that is not already an exact printing match. This makes a
-        # fuzzy assignment retarget the imported Archidekt/Moxfield placeholder
-        # to the physical printing the user actually selected.
-        target_requirement = next(
-            (card for card in matching_requirements if not _deck_inventory_matches(card, source, fuzzy=False)),
-            matching_requirements[0],
-        )
+        if deck_card_id is not None:
+            target_requirement = next(
+                (card for card in matching_requirements if int(card["id"]) == deck_card_id),
+                None,
+            )
+            if target_requirement is None:
+                raise ValueError("That inventory copy does not match the selected deck card.")
+        else:
+            # Backward compatibility for clients that do not send a target card ID.
+            target_requirement = next(
+                (card for card in matching_requirements if not _deck_inventory_matches(card, source, fuzzy=False)),
+                matching_requirements[0],
+            )
         previous_deck_id = source["deck_id"]
         if previous_deck_id is not None and int(previous_deck_id) == deck_id:
             raise ValueError("That copy is already assigned to this deck.")
