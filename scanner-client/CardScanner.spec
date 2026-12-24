@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, copy_metadata
 
-SCANNER_DIR = Path(__file__).resolve().parent
+SCANNER_DIR = Path(SPECPATH).resolve()
 REPO_ROOT = SCANNER_DIR.parent
 MODEL_DIR = REPO_ROOT / "build" / "packaging" / "easyocr-models"
 LITE_BUILD = os.environ.get("CARD_SCANNER_BUILD_VARIANT", "full").strip().casefold() == "lite"
