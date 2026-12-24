@@ -92,7 +92,13 @@ jobs:
               mkdir -p build/packaging/easyocr-models
               MTG_OCR_GPU=0 "$PYTHON" -c "import easyocr; from pathlib import Path; easyocr.Reader([\"en\"], gpu=False, model_storage_directory=str(Path(\"build\") / \"packaging\" / \"easyocr-models\"))"
               "$PYTHON" -m PyInstaller --noconfirm --clean --distpath dist/linux --workpath build/linux-pyinstaller scanner-client/CardScanner.spec
-              EGL_RUNTIME_LIB="$(find dist/linux/CardScanner -type f -o -type l | grep -m1 '/libEGL\.so\.1            '
+              EGL_RUNTIME_LIB="$(find dist/linux/CardScanner -name "libEGL.so.1" -print -quit || true)"
+              if [ -z "$EGL_RUNTIME_LIB" ]; then
+                echo "PyInstaller did not bundle libEGL.so.1; refusing to create a broken AppImage." >&2
+                exit 1
+              fi
+              echo "Bundled EGL runtime: $EGL_RUNTIME_LIB"
+              dist/linux/CardScanner/CardScanner --self-test
 
           # The manylinux container runs as root and leaves dist root-owned.
           # appimagetool runs as the hosted runner user and must write into dist.
