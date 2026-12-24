@@ -209,6 +209,8 @@ jobs:
           python -m pip install -r scanner-client/scanner_packaging_requirements.txt
 
       - name: Download EasyOCR models for offline first launch
+        env:
+          PYTHONIOENCODING: utf-8
         run: |
           New-Item -ItemType Directory -Force -Path "build/packaging/easyocr-models" | Out-Null
           $env:MTG_OCR_GPU = "0"
