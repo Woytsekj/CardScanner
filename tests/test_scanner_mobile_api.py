@@ -694,7 +694,7 @@ class ScannerMobileApiTests(unittest.TestCase):
             html,
         )
         self.assertIn(
-            "releases/latest/download/CardScanner-Desktop-Windows-x64.zip",
+            "releases/latest/download/CardScanner-Setup-x64.exe",
             html,
         )
 
