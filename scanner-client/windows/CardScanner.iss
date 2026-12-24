@@ -10,6 +10,10 @@
   #define OutputDir "dist\windows"
 #endif
 
+#ifndef ConfigExample
+  #define ConfigExample "scanner-client\scanner.env.example"
+#endif
+
 [Setup]
 AppId={{1C3C2A1B-7D5C-4C7A-A9C8-08D61D9B4A21}
 AppName=CardScanner Desktop
@@ -35,6 +39,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#ConfigExample}"; DestDir: "{userappdata}\CardScanner"; DestName: "scanner.env"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
 Name: "{autoprograms}\CardScanner Desktop"; Filename: "{app}\CardScanner.exe"; WorkingDir: "{app}"
