@@ -8,6 +8,8 @@ import json
 import html
 import os
 import platform
+import shutil
+import sys
 import easyocr
 import re
 import numpy as np
@@ -634,13 +636,45 @@ tcg_prices = {}
 LAST_OCR_NAME_GUESS = ""
 LAST_OCR_NAME_SCORE = 0.0
 
+def _prepare_easyocr_model_directory():
+    """Use a writable user cache and seed it from packaged EasyOCR model files."""
+    configured = os.environ.get("MTG_EASYOCR_MODEL_DIR", "").strip()
+    model_dir = os.path.abspath(os.path.expanduser(
+        configured or os.path.join(DATA_DIR, "easyocr-models")
+    ))
+    os.makedirs(model_dir, exist_ok=True)
+
+    bundle_root = getattr(sys, "_MEIPASS", SCRIPT_DIR)
+    bundled_models = os.path.join(bundle_root, "easyocr_models")
+    if os.path.isdir(bundled_models):
+        for source in os.scandir(bundled_models):
+            if not source.is_file():
+                continue
+            destination = os.path.join(model_dir, source.name)
+            if not os.path.isfile(destination):
+                try:
+                    shutil.copy2(source.path, destination)
+                except OSError as exc:
+                    print(f"[OCR] Could not copy bundled model {source.name}: {exc}")
+    return model_dir
+
+
+EASYOCR_MODEL_DIR = _prepare_easyocr_model_directory()
 print(f"Initializing EasyOCR reader (GPU={OCR_GPU})...")
 try:
-    reader = easyocr.Reader(["en"], gpu=OCR_GPU)
+    reader = easyocr.Reader(
+        ["en"],
+        gpu=OCR_GPU,
+        model_storage_directory=EASYOCR_MODEL_DIR,
+    )
 except Exception as exc:
     print(f"[!] EasyOCR GPU initialization failed ({exc}); falling back to CPU.")
     OCR_GPU = False
-    reader = easyocr.Reader(["en"], gpu=False)
+    reader = easyocr.Reader(
+        ["en"],
+        gpu=False,
+        model_storage_directory=EASYOCR_MODEL_DIR,
+    )
 
 
 def _normalize_camera_source(source=None):
