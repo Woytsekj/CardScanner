@@ -3450,9 +3450,10 @@ class ScannerWindow(QMainWindow):
         where = f" · {location_name}" if location_name else ""
         vending_note = " · VENDING" if is_vending else ""
         account_note = f" · {person.get('account_name')}" if person.get("account_name") else ""
+        finish_label = eng.print_finish_label(finish)
         if result.get("mode") == "server":
             self.set_status(
-                f"Saved to server · {self.pending_card['name']} · {finish.title()} · "
+                f"Saved to server · {self.pending_card['name']} · {finish_label} · "
                 f"{owner}{account_note}{where}{vending_note} · +{quantity} (total {result.get('quantity','?')})"
             )
         elif result.get("mode") == "queued":
@@ -3462,7 +3463,7 @@ class ScannerWindow(QMainWindow):
             )
         else:
             self.set_status(
-                f"Saved locally · {self.pending_card['name']} · {finish.title()} · "
+                f"Saved locally · {self.pending_card['name']} · {finish_label} · "
                 f"{owner}{account_note}{where}{vending_note} · +{quantity}"
             )
         self.clear_pending()
