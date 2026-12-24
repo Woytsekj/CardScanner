@@ -67,11 +67,18 @@ class ScannerMetadataTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def test_lite_engine_starts_without_easyocr_or_pytorch(self):
-        with patch.object(
-            importlib,
-            "import_module",
-            side_effect=AssertionError("Lite mode must not import optional OCR packages"),
-        ):
+        original_import_module = importlib.import_module
+
+        def reject_ocr_import(name, *args, **kwargs):
+            if str(name).split(".", 1)[0] in {
+                "easyocr", "torch", "torchvision", "torchaudio"
+            }:
+                raise AssertionError(
+                    f"Lite mode must not import optional OCR package: {name}"
+                )
+            return original_import_module(name, *args, **kwargs)
+
+        with patch.object(importlib, "import_module", side_effect=reject_ocr_import):
             lite = load_engine(disable_ocr=True)
 
         self.assertFalse(lite.OCR_AVAILABLE)
