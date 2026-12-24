@@ -646,6 +646,8 @@ def _prepare_easyocr_model_directory():
 
     bundle_root = getattr(sys, "_MEIPASS", SCRIPT_DIR)
     bundled_models = os.path.join(bundle_root, "easyocr_models")
+    if not os.path.isdir(bundled_models):
+        bundled_models = os.path.join(SCRIPT_DIR, "easyocr_models")
     if os.path.isdir(bundled_models):
         for source in os.scandir(bundled_models):
             if not source.is_file():
