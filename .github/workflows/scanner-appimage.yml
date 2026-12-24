@@ -246,6 +246,7 @@ jobs:
           if (-not (Test-Path "dist/windows/CardScanner/CardScanner.exe")) {
             throw "PyInstaller did not produce CardScanner.exe."
           }
+          $env:QT_QPA_PLATFORM = "offscreen"
           & "dist/windows/CardScanner/CardScanner.exe" --self-test
           if ($LASTEXITCODE -ne 0) {
             throw "The frozen Windows executable failed its startup self-test."
