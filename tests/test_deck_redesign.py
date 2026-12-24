@@ -245,6 +245,92 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
         self.assertNotIn("Inventory matching and allocation details", html)
         self.assertNotIn('class="deck-allocation-details"', html)
 
+    def test_deleting_deck_defaults_to_returning_allocated_inventory_to_free_pool(self) -> None:
+        deck_id = self.add_deck("Delete deck preserve inventory")
+        card_id = self.add_requirement(
+            deck_id, name="Preserved Card", quantity=2, sid="preserved-printing"
+        )
+        inventory_id = self.add_inventory(
+            "Jonathan", name="Preserved Card", sid="preserved-printing",
+            deck_id=deck_id, quantity=3,
+        )
+
+        response = self.client.post(
+            f"/decks/{deck_id}/delete",
+            data={"csrf_token": self.csrf},
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 302)
+
+        conn = self.connect()
+        deck_exists = conn.execute(
+            "SELECT COUNT(*) FROM decklists WHERE id=?", (deck_id,)
+        ).fetchone()[0]
+        card_exists = conn.execute(
+            "SELECT COUNT(*) FROM deck_cards WHERE id=?", (card_id,)
+        ).fetchone()[0]
+        inventory = conn.execute(
+            "SELECT deck_id,quantity,owner,location FROM inventory WHERE id=?",
+            (inventory_id,),
+        ).fetchone()
+        conn.close()
+
+        self.assertEqual(deck_exists, 0)
+        self.assertEqual(card_exists, 0)
+        self.assertIsNone(inventory["deck_id"])
+        self.assertEqual(inventory["quantity"], 3)
+        self.assertEqual(inventory["owner"], "Jonathan")
+        self.assertEqual(inventory["location"], "Binder A")
+
+    def test_deleting_deck_can_permanently_remove_only_its_allocated_inventory(self) -> None:
+        deck_id = self.add_deck("Delete wrong imported deck")
+        other_deck_id = self.add_deck("Keep other deck")
+        self.add_requirement(
+            deck_id, name="Wrong Import Card", quantity=2, sid="wrong-import-printing"
+        )
+        assigned_id = self.add_inventory(
+            "Jonathan", name="Wrong Import Card", sid="wrong-import-printing",
+            deck_id=deck_id, quantity=2,
+        )
+        free_id = self.add_inventory(
+            "Jonathan", name="Wrong Import Card", sid="wrong-import-printing",
+            deck_id=None, quantity=4,
+        )
+        other_deck_inventory_id = self.add_inventory(
+            "Jonathan", name="Wrong Import Card", sid="wrong-import-printing",
+            deck_id=other_deck_id, quantity=1,
+        )
+
+        response = self.client.post(
+            f"/decks/{deck_id}/delete",
+            data={"csrf_token": self.csrf, "delete_inventory": "1"},
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 302)
+
+        conn = self.connect()
+        deck_exists = conn.execute(
+            "SELECT COUNT(*) FROM decklists WHERE id=?", (deck_id,)
+        ).fetchone()[0]
+        assigned_exists = conn.execute(
+            "SELECT COUNT(*) FROM inventory WHERE id=?", (assigned_id,)
+        ).fetchone()[0]
+        free = conn.execute(
+            "SELECT deck_id,quantity FROM inventory WHERE id=?", (free_id,)
+        ).fetchone()
+        other_deck_inventory = conn.execute(
+            "SELECT deck_id,quantity FROM inventory WHERE id=?",
+            (other_deck_inventory_id,),
+        ).fetchone()
+        conn.close()
+
+        self.assertEqual(deck_exists, 0)
+        self.assertEqual(assigned_exists, 0)
+        self.assertIsNone(free["deck_id"])
+        self.assertEqual(free["quantity"], 4)
+        self.assertEqual(other_deck_inventory["deck_id"], other_deck_id)
+        self.assertEqual(other_deck_inventory["quantity"], 1)
+
     def test_removing_deck_card_returns_its_assigned_copies_to_free_pool(self) -> None:
         deck_id = self.add_deck("Remove card returns copies")
         card_id = self.add_requirement(
