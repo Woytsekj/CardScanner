@@ -1,0 +1,9 @@
+# CardScanner Lite: camera, art-hash matching, and manual catalog search.
+# Intentionally excludes EasyOCR and PyTorch to keep the Windows build smaller.
+opencv-python-headless>=5.1.0.95,<6
+ImageHash>=5.0.3,<6
+Pillow>=13.0.0,<14
+numpy>=2.5.5,<3
+thefuzz>=0.22.1,<1
+requests>=2.34.2,<3
+PySide6>=6.9.3,<7
