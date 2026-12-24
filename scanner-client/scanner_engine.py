@@ -2477,8 +2477,6 @@ def _guess_artist_from_metadata(raw_text: str, words: list[str]) -> str | None:
 
 
 def _read_metadata_fallback(bgr_card_crop):
-    if reader is None:
-        return "", None
     """A second, targeted OCR pass for tiny collector/set/artist text.
 
     Only called for ambiguous title matches when the first metadata pass failed
@@ -2486,6 +2484,8 @@ def _read_metadata_fallback(bgr_card_crop):
     contrast-normalized so basic lands and older cards have a better chance of
     yielding the printed metadata without making every scan slower.
     """
+    if reader is None:
+        return "", None
     h, w = bgr_card_crop.shape[:2]
     y1, y2 = int(h * 0.89), int(h * 0.999)
     x1, x2 = int(w * 0.03), int(w * 0.99)
