@@ -559,8 +559,13 @@ def move_inventory_to_deck(
     }
 
 
-def delete_deck(conn, deck_id: int) -> dict:
-    """Delete a deck and release all allocated inventory without losing copies."""
+def delete_deck(
+    conn,
+    deck_id: int,
+    *,
+    delete_inventory: bool = False,
+) -> dict:
+    """Delete a deck, optionally removing the physical inventory assigned to it."""
     deck = conn.execute(
         """
         SELECT id, name, cover_filename
@@ -583,14 +588,20 @@ def delete_deck(conn, deck_id: int) -> dict:
     ).fetchone()
     moved_quantity = int(rows["quantity"] or 0)
 
-    conn.execute(
-        """
-        UPDATE app.inventory
-        SET deck_id = NULL
-        WHERE game_id = 'mtg' AND deck_id = ?
-        """,
-        (deck_id,),
-    )
+    if delete_inventory:
+        conn.execute(
+            "DELETE FROM app.inventory WHERE game_id = 'mtg' AND deck_id = ?",
+            (deck_id,),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE app.inventory
+            SET deck_id = NULL
+            WHERE game_id = 'mtg' AND deck_id = ?
+            """,
+            (deck_id,),
+        )
     conn.execute(
         "DELETE FROM app.deck_cards WHERE game_id = 'mtg' AND deck_id = ?",
         (deck_id,),
@@ -602,6 +613,8 @@ def delete_deck(conn, deck_id: int) -> dict:
     return {
         "status": "deleted",
         "name": str(deck["name"]),
-        "moved_quantity": moved_quantity,
+        "moved_quantity": moved_quantity if not delete_inventory else 0,
+        "inventory_quantity": moved_quantity,
+        "deleted_inventory_quantity": moved_quantity if delete_inventory else 0,
         "cover_filename": deck["cover_filename"],
     }
