@@ -683,6 +683,7 @@ class ScanRecognitionWorker(QThread):
                 "ocr_score": ocr_score,
                 "ocr_set": ocr_set,
                 "ocr_collector": ocr_collector,
+                "ocr_available": bool(getattr(eng, "OCR_AVAILABLE", True)),
                 "price": price,
                 "finish": finish,
             })
@@ -1012,7 +1013,11 @@ class ScannerWindow(QMainWindow):
         )
         review_layout.addWidget(self.review_image_label, alignment=Qt.AlignHCenter)
 
-        self.review_ocr_label = QLabel("OCR name guess will appear here.")
+        self.review_ocr_label = QLabel(
+            "OCR name guess will appear here."
+            if getattr(eng, "OCR_AVAILABLE", True)
+            else "CardScanner Lite · automatic text recognition is disabled. Search by card name manually."
+        )
         self.review_ocr_label.setWordWrap(True)
         self.review_ocr_label.setStyleSheet("color:#c4d3e7; font-size:12px;")
         review_layout.addWidget(self.review_ocr_label)
@@ -2376,19 +2381,34 @@ class ScannerWindow(QMainWindow):
         self.review_set_edit.blockSignals(False)
         self.review_collector_edit.blockSignals(False)
 
-        score_text = f"{float(ocr_score):.0f}% name confidence" if ocr_score else "name confidence unavailable"
-        ocr_parts = [f"name: {name_guess or 'unreadable'}", f"set: {ocr_set_guess or 'unreadable'}",
-                     f"collector: {ocr_collector_guess or 'unreadable'}"]
-        self.review_ocr_label.setText("OCR best guesses · " + " · ".join(ocr_parts) + f" · {score_text}")
-        if card:
-            self.review_detail_label.setText(
-                f"Candidate printing: {card.get('set') or '?'} #{card.get('collector_number') or '?'} · "
-                f"{card.get('rarity') or 'Rarity unknown'}. Compare with the OCR guesses and confirm."
+        if not getattr(eng, "OCR_AVAILABLE", True):
+            self.review_ocr_label.setText(
+                "CardScanner Lite · automatic OCR is disabled. "
+                "The candidate below is based on artwork matching; verify it manually."
             )
+            if card:
+                self.review_detail_label.setText(
+                    f"Visual candidate: {card.get('set') or '?'} #{card.get('collector_number') or '?'} · "
+                    f"{card.get('rarity') or 'Rarity unknown'}. Confirm the exact printing manually."
+                )
+            else:
+                self.review_detail_label.setText(
+                    "No confident artwork match. Type the card name below to search the local catalog."
+                )
         else:
-            self.review_detail_label.setText(
-                "No printing confirmed yet. Search results below are ranked against the OCR set and collector guesses."
-            )
+            score_text = f"{float(ocr_score):.0f}% name confidence" if ocr_score else "name confidence unavailable"
+            ocr_parts = [f"name: {name_guess or 'unreadable'}", f"set: {ocr_set_guess or 'unreadable'}",
+                         f"collector: {ocr_collector_guess or 'unreadable'}"]
+            self.review_ocr_label.setText("OCR best guesses · " + " · ".join(ocr_parts) + f" · {score_text}")
+            if card:
+                self.review_detail_label.setText(
+                    f"Candidate printing: {card.get('set') or '?'} #{card.get('collector_number') or '?'} · "
+                    f"{card.get('rarity') or 'Rarity unknown'}. Compare with the OCR guesses and confirm."
+                )
+            else:
+                self.review_detail_label.setText(
+                    "No printing confirmed yet. Search results below are ranked against the OCR set and collector guesses."
+                )
         self.show_review_card_image(card)
         self.change_printing_button.setEnabled(False)
         self.update_review_save_state()
@@ -3106,6 +3126,7 @@ class ScannerWindow(QMainWindow):
         self.pending_quantity = 1
         self.review_quantity_spin.setValue(1)
         match = result.get("match")
+        ocr_available = bool(result.get("ocr_available", getattr(eng, "OCR_AVAILABLE", True)))
         ocr_guess = str(result.get("ocr_name") or "").strip()
         ocr_score = float(result.get("ocr_score") or 0.0)
         ocr_set = str(result.get("ocr_set") or "").strip().upper()
@@ -3113,7 +3134,7 @@ class ScannerWindow(QMainWindow):
 
         if not match:
             self.debug_event(
-                f"No printing auto-match; OCR name available={bool(ocr_guess)}; "
+                f"No printing auto-match; OCR available={ocr_available}; OCR name available={bool(ocr_guess)}; "
                 f"set guess available={bool(ocr_set)}; "
                 f"collector guess available={bool(ocr_collector)}"
             )
@@ -3122,6 +3143,28 @@ class ScannerWindow(QMainWindow):
             self.pending_finish = "normal"
             self.pending_quantity = 1
             self.video_label.set_capture_message("CAPTURED CARD · NO PRINTING MATCH")
+
+            if not ocr_available:
+                self.populate_review_panel(
+                    card=None,
+                    name_guess="",
+                    ocr_score=0.0,
+                    ocr_set_guess="",
+                    ocr_collector_guess="",
+                )
+                self.save_button.setEnabled(False)
+                self.cancel_button.setEnabled(True)
+                self.review_ocr_label.setText(
+                    "CardScanner Lite · OCR is not included. Search for this card by name below."
+                )
+                self.review_detail_label.setText(
+                    "No confident artwork match was found. The captured image is preserved; "
+                    "search the local catalog and choose the exact printing manually."
+                )
+                self.set_status(
+                    "Lite edition: no confident artwork match. Search for the card name manually."
+                )
+                return
 
             if not ocr_guess:
                 self.review_ocr_label.setText(
@@ -3171,6 +3214,11 @@ class ScannerWindow(QMainWindow):
             ocr_set_guess=ocr_set,
             ocr_collector_guess=ocr_collector,
         )
+        if not ocr_available:
+            self.review_ocr_label.setText(
+                "CardScanner Lite · candidate found through artwork matching only. "
+                "OCR is not included; verify the name and printing manually."
+            )
         self.finish_combo.setCurrentIndex(1 if finish == "foil" else 0)
         self.update_review_save_state()
         self.cancel_button.setEnabled(True)
@@ -3292,7 +3340,11 @@ class ScannerWindow(QMainWindow):
         self.captured_card_pixmap = QPixmap()
         self.review_image_label.setText("Scan a card to preview its printing")
         self.video_label.set_capture_message("")
-        self.review_ocr_label.setText("OCR name guess will appear here.")
+        self.review_ocr_label.setText(
+            "OCR name guess will appear here."
+            if getattr(eng, "OCR_AVAILABLE", True)
+            else "CardScanner Lite · automatic text recognition is disabled. Search by card name manually."
+        )
         self.review_detail_label.setText("No printing selected. Scan a card to begin.")
         if hasattr(self, "review_search_timer"):
             self.review_search_timer.stop()
