@@ -10177,29 +10177,55 @@ def assign_free_to_deck(deck_id:int):
 @app.post("/decks/<int:deck_id>/move-inventory")
 @admin_required
 def move_inventory_to_deck(deck_id: int):
-    """Move a physical copy between deck allocations without changing its owner or printing."""
+    """Move a physical copy into this deck; supports form redirects and AJAX JSON."""
+    wants_json = (
+        request.headers.get("X-Requested-With", "").strip().lower() == "xmlhttprequest"
+        or request.accept_mimetypes.best == "application/json"
+    )
+    fuzzy = str(request.form.get("fuzzy") or "0").strip().lower() in {"1", "true", "yes", "on"}
+
+    def respond(message: str, *, success: bool = False, status_code: int = 200, destination: str = "deck"):
+        if wants_json:
+            return jsonify({"success": success, "message": message}), status_code
+        if destination == "decks":
+            return redirect(url_for("decks_page", message=message))
+        return redirect(url_for(
+            "deck_view", deck_id=deck_id,
+            fuzzy="1" if fuzzy else "0", message=message
+        ))
+
     if not _can_manage_deck(deck_id):
-        return redirect(url_for("decks_page", message="You can only change decks assigned to collections you manage."))
+        return respond(
+            "You can only change decks assigned to collections you manage.",
+            status_code=403,
+            destination="decks",
+        )
     try:
         inventory_id = int(request.form.get("inventory_id") or 0)
         quantity = max(1, int(request.form.get("quantity") or 1))
     except (TypeError, ValueError):
-        return redirect(url_for("deck_view", deck_id=deck_id, message="Choose a valid inventory copy and quantity."))
-    fuzzy = str(request.form.get("fuzzy") or "0").strip().lower() in {"1", "true", "yes", "on"}
+        return respond("Choose a valid inventory copy and quantity.", status_code=400)
     if not _can_manage_inventory_row(inventory_id):
-        return redirect(url_for("deck_view", deck_id=deck_id, message="You can only move cards in collections you manage."))
+        return respond(
+            "You can only move cards in collections you manage.",
+            status_code=403,
+        )
 
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_app_db import connect_app_database
         from postgres.postgres_deck_lifecycle import move_inventory_to_deck as pg_move_inventory_to_deck
 
         conn = connect_app_database()
+        success = False
+        status_code = 400
         try:
             result = pg_move_inventory_to_deck(
                 conn, deck_id, inventory_id, quantity, fuzzy=fuzzy
             )
             if result["status"] == "moved":
                 conn.commit()
+                success = True
+                status_code = 200
                 message = (
                     f"Moved {result['quantity']} {result['card_name']} copy/copies "
                     f"into {result['deck_name']}. The previous decklist requirement "
@@ -10221,18 +10247,18 @@ def move_inventory_to_deck(deck_id: int):
                     "invalid_quantity": "Choose a valid inventory copy and quantity.",
                 }
                 message = messages.get(result["status"], "Could not move card.")
-        except Exception as exc:
+        except Exception:
             conn.rollback()
             app.logger.exception("PostgreSQL inventory-to-deck move failed")
-            message = f"Could not move card: {exc}"
+            message = "Could not move card because of a server error."
+            status_code = 500
         finally:
             conn.close()
-        return redirect(url_for(
-            "deck_view", deck_id=deck_id,
-            fuzzy="1" if fuzzy else "0", message=message
-        ))
+        return respond(message, success=success, status_code=status_code)
 
     conn = connect_inventory()
+    success = False
+    status_code = 400
     try:
         conn.execute("BEGIN IMMEDIATE")
         deck = conn.execute("SELECT id,name,person_name FROM decklists WHERE id=?", (deck_id,)).fetchone()
@@ -10313,13 +10339,19 @@ def move_inventory_to_deck(deck_id: int):
             message += " The deck entry artwork/printing was updated to the copy you selected."
         if bool(target_requirement["any_printing"]):
             message += " Its generic basic-land requirement still accepts any art/printing."
-    except Exception as exc:
+        success = True
+        status_code = 200
+    except ValueError as exc:
         conn.rollback()
-        message = f"Could not move card: {exc}"
+        message = str(exc)
+    except Exception:
+        conn.rollback()
+        app.logger.exception("SQLite inventory-to-deck move failed")
+        message = "Could not move card because of a server error."
+        status_code = 500
     finally:
         conn.close()
-    return redirect(url_for("deck_view", deck_id=deck_id, fuzzy="1" if fuzzy else "0", message=message))
-
+    return respond(message, success=success, status_code=status_code)
 
 @app.get("/decks/<int:deck_id>/missing.csv")
 def deck_missing_csv(deck_id:int):
