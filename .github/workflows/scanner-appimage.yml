@@ -283,7 +283,7 @@ jobs:
             throw "The Lite Windows executable did not start in OCR-disabled mode."
           }
           $forbidden = Get-ChildItem -LiteralPath $liteDir -Recurse -Force |
-            Where-Object { $_.Name -match '^(easyocr|torch|torchvision|torchaudio|torchgen|triton)(_|\.|$)' }
+            Where-Object { $_.Name -match '(?i)(easyocr|torch|torchvision|torchaudio|torchgen|triton)' }
           if ($forbidden) {
             throw "Lite build unexpectedly contains PyTorch/EasyOCR payload: $($forbidden.Name -join ', ')"
           }
