@@ -68,7 +68,11 @@ jobs:
               # Qt's Linux GUI runtime needs EGL/GL dispatch libraries. Install
               # them in the manylinux build image so PyInstaller can discover
               # and bundle them rather than requiring them on the host distro.
-              if command -v yum >/dev/null 2>&1; then
+              if command -v apt-get >/dev/null 2>&1; then
+                apt-get update
+                DEBIAN_FRONTEND=noninteractive apt-get install -y libegl1 libgl1 libopengl0
+                rm -rf /var/lib/apt/lists/*
+              elif command -v yum >/dev/null 2>&1; then
                 yum install -y mesa-libEGL mesa-libGL libglvnd-egl libglvnd-glx
                 yum clean all
               elif command -v microdnf >/dev/null 2>&1; then
@@ -78,7 +82,7 @@ jobs:
                 dnf install -y mesa-libEGL mesa-libGL libglvnd-egl libglvnd-glx
                 dnf clean all
               else
-                echo "No supported RPM package manager is available in the manylinux image." >&2
+                echo "No supported package manager is available in the manylinux image." >&2
                 cat /etc/os-release >&2 || true
                 exit 1
               fi
