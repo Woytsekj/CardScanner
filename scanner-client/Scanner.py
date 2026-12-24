@@ -3380,6 +3380,8 @@ def main():
         print(f"PySide6: {__import__('PySide6').__version__}")
         print(f"Qt platform: {test_app.platformName()}")
         print(f"PyTorch: {torch_version}; OCR GPU enabled={eng.OCR_GPU}")
+        print(f"OCR available: {'yes' if getattr(eng, 'OCR_AVAILABLE', False) else 'no'}")
+        print(f"Build variant: {'full' if getattr(eng, 'OCR_AVAILABLE', False) else 'lite'}")
         print(f"EasyOCR model directory: {eng.EASYOCR_MODEL_DIR}")
         return 0
 
