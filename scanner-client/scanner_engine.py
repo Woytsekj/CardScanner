@@ -1413,6 +1413,7 @@ def fetch_scanner_options():
     """Load only the signed-in account's authorized people and locations."""
     raw_people = []
     raw_locations = []
+    scanner_vending_default = True
     options_endpoint_ok = False
     if SERVER_URL and server_authenticated():
         try:
@@ -1424,6 +1425,7 @@ def fetch_scanner_options():
             if isinstance(data, dict) and data.get("success") is True:
                 raw_people = data.get("people") or []
                 raw_locations = data.get("locations", data.get("storage_locations", [])) or []
+                scanner_vending_default = bool(data.get("scanner_vending_default", True))
                 options_endpoint_ok = True
         except Exception as exc:
             print(f"[OPTIONS] Could not load account scanner options: {exc}")
@@ -1450,6 +1452,7 @@ def fetch_scanner_options():
     return {
         "people": people,
         "locations": locations,
+        "scanner_vending_default": scanner_vending_default,
         "options_endpoint_ok": options_endpoint_ok,
         "supports_account_mapping": any(
             p.get("id") is not None or p.get("account_id") is not None for p in people
