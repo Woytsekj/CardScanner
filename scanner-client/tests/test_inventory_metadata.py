@@ -17,15 +17,26 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load_engine():
+def load_engine(disable_ocr=False):
     imagehash = types.ModuleType("imagehash")
     easyocr = types.ModuleType("easyocr")
     easyocr.Reader = lambda *args, **kwargs: object()
     thefuzz = types.ModuleType("thefuzz")
     thefuzz.fuzz = types.SimpleNamespace()
     thefuzz.process = types.SimpleNamespace()
-    with patch.dict(sys.modules, {"imagehash": imagehash, "easyocr": easyocr, "thefuzz": thefuzz}):
-        spec = importlib.util.spec_from_file_location("scanner_engine_metadata_test", ROOT / "scanner_engine.py")
+    env = {"MTG_SCANNER_DISABLE_OCR": "1"} if disable_ocr else {}
+    with (
+        patch.dict(sys.modules, {
+            "imagehash": imagehash,
+            "easyocr": easyocr,
+            "thefuzz": thefuzz,
+        }),
+        patch.dict(os.environ, env, clear=False),
+    ):
+        spec = importlib.util.spec_from_file_location(
+            f"scanner_engine_metadata_test_{'lite' if disable_ocr else 'full'}",
+            ROOT / "scanner_engine.py",
+        )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     return module
@@ -54,6 +65,21 @@ class ScannerMetadataTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def test_lite_engine_starts_without_easyocr_or_pytorch(self):
+        with patch.object(
+            importlib,
+            "import_module",
+            side_effect=AssertionError("Lite mode must not import optional OCR packages"),
+        ):
+            lite = load_engine(disable_ocr=True)
+
+        self.assertFalse(lite.OCR_AVAILABLE)
+        self.assertIsNone(lite.easyocr)
+        self.assertIsNone(lite.torch)
+        self.assertIsNone(lite.reader)
+        self.assertEqual(lite._read_best_title(object()), ("", 0.0, ""))
+        self.assertEqual(lite._read_metadata_fallback(object()), ("", None))
 
     def test_login_rejects_a_redirect_back_to_login_and_reports_server_message(self):
         login_page = self.eng.requests.Response()
