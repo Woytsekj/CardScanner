@@ -69,7 +69,22 @@
               <div class="deck-dashboard-updated subtle">Updated {{ deck.updated_at|localdt }}</div>
               <div class="deck-dashboard-actions">
                 <a class="button" href="{{ url_for('deck_view', deck_id=deck.id) }}">Open deck</a>
-                {% if deck.id in editable_deck_ids %}<form method="post" action="{{ url_for('delete_deck', deck_id=deck.id) }}" onsubmit="return confirm('Delete this saved deck? Its assigned inventory copies will become unassigned and keep their physical storage locations. Inventory itself will not be deleted.');"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button secondary" type="submit">Delete</button></form>{% endif %}
+                {% if deck.id in editable_deck_ids %}
+                <form method="post" action="{{ url_for('delete_deck', deck_id=deck.id) }}" class="deck-delete-form"
+                      data-deck-name="{{ deck.name }}" data-allocated-copies="{{ deck.allocated_inventory_count|default(0, true) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  {% if deck.allocated_inventory_count|default(0, true)|int > 0 %}
+                  <label class="deck-delete-inventory-option">
+                    <input type="checkbox" name="delete_inventory" value="1">
+                    <span><strong>Also permanently delete {{ deck.allocated_inventory_count }} assigned inventory copies</strong>
+                    <small>Only copies currently assigned to this deck will be removed. Unassigned inventory and other decks are unaffected.</small></span>
+                  </label>
+                  {% else %}
+                  <span class="subtle deck-delete-no-inventory">No inventory copies are currently assigned to this deck.</span>
+                  {% endif %}
+                  <button class="button secondary" type="submit">Delete deck</button>
+                </form>
+                {% endif %}
               </div>
             </div>
           </article>
@@ -87,6 +102,21 @@ const addInventoryCheck = document.getElementById('addInventoryCheck');
 const locationInput = document.getElementById('locationInput');
 addInventoryCheck?.addEventListener('change', () => {
   if (addInventoryCheck.checked && !locationInput.value.trim()) locationInput.value = 'Free';
+});
+
+document.querySelectorAll('.deck-delete-form').forEach(form => {
+  form.addEventListener('submit', event => {
+    const deleteInventory = Boolean(form.elements.namedItem('delete_inventory')?.checked);
+    const deckName = form.dataset.deckName || 'this deck';
+    const count = Number(form.dataset.allocatedCopies || 0);
+    const message = deleteInventory
+      ? 'Permanently delete "' + deckName + '" and remove all ' + count +
+        ' assigned physical inventory copies from your collection? This cannot be undone. ' +
+        'Only copies assigned to this deck will be deleted.'
+      : 'Delete "' + deckName + '"? Its ' + count +
+        ' assigned inventory copies will return to your free pool. The physical cards and storage locations will be preserved.';
+    if (!window.confirm(message)) event.preventDefault();
+  });
 });
 </script>
 </body></html>
