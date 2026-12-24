@@ -1,8 +1,10 @@
 #!/bin/sh
 set -eu
 
-APPDIR="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)}"
-SCANNER_DIR="$APPDIR/usr/share/cardscanner/scanner-client"
+APPDIR="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"
+BIN_DIR="$APPDIR/usr/bin"
+SOURCE_DIR="$APPDIR/usr/share/cardscanner/scanner-client"
+APP_BIN="$BIN_DIR/CardScanner"
 
 XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -10,38 +12,82 @@ XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
 CONFIG_DIR="$XDG_CONFIG_HOME/cardscanner-desktop"
 DATA_DIR="$XDG_DATA_HOME/cardscanner-desktop"
 STATE_DIR="$XDG_STATE_HOME/cardscanner-desktop"
-CONFIG_FILE="$CONFIG_DIR/scanner.env.fish"
+CONFIG_FILE="$CONFIG_DIR/scanner.env"
+LEGACY_CONFIG_FILE="$CONFIG_DIR/scanner.env.fish"
 LOG_FILE="$STATE_DIR/scanner.log"
 
 mkdir -p "$CONFIG_DIR" "$DATA_DIR" "$STATE_DIR"
 
-# Create a private, editable Fish config on first launch. The AppImage itself
-# remains read-only and can be moved or replaced without losing user settings.
+# The AppImage contains its own Python, Qt, OpenCV and CPU OCR runtime. User
+# state is kept outside the read-only mount so upgrades never overwrite it.
 if [ ! -f "$CONFIG_FILE" ]; then
-    cp "$SCANNER_DIR/scanner.env.fish.example" "$CONFIG_FILE"
+    cp "$SOURCE_DIR/scanner.env.example" "$CONFIG_FILE"
     chmod 600 "$CONFIG_FILE"
 fi
 
+# Migrate the simple "set -gx NAME value" settings written by older AppImages.
+# The original file is retained as a .migrated backup after a successful read.
+if [ -f "$LEGACY_CONFIG_FILE" ] && [ ! -f "$LEGACY_CONFIG_FILE.migrated" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "set -gx "*)
+                assignment=${line#\"set -gx \"}
+                name=${assignment%% *}
+                value=${assignment#"$name"}
+                value=${value# }
+                case "$value" in
+                    \"*\") value=${value#\"}; value=${value%\"} ;;
+                    \'*\') value=${value#\'}; value=${value%\'} ;;
+                    *) ;;
+                esac
+                case "$value" in
+                    "\$HOME") value="$HOME" ;;
+                    "\$HOME/"*) value="$HOME/${value#\$HOME/}" ;;
+                    "~/"*) value="$HOME/${value#~/}" ;;
+                esac
+                case "$name" in
+                    MTG_*) export "$name=$value" ;;
+                    *) ;;
+                esac
+                ;;
+            *) ;;
+        esac
+    done < "$LEGACY_CONFIG_FILE"
+    mv "$LEGACY_CONFIG_FILE" "$LEGACY_CONFIG_FILE.migrated"
+fi
+
+# Shell environment file: deliberately independent of Fish and host Python.
+set -a
+# shellcheck disable=SC1090
+. "$CONFIG_FILE"
+set +a
+
 export XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
 export MTG_SCANNER_APPIMAGE=1
-export MTG_SCANNER_DATA_DIR="$DATA_DIR"
-export MTG_SCANNER_SESSION_FILE="$DATA_DIR/scanner_session.json"
+export MTG_SCANNER_DATA_DIR="${MTG_SCANNER_DATA_DIR:-$DATA_DIR}"
+export MTG_SCANNER_SESSION_FILE="${MTG_SCANNER_SESSION_FILE:-$MTG_SCANNER_DATA_DIR/scanner_session.json}"
+export MTG_EASYOCR_MODEL_DIR="${MTG_EASYOCR_MODEL_DIR:-$MTG_SCANNER_DATA_DIR/easyocr-models}"
 export PYTHONUNBUFFERED=1
 
-if ! command -v fish >/dev/null 2>&1; then
-    MESSAGE="CardScanner AppImage requires the Fish shell. Install fish with your Linux distribution's package manager."
-    if command -v zenity >/dev/null 2>&1; then
-        zenity --error --title="CardScanner" --text="$MESSAGE" || true
-    elif command -v kdialog >/dev/null 2>&1; then
-        kdialog --error "$MESSAGE" --title "CardScanner" || true
-    else
-        echo "$MESSAGE" >&2
+if [ -n "${MTG_SCANNER_PYTHON:-}" ]; then
+    if [ ! -x "$MTG_SCANNER_PYTHON" ]; then
+        echo "[CardScanner] MTG_SCANNER_PYTHON is not executable: $MTG_SCANNER_PYTHON" >&2
+        echo "[CardScanner] Unset it in $CONFIG_FILE to use the bundled runtime." >&2
+        exit 1
     fi
+    LAUNCH_COMMAND="$MTG_SCANNER_PYTHON"
+    set -- "$SOURCE_DIR/Scanner.py" "$@"
+else
+    LAUNCH_COMMAND="$APP_BIN"
+fi
+
+if [ ! -x "$LAUNCH_COMMAND" ]; then
+    echo "[CardScanner] Bundled desktop application is missing: $LAUNCH_COMMAND" >&2
     exit 1
 fi
 
 if [ -t 1 ] && [ -t 2 ]; then
-    exec fish "$SCANNER_DIR/start_scanner.fish" "$@"
+    exec "$LAUNCH_COMMAND" "$@"
 else
-    exec fish "$SCANNER_DIR/start_scanner.fish" "$@" >>"$LOG_FILE" 2>&1
+    exec "$LAUNCH_COMMAND" "$@" >>"$LOG_FILE" 2>&1
 fi
