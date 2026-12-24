@@ -326,7 +326,7 @@ def send_discord_alert(card: dict[str, Any], finish: str, old_price: float, new_
     )
     payload: dict[str, Any] = {
         "embeds": [{
-            "title": f"📈 Price Alert — {card.get('name') or 'Unknown card'} ({finish.title()})",
+            "title": f"📈 Price Alert — {card.get('name') or 'Unknown card'} ({'Etched Foil' if finish == 'etched' else finish.title()})",
             "description": description,
             "fields": [
                 {"name": "Set", "value": str(card.get("set_code") or "—"), "inline": True},
