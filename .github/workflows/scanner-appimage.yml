@@ -260,13 +260,23 @@ jobs:
       - name: Build Lite Windows desktop application without PyTorch
         shell: pwsh
         run: |
+          $liteVenv = "build/lite-venv"
+          python -m venv $liteVenv
+          $litePython = Join-Path $liteVenv "Scripts/python.exe"
+          & $litePython -m pip install --upgrade pip
+          & $litePython -m pip install -r scanner-client/scanner_lite_requirements.txt
+          & $litePython -m pip install -r scanner-client/scanner_packaging_requirements.txt
+          & $litePython -c "import importlib.util; assert importlib.util.find_spec('torch') is None; assert importlib.util.find_spec('easyocr') is None; print('Lite build environment contains no PyTorch or EasyOCR.')"
+          $env:PYTHONPATH = "scanner-client"
+          $env:MTG_SCANNER_DISABLE_OCR = "1"
+          & $litePython -c "import scanner_engine; assert scanner_engine.reader is None; assert not scanner_engine.OCR_AVAILABLE; print('Lite scanner engine imports without OCR.')"
           $env:CARD_SCANNER_BUILD_VARIANT = "lite"
-          Remove-Item Env:MTG_SCANNER_DISABLE_OCR -ErrorAction SilentlyContinue
-          python -m PyInstaller --noconfirm --clean --distpath dist/windows/lite --workpath build/windows-lite scanner-client/CardScanner.spec
+          & $litePython -m PyInstaller --noconfirm --clean --distpath dist/windows/lite --workpath build/windows-lite scanner-client/CardScanner.spec
           $liteDir = "dist/windows/lite/CardScanner"
           if (-not (Test-Path "$liteDir/CardScanner.exe")) {
             throw "PyInstaller did not produce the Lite CardScanner.exe."
           }
+          Remove-Item Env:MTG_SCANNER_DISABLE_OCR -ErrorAction SilentlyContinue
           $liteOutput = (& "$liteDir/CardScanner.exe" --self-test 2>&1 | Out-String)
           Write-Host $liteOutput
           if ($LASTEXITCODE -ne 0 -or $liteOutput -notmatch "OCR available: no") {
