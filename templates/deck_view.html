@@ -7,7 +7,7 @@
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
 <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
 <script src="{{ url_for('static', filename='price-history.js', v='39.27.0') }}" defer></script>
-<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.29.0') }}" defer></script>
+<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.30.0') }}" defer></script>
 </head><body>
 {% set page_title = deck.name %}
 {% set page_subtitle = (deck.format or 'Format not set') ~ ' · ' ~ deck.source|capitalize ~ ' · Deck for ' ~ (deck.person_name or selected_owner or 'Unassigned') %}
@@ -157,6 +157,9 @@
         data-tcgplayer-id="{{ item.tcgplayer_id or '' }}" data-set-code="{{ item.set_code or '' }}"
         data-collector-number="{{ item.collector_number or '' }}" data-finish="{{ item.finish or 'normal' }}"
         data-category="{{ item.category }}" data-required="{{ item.required }}"
+        data-assigned="{{ item.assigned }}" data-free-available="{{ item.free_available }}"
+        data-other-deck-available="{{ item.other_deck_available }}"
+        data-other-people-available="{{ item.other_people_available }}" data-missing="{{ item.missing }}"
         data-price="{{ item.price or '' }}"
         data-search="{{ (item.name ~ ' ' ~ item.category ~ ' ' ~ (item.set_code or '') ~ ' ' ~ (item.collector_number or '') ~ ' ' ~ (item.role_tags|join(' ')))|lower }}"
         data-proxy-line="{{ item.required }} {{ item.name }}{% if item.set_code %} ({{ item.set_code }}){% endif %}{% if item.collector_number %} #{{ item.collector_number }}{% endif %}{% if item.finish == 'foil' %} [Foil]{% elif item.finish == 'etched' %} [Etched Foil]{% endif %}{% if item.scryfall_id %} [Scryfall: {{ item.scryfall_id }}]{% endif %}">
