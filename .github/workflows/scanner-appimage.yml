@@ -59,7 +59,7 @@ jobs:
       - name: Build standalone Linux runtime on the glibc 2.28 baseline
         run: |
           mkdir -p build/packaging/easyocr-models
-          docker run --rm \
+          docker run --rm --user 0:0 \
             --volume "${GITHUB_WORKSPACE}:/work" \
             --workdir /work \
             quay.io/pypa/manylinux_2_28_x86_64 \
