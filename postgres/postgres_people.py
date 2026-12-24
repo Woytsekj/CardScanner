@@ -4,11 +4,12 @@ from __future__ import annotations
 
 
 def _normalize_finish(value) -> str:
-    value = str(value or "normal").strip().lower().replace("_", " ").replace("-", " ")
-    return "foil" if value in {
-        "foil", "etched", "foil etched", "etched foil", "traditional foil",
-        "surge foil", "galaxy foil", "textured foil", "glossy foil",
-    } else "normal"
+    raw = " ".join(str(value or "normal").strip().lower().replace("_", " ").replace("-", " ").split())
+    if raw in {"etched", "foil etched", "etched foil"}:
+        return "etched"
+    if raw in {"foil", "traditional foil", "surge foil", "galaxy foil", "textured foil", "glossy foil"}:
+        return "foil"
+    return "normal"
 
 
 def add_person(conn, name: str) -> str:

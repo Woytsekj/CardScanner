@@ -192,7 +192,7 @@ def capture_daily_snapshot() -> dict:
 
     for source in rows:
         row = dict(source)
-        finish = normalize_finish(row.get("finish"))
+        finish = "normal" if normalize_finish(row.get("finish")) == "normal" else "foil"
         quantity = parse_qty(row.get("quantity"))
         unit_value = card_value(row, prices)[2]
         row_value = unit_value * quantity

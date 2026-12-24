@@ -273,8 +273,22 @@ def enable_inventory_wal(conn: sqlite3.Connection) -> None:
 
 
 def normalize_finish(value: Any) -> str:
+    """Normalize a physical finish without collapsing etched into ordinary foil."""
     value = str(value or "normal").strip().lower().replace("_", " ").replace("-", " ")
-    return "foil" if value in {"foil", "etched", "foil etched", "etched foil", "traditional foil", "surge foil", "galaxy foil", "textured foil", "glossy foil"} else "normal"
+    value = " ".join(value.split())
+    if value in {"etched", "foil etched", "etched foil"}:
+        return "etched"
+    if value in {
+        "foil", "traditional foil", "surge foil", "galaxy foil",
+        "textured foil", "glossy foil",
+    }:
+        return "foil"
+    return "normal"
+
+
+def finish_count_bucket(value: Any) -> str:
+    """Return the legacy two-bucket summary category while retaining row finish."""
+    return "normal" if normalize_finish(value) == "normal" else "foil"
 
 
 def _import_foil_flag(value: Any) -> bool | None:
@@ -2202,7 +2216,8 @@ def card_value(item: dict[str, Any], prices: dict[str, dict[str, Any]]) -> tuple
     foil = current.get("foil")
     scanned = to_float(item.get("scanned_price"))
     finish = normalize_finish(item.get("finish"))
-    unit = foil if finish == "foil" else normal
+    # Use the exact finish price when it exists; etched must not borrow generic foil.
+    unit = current.get(finish)
     if unit is None:
         unit = scanned
     unit = to_float(unit, scanned)
@@ -2555,7 +2570,7 @@ def inventory_summary(
     grand_total = 0.0
     for row in rows:
         item = dict(row)
-        finish = normalize_finish(item.get("finish"))
+        finish = finish_count_bucket(item.get("finish"))
         quantity = parse_qty(item.get("quantity"))
         _, _, unit_value = card_value(item, prices)
         row_value = unit_value * quantity
@@ -2633,7 +2648,10 @@ def _calculate_price_trend(
     finish: str,
 ) -> tuple[str, float | None]:
     """Compare the latest two values for a finish; changes under 1% are flat."""
-    key = "foil_price" if normalize_finish(finish) == "foil" else "normal_price"
+    normalized = normalize_finish(finish)
+    if normalized == "etched":
+        return "unknown", None
+    key = "foil_price" if normalized == "foil" else "normal_price"
     if len(history) < 2:
         return "unknown", None
 
@@ -2812,8 +2830,8 @@ def inventory_rows(
         owner = r["owner"] or "Me"
         finish = normalize_finish(r["finish"])
         qty = int(r["qty"] or 0)
-        owner_finish.setdefault((sid, owner), {"normal": 0, "foil": 0})[finish] += qty
-        card_finish.setdefault(sid, {"normal": 0, "foil": 0})[finish] += qty
+        owner_finish.setdefault((sid, owner), {"normal": 0, "foil": 0, "etched": 0})[finish] += qty
+        card_finish.setdefault(sid, {"normal": 0, "foil": 0, "etched": 0})[finish] += qty
 
     inventory: list[dict[str, Any]] = []
     owner_totals: dict[str, float] = {}
@@ -2859,10 +2877,11 @@ def inventory_rows(
         item["owner_foil_qty"] = counts["foil"]
         item["card_normal_qty"] = card_counts["normal"]
         item["card_foil_qty"] = card_counts["foil"]
+        summary_finish = finish_count_bucket(item["finish"])
         owner_counts.setdefault(owner, {"normal": 0, "foil": 0})
-        owner_counts[owner][item["finish"]] += item["quantity"]
+        owner_counts[owner][summary_finish] += item["quantity"]
 
-        finish_totals[item["finish"]] += item["quantity"]
+        finish_totals[summary_finish] += item["quantity"]
         grand_total += item["calculated_total_value"]
         inventory.append(item)
 
@@ -2887,7 +2906,7 @@ def inventory_rows(
 
         for item in inventory:
             owner = str(item.get("owner") or "Me")
-            finish = item["finish"]
+            finish = finish_count_bucket(item["finish"])
             quantity = int(item["quantity"] or 0)
             value = float(item["calculated_total_value"] or 0.0)
 
@@ -4184,7 +4203,7 @@ def analytics_page():
                 row = dict(source)
                 if row.get("person_id") is None or int(row["person_id"]) != person_id:
                     continue
-                finish = normalize_finish(row.get("finish"))
+                finish = finish_count_bucket(row.get("finish"))
                 quantity = parse_qty(row.get("quantity"))
                 personal_total += card_value(row, prices)[2] * quantity
                 personal_counts[finish] += quantity
@@ -6697,13 +6716,18 @@ def import_csv():
             return jsonify({"success": False, "error": "Your account is not linked to an active collection."}), 403
 
     def manabox_finish(row: dict[str, Any]) -> str:
-        # ManaBox exports a dedicated Foil boolean. It must override a generic
-        # Finish/Printing column when both are present (including explicit false).
+        # Keep an explicit Etched label; the boolean column only distinguishes
+        # the broader normal-versus-foil family.
+        finish_value = get(row, "finish", "printing", "treatment", default="normal")
+        normalized_finish = normalize_finish(finish_value)
+        if normalized_finish == "etched":
+            return "etched"
+        # ManaBox's dedicated Foil boolean overrides generic Finish values,
+        # including explicit false for ordinary normal/foil rows.
         foil_flag = _import_foil_flag(get(row, "foil", "is foil", "is_foil", "isFoil"))
         if foil_flag is not None:
             return "foil" if foil_flag else "normal"
-        finish_value = get(row, "finish", "printing", "treatment", default="normal")
-        return normalize_finish(finish_value)
+        return normalized_finish
 
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_app_db import connect_app_database
@@ -6853,7 +6877,7 @@ def export_manabox_csv():
             item.get("name") or "",
             str(item.get("set_code") or "").lower(),
             item.get("collector_number") or "",
-            "foil" if normalize_finish(item.get("finish")) == "foil" else "normal",
+            "normal" if normalize_finish(item.get("finish")) == "normal" else "foil",
             str(item.get("rarity") or "").lower(),
             item.get("quantity") or 1,
             item.get("scryfall_id") or "",

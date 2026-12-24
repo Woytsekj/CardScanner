@@ -10,11 +10,12 @@ def _norm_name(value) -> str:
 
 
 def _finish(value) -> str:
-    raw = str(value or "normal").strip().lower().replace("_", " ").replace("-", " ")
-    return "foil" if raw in {
-        "foil", "etched", "foil etched", "etched foil", "traditional foil",
-        "surge foil", "galaxy foil", "textured foil", "glossy foil",
-    } else "normal"
+    raw = " ".join(str(value or "normal").strip().lower().replace("_", " ").replace("-", " ").split())
+    if raw in {"etched", "foil etched", "etched foil"}:
+        return "etched"
+    if raw in {"foil", "traditional foil", "surge foil", "galaxy foil", "textured foil", "glossy foil"}:
+        return "foil"
+    return "normal"
 
 
 def _inventory_matches(deck_card, inventory_card, *, fuzzy: bool = False) -> bool:
