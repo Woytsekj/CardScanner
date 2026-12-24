@@ -23,14 +23,15 @@ The client is kept separate from the web application so it can be installed and 
 
 ## Compatibility notes
 
-The desktop scanner supports Linux and Windows. Linux uses the Fish launcher and V4L2 camera devices; Windows uses the PowerShell/batch launcher and probes native DirectShow / Media Foundation camera indexes. The optional `scrcpy` + `v4l2loopback` phone-to-PC camera bridge remains Linux-only. On Windows, use a built-in/USB/virtual webcam or the mobile PWA for phone scanning.
+The desktop scanner supports Linux and Windows. Linux source checkouts use the Fish launcher and V4L2 camera devices; the AppImage is self-contained and does not require Fish or host Python. Windows has a standalone EXE installer and probes native DirectShow / Media Foundation camera indexes. The optional `scrcpy` + `v4l2loopback` phone-to-PC camera bridge remains Linux-only. On Windows, use a built-in/USB/virtual webcam or the mobile PWA for phone scanning.
 
 The desktop scanner is based on the v36 detector path, with a conservative rotated-rectangle fallback for rounded card corners when normal quadrilateral detection fails. The mobile PWA intentionally uses a lighter camera + OCR + exact-printing-confirmation workflow rather than running the desktop image-hash matching engine in a phone browser. Results will depend on lighting, focus, card sleeves, camera angle, and the card itself. No recognition result should be treated as guaranteed.
 
 ## Requirements
 
-- Python 3.11 or 3.12 recommended for the supplied Windows launcher; Linux dependency compatibility depends on the installed OS/Python version.
-- Fish shell on Linux only. Windows uses PowerShell and a batch launcher.
+- The standalone Windows installer and Linux AppImage include their Python runtimes; no system Python installation is required for those packages.
+- Python 3.11 or 3.12 and Fish are required only when running a Linux/Windows source checkout with the developer launchers.
+- The AppImage targets x86-64 Linux distributions using glibc 2.28 or newer. Alpine/musl is not supported by this build.
 - Packages listed in `scanner_requirements.txt` (includes OpenCV, ImageHash, Pillow, EasyOCR, NumPy, TheFuzz, Requests, and PySide6).
 - Network access to the MTG Scanner server.
 - An active CardScanner account linked to an active collection/person. A shared scanner API key is no longer required.
@@ -40,7 +41,7 @@ The desktop scanner is based on the v36 detector path, with a conservative rotat
 
 ## Installation (Windows)
 
-Download the Windows x64 desktop package from a CardScanner desktop release, extract it, and double-click `start_scanner.bat`. The first launch creates a per-user Python environment, installs dependencies, and copies the configuration example. See [README-WINDOWS.md](README-WINDOWS.md) for Python requirements, camera setup, storage paths, and troubleshooting. Windows does not require Fish or administrator rights.
+Download `CardScanner-Setup-x64.exe` from a CardScanner desktop release and run it. It installs a standalone app with Python, Qt, OpenCV, CPU PyTorch/EasyOCR, and OCR model files already bundled. Python and administrator privileges are not required. The portable alternative is `CardScanner-Desktop-Windows-x64.zip`; extract the whole folder and run `CardScanner.exe`. See [README-WINDOWS.md](README-WINDOWS.md) for camera setup, storage paths, and troubleshooting.
 
 ## Installation (Linux / Fish)
 
@@ -63,11 +64,13 @@ python -m pip install -r scanner_requirements.txt
 
 If your system's Fish activation script is unavailable, activate the environment using the shell-specific method for your environment, or run `.venv/bin/python -m pip ...` directly.
 
-## AppImage (Linux x86_64) and Windows package
+## AppImage (Linux x86_64) and Windows EXE installer
 
-The **Desktop Scanner AppImage** workflow builds the Linux AppImage and validates/packages the Windows x64 desktop client for pull requests and updates to `main`. The Windows artifact is a source package with a first-run PowerShell dependency installer, not a bundled executable; it installs its own per-user Python environment. Successful nightly and tagged releases include both `CardScanner-Desktop-x86_64.AppImage` and `CardScanner-Desktop-Windows-x64.zip`. Pull-request builds are available from the workflow run's Artifacts section for testing.
+The desktop release workflow builds both a self-contained Linux AppImage and a standalone Windows installer. The Windows `CardScanner-Setup-x64.exe` bundles the Python runtime, Qt, OpenCV, CPU PyTorch/EasyOCR, and OCR model weights. `CardScanner-Desktop-Windows-x64.zip` is the portable one-folder build. Nightly and tagged releases publish all three desktop downloads.
 
-This AppImage packages the desktop scanner, icon, and click-to-launch wrapper. It intentionally reuses the host's Fish shell and Python environment rather than bundling PyTorch/ROCm. AMD ROCm libraries and PyTorch must match the installed host driver/runtime, so a single generic AppImage cannot safely bundle them. On CachyOS, the launcher automatically checks `~/.venvs/cardscanner-rocm/bin/python`; for another environment, set `MTG_SCANNER_PYTHON` in the AppImage config file.
+The AppImage contains the frozen desktop app and its Python/Qt/OpenCV/CPU OCR runtime. It is built in the PyPA manylinux 2.28 environment and uses the PySide6 6.9.3 Linux wheel, targeting x86-64 glibc 2.28 or newer. It does not require Fish, system Python, or preinstalled Python packages. It still relies on the host Linux kernel, graphics stack, camera drivers, and glibc; AppImage launch also normally uses FUSE 2. If FUSE is unavailable, try `APPIMAGE_EXTRACT_AND_RUN=1 ./CardScanner-Desktop-x86_64.AppImage`.
+
+The portable AppImage uses CPU inference by default for broad compatibility. GPU libraries are intentionally not bundled because CUDA/ROCm must match the host driver and runtime. Users with a compatible ROCm or CUDA Python environment can set `MTG_SCANNER_PYTHON` in the AppImage config to opt into that external environment.
 
 Make it executable and launch it:
 
@@ -76,9 +79,7 @@ chmod +x CardScanner-Desktop-x86_64.AppImage
 ./CardScanner-Desktop-x86_64.AppImage
 ```
 
-On first launch, the AppImage creates `~/.config/cardscanner-desktop/scanner.env.fish` from the example config. Edit that file to set your server URL and camera options. Mutable catalog files, the local inventory, Scryfall cache, and offline queues are stored under `~/.local/share/cardscanner-desktop/`; launch diagnostics are written to `~/.local/state/cardscanner-desktop/scanner.log`. These files are kept outside the read-only AppImage and survive AppImage upgrades or replacement.
-
-The AppImage requires Fish plus the Python dependencies in `scanner_requirements.txt` and a compatible PyTorch installation. It will reuse the existing ROCm-enabled virtual environment when available; it does not install drivers, create a Python environment, or include private login/configuration data.
+On first launch, the AppImage creates `~/.config/cardscanner-desktop/scanner.env`. Edit this POSIX `KEY="value"` file for the server URL, optional Cloudflare Access settings, or an external GPU-enabled Python path. Existing `scanner.env.fish` settings from older AppImages are migrated automatically. Mutable catalog files, local inventory, OCR model cache, Scryfall cache, session cookie, and offline queues are stored under `~/.local/share/cardscanner-desktop/`; launch diagnostics are written to `~/.local/state/cardscanner-desktop/scanner.log`. These files survive AppImage upgrades or replacement.
 
 ## Configure the server connection
 
