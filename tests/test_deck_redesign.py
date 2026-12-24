@@ -231,6 +231,15 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
         self.assertEqual(rows[first_id], "first-placeholder")
         self.assertEqual(rows[second_id], "owned-alt-printing")
 
+    def test_deck_dashboard_shows_allocated_inventory_copy_count(self) -> None:
+        deck_id = self.add_deck("Inventory count dashboard")
+        self.add_requirement(deck_id)
+        self.add_inventory("Jonathan", deck_id=deck_id, quantity=3)
+
+        response = self.client.get("/decks", base_url="http://localhost")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('data-allocated-copies="3"', response.get_data(as_text=True))
+
     def test_deck_view_exposes_inventory_assignment_in_sidebar_not_bottom_table(self) -> None:
         deck_id = self.add_deck("Sidebar allocation")
         self.add_requirement(deck_id)
