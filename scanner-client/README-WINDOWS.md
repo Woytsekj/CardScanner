@@ -1,55 +1,51 @@
 # CardScanner Desktop for Windows
 
-The Windows desktop client uses the same PySide6 interface, OCR engine, local printing catalog, and account-authenticated CardScanner APIs as the Linux client.
+CardScanner now ships as a normal Windows x64 installer. It includes the application, Python runtime, Qt desktop libraries, OpenCV, CPU PyTorch/EasyOCR, and the English OCR model files.
 
 ## Requirements
 
 - 64-bit Windows 10 or Windows 11.
-- 64-bit Python 3.11 or 3.12. During installation, enable **Add python.exe to PATH**. The launcher prefers the Python Install Manager's py launcher.
 - A USB webcam, built-in webcam, or Windows virtual camera.
-- Network access to your CardScanner server.
+- Internet access for CardScanner server sign-in and catalog synchronization.
 
-The desktop scanner runs on CPU without a GPU setup. A compatible NVIDIA CUDA/PyTorch installation can enable GPU OCR; AMD ROCm is Linux-only, so Windows AMD systems should use CPU mode. The Android phone-to-PC scrcpy/V4L2 bridge is Linux-only. For phone scanning on Windows, use the CardScanner mobile PWA in a browser instead.
+**Python does not need to be installed.** The installer contains the Python runtime and all desktop dependencies. The CPU OCR engine works without a GPU driver. A future optional NVIDIA CUDA package can be offered separately; AMD ROCm is not supported by the Windows PyTorch build used for this universal installer.
 
-## Install and launch
+## Install
 
-1. Install 64-bit Python 3.12 (3.11 is also supported) from https://www.python.org/downloads/windows/.
-2. Download and extract CardScanner-Desktop-Windows-x64.zip to a folder you own, such as Documents\CardScanner.
-3. Double-click start_scanner.bat.
-4. On first launch, the PowerShell launcher creates a private per-user Python environment and installs the dependencies. This can take several minutes and requires internet access. Later launches reuse the environment and only update dependencies when the requirements file changes.
-5. Open **Settings** in CardScanner, enter your server URL, choose **Use Server**, and sign in with your normal CardScanner account.
+1. Download `CardScanner-Setup-x64.exe` from the latest CardScanner release.
+2. Double-click it. It installs into your Windows user profile and does not require administrator access.
+3. Start **CardScanner Desktop** from the Start Menu.
+4. Open **Settings**, enter your CardScanner server URL, select **Use Server**, and sign in with your own CardScanner account.
 
-You do not need administrator privileges to install the Python environment or run the scanner.
-
-If Windows blocks the script because of its execution policy, use the included start_scanner.bat; it starts PowerShell with a process-scoped Bypass policy and does not change your machine-wide execution policy.
+The portable alternative is `CardScanner-Desktop-Windows-x64.zip`. Extract the entire folder and run `CardScanner.exe`; keep the `_internal` directory beside it.
 
 ## Configuration and data
 
-On first launch, the client creates:
+The installer creates a default environment file:
 
-- %APPDATA%\CardScanner\scanner.env.ps1 — local PowerShell configuration.
-- %LOCALAPPDATA%\CardScanner\data\ — printing hashes, prices, local inventory, Scryfall cache, offline scan queue, and account session cookies.
-- %LOCALAPPDATA%\CardScanner\venv\ — the managed Python environment.
+- `%APPDATA%\CardScanner\scanner.env` — optional server defaults, Cloudflare Access service token, OCR, and camera settings. The app reads this file safely as simple `KEY="value"` assignments; it does not execute PowerShell or shell code.
+- `%LOCALAPPDATA%\CardScanner\` — printing catalog, prices, local inventory, Scryfall cache, offline scan queue, EasyOCR model cache, and account session cookie.
+- `%LOCALAPPDATA%\Programs\CardScanner\` — installed application files.
 
-Edit scanner.env.ps1 to set MTG_SERVER_URL or optional Cloudflare Access service-token values. The preferred workflow is to configure the server URL in the app and sign in using your own CardScanner account. Never share the populated config or the local data directory: session files contain authentication cookies.
+The session file contains authentication cookies. Do not share the data directory or environment file. The installer and uninstaller leave user configuration, catalog files, model cache, and session data untouched so reinstalling does not erase them.
 
 ## Cameras
 
-The camera dropdown probes camera indexes through Windows DirectShow and Media Foundation. Connect a webcam before launching, or press **Refresh cameras** after connecting it. Use the dropdown to choose the correct camera if Windows exposes multiple devices.
+The camera dropdown probes Windows camera indexes through DirectShow and Media Foundation. Connect a webcam before launching, or press **Refresh cameras** after connecting it. Pick the correct camera from the dropdown if Windows exposes multiple devices or capture modes.
 
 If the preview is black or the camera is missing:
 
-- Close apps such as Teams, Discord, OBS, browser camera tabs, or vendor camera utilities that may already be using it.
-- In Windows **Settings → Privacy & security → Camera**, allow desktop apps to access the camera.
-- Try another camera entry in the dropdown. Some USB cameras expose more than one capture mode.
+- Close applications such as Teams, Discord, OBS, browser camera tabs, and vendor webcam utilities that may already own the camera.
+- In Windows **Settings → Privacy & security → Camera**, allow desktop applications to access the camera.
+- Try another camera entry in the dropdown.
 - Restart CardScanner after changing camera permissions.
 
-Virtual cameras are supported when they expose a normal DirectShow or Media Foundation capture device. The Linux scrcpy/V4L2 setup instructions do not apply on Windows.
+Normal DirectShow and Media Foundation virtual cameras are supported. The Android `scrcpy`/V4L2 loopback bridge is Linux-only; use the CardScanner mobile PWA for phone scanning on Windows.
 
 ## Troubleshooting
 
-The launcher writes dependency installation and startup errors to the PowerShell window. Enable **Debug mode** in CardScanner before refreshing the camera or signing in to collect additional diagnostics.
+The app includes an opt-in **Debug mode** checkbox. Enable it before retrying sign-in or refreshing the camera, then use **Copy debug log** to capture diagnostic information. Review the log before sharing it.
 
-If dependency installation fails, confirm Python 3.11/3.12 x64 is installed and that the computer can reach PyPI. You can retry by running start_scanner.bat again. To force a full dependency reinstall, close CardScanner and delete %LOCALAPPDATA%\CardScanner\venv; the next launch recreates it.
+If Windows SmartScreen reports that the publisher is unknown, that is because this initial installer is not code-signed. Download it only from the official CardScanner GitHub release. Code signing can be added once a signing certificate is available.
 
-For issues with card recognition, inspect the captured card and confirm the printing before saving. The pHash/OCR system is an aid, not a guarantee.
+For card recognition issues, inspect the captured card and verify its printing before saving. OCR and perceptual-hash matching are suggestions, not proof of a correct identification.
