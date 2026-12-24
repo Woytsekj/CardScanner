@@ -697,6 +697,10 @@ class ScannerMobileApiTests(unittest.TestCase):
             "releases/latest/download/CardScanner-Setup-x64.exe",
             html,
         )
+        self.assertIn(
+            "releases/latest/download/CardScanner-Lite-Setup-x64.exe",
+            html,
+        )
 
     def test_desktop_download_contains_only_client_bundle_files(self):
         from zipfile import ZipFile
