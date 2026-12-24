@@ -6,6 +6,7 @@ runtime hook sets MTG_SCANNER_DISABLE_OCR before Scanner imports scanner_engine.
 """
 
 import os
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, copy_metadata
@@ -42,6 +43,28 @@ for package in packages:
         datas += copy_metadata(package)
     except Exception:
         pass
+
+# Qt can load EGL dynamically at runtime, so PyInstaller may not discover the
+# system EGL loader by following ELF dependencies. Include it explicitly in
+# Linux builds; PyInstaller will also analyze its linked dependencies.
+if sys.platform == "linux":
+    import glob
+
+    egl_candidates = [
+        Path("/usr/lib64/libEGL.so.1"),
+        Path("/usr/lib/x86_64-linux-gnu/libEGL.so.1"),
+        Path("/lib/x86_64-linux-gnu/libEGL.so.1"),
+        Path("/usr/lib/libEGL.so.1"),
+        *[Path(item) for item in glob.glob("/usr/lib/*/libEGL.so.1")],
+        *[Path(item) for item in glob.glob("/lib/*/libEGL.so.1")],
+    ]
+    egl_library = next((candidate for candidate in egl_candidates if candidate.is_file()), None)
+    if egl_library is None:
+        raise SystemExit(
+            "The Linux build requires libEGL.so.1. Install the EGL runtime package "
+            "before running PyInstaller."
+        )
+    binaries.append((str(egl_library), "."))
 
 VERSION_FILE = SCANNER_DIR / "VERSION"
 if VERSION_FILE.is_file():
