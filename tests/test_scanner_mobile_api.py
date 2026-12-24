@@ -90,7 +90,7 @@ class ScannerMobileApiTests(unittest.TestCase):
         self.assertEqual(preferences.status_code, 200, preferences.get_data(as_text=True))
         self.assertIn(
             'name="scanner_vending_default" value="1" checked',
-            preferences.get_data(as_text=True).decode("utf-8"),
+            preferences.get_data(as_text=True),
         )
 
         # An unchecked HTML checkbox is omitted from the form; omission means off.
@@ -106,7 +106,7 @@ class ScannerMobileApiTests(unittest.TestCase):
         preferences_off = self.client.get("/preferences", base_url="http://localhost")
         self.assertNotIn(
             'name="scanner_vending_default" value="1" checked',
-            preferences_off.get_data(as_text=True).decode("utf-8"),
+            preferences_off.get_data(as_text=True),
         )
 
         saved_on = self.client.post(
