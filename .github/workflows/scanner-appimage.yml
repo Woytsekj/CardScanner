@@ -63,7 +63,21 @@ jobs:
             quay.io/pypa/manylinux_2_28_x86_64 \
             /bin/bash -lc '
               set -eux
-              PYTHON=/opt/python/cp312-cp312/bin/python
+              PYTHON_ROOT=/opt/cardscanner-python
+              PYTHON_ARCHIVE=/tmp/cardscanner-python-3.12.16.tar.gz
+              PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only.tar.gz"
+              PYTHON_SHA256=bcf13b51a5db1de95ae4e72498c0d46f14dd79a7fee55b58cb7f4166687b9093
+
+              curl --fail --location --retry 3 --retry-delay 2 "$PYTHON_URL" --output "$PYTHON_ARCHIVE"
+              echo "$PYTHON_SHA256  $PYTHON_ARCHIVE" | sha256sum --check -
+              mkdir -p "$PYTHON_ROOT"
+              tar -xzf "$PYTHON_ARCHIVE" --strip-components=1 -C "$PYTHON_ROOT"
+              PYTHON="$PYTHON_ROOT/bin/python3.12"
+              export LD_LIBRARY_PATH="$PYTHON_ROOT/lib:${LD_LIBRARY_PATH:-}"
+
+              test -x "$PYTHON"
+              test -f "$PYTHON_ROOT/lib/libpython3.12.so.1.0"
+              "$PYTHON" -c "import sysconfig; assert sysconfig.get_config_var('Py_ENABLE_SHARED') == 1; print('Shared CPython:', sysconfig.get_config_var('LDLIBRARY'))"
               "$PYTHON" -m pip install --upgrade pip
               "$PYTHON" -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
               "$PYTHON" -m pip install -r scanner-client/scanner_requirements.txt -c scanner-client/scanner_appimage_constraints.txt
