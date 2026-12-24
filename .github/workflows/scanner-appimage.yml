@@ -69,9 +69,19 @@ jobs:
               # them in the manylinux build image so PyInstaller can discover
               # and bundle them rather than requiring them on the host distro.
               if command -v apt-get >/dev/null 2>&1; then
-                apt-get update
-                DEBIAN_FRONTEND=noninteractive apt-get install -y libegl1 libgl1 libopengl0
-                rm -rf /var/lib/apt/lists/*
+                if [ "$(id -u)" -eq 0 ]; then
+                  apt-get update
+                  DEBIAN_FRONTEND=noninteractive apt-get install -y libegl1 libgl1 libopengl0
+                  rm -rf /var/lib/apt/lists/*
+                elif command -v sudo >/dev/null 2>&1; then
+                  sudo apt-get update
+                  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y libegl1 libgl1 libopengl0
+                  sudo rm -rf /var/lib/apt/lists/*
+                else
+                  echo "EGL runtime packages require root or sudo in the manylinux image." >&2
+                  id >&2
+                  exit 1
+                fi
               elif command -v yum >/dev/null 2>&1; then
                 yum install -y mesa-libEGL mesa-libGL libglvnd-egl libglvnd-glx
                 yum clean all
