@@ -6229,6 +6229,88 @@ def update_inventory():
             if value and row["deck_id"] is not None:
                 return jsonify({"success": False, "error": "Cards assigned to a deck cannot be marked for vending. Unassign them first."}), 400
             updated = conn.execute("UPDATE inventory SET for_vending=? WHERE id=?", (value, item_id)).rowcount
+        elif field == "finish":
+            # Serialize the read/merge/delete sequence so another edit or scan
+            # cannot create a duplicate stack between our lookup and update.
+            conn.execute("BEGIN IMMEDIATE")
+            source = conn.execute(
+                """
+                SELECT id, scryfall_id, name, set_code, collector_number, owner,
+                       quantity, finish, location, deck_id, for_vending
+                FROM inventory
+                WHERE id = ?
+                """,
+                (item_id,),
+            ).fetchone()
+            if not source:
+                updated = 0
+            elif normalize_finish(source["finish"]) == value:
+                updated = conn.execute(
+                    "UPDATE inventory SET finish=? WHERE id=?",
+                    (value, item_id),
+                ).rowcount
+            else:
+                source_scryfall_id = str(source["scryfall_id"] or "").strip()
+                if source_scryfall_id:
+                    printing_match = "scryfall_id = ?"
+                    printing_args = [source_scryfall_id]
+                else:
+                    # Older/manual rows without a Scryfall ID can still merge
+                    # when their exact name + set + collector number match.
+                    printing_match = """
+                        COALESCE(TRIM(scryfall_id), '') = ''
+                        AND LOWER(TRIM(name)) = LOWER(TRIM(?))
+                        AND LOWER(TRIM(COALESCE(set_code, ''))) = LOWER(TRIM(COALESCE(?, '')))
+                        AND LOWER(TRIM(COALESCE(collector_number, ''))) = LOWER(TRIM(COALESCE(?, '')))
+                    """
+                    printing_args = [
+                        source["name"],
+                        source["set_code"] or "",
+                        source["collector_number"] or "",
+                    ]
+
+                matching_rows = conn.execute(
+                    f"""
+                    SELECT id, quantity
+                    FROM inventory
+                    WHERE id <> ?
+                      AND {printing_match}
+                      AND LOWER(TRIM(COALESCE(owner, 'Me'))) = LOWER(TRIM(COALESCE(?, 'Me')))
+                      AND LOWER(COALESCE(NULLIF(TRIM(finish), ''), 'normal')) = ?
+                      AND LOWER(TRIM(COALESCE(location, 'Free'))) = LOWER(TRIM(COALESCE(?, 'Free')))
+                      AND deck_id IS ?
+                      AND COALESCE(for_vending, 0) = ?
+                    ORDER BY id
+                    """,
+                    (
+                        item_id,
+                        *printing_args,
+                        source["owner"],
+                        value,
+                        source["location"],
+                        source["deck_id"],
+                        int(bool(source["for_vending"])),
+                    ),
+                ).fetchall()
+
+                if matching_rows:
+                    # Keep the oldest matching destination row and fold every
+                    # duplicate target row plus the edited row into its quantity.
+                    destination_id = int(matching_rows[0]["id"])
+                    total_quantity = int(source["quantity"] or 0) + sum(
+                        int(match["quantity"] or 0) for match in matching_rows
+                    )
+                    updated = conn.execute(
+                        "UPDATE inventory SET quantity=? WHERE id=?",
+                        (total_quantity, destination_id),
+                    ).rowcount
+                    for duplicate in [item_id, *(int(match["id"]) for match in matching_rows[1:])]:
+                        conn.execute("DELETE FROM inventory WHERE id=?", (duplicate,))
+                else:
+                    updated = conn.execute(
+                        "UPDATE inventory SET finish=? WHERE id=?",
+                        (value, item_id),
+                    ).rowcount
         else:
             updated = conn.execute(f"UPDATE inventory SET {field}=? WHERE id=?", (value, item_id)).rowcount
         conn.commit()

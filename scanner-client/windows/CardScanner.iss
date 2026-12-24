@@ -18,11 +18,15 @@
   #define AppGuid "{{1C3C2A1B-7D5C-4C7A-A9C8-08D61D9B4A21}"
 #endif
 
-#ifndef AppDisplayName
-  #define AppDisplayName "CardScanner Desktop"
+#ifndef AppLite
+  #define AppLite "0"
 #endif
 
-#ifndef AppDirName
+#if AppLite == "1"
+  #define AppDisplayName "CardScanner Lite"
+  #define AppDirName "CardScanner Lite"
+#else
+  #define AppDisplayName "CardScanner Desktop"
   #define AppDirName "CardScanner"
 #endif
 

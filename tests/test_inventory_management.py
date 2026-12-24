@@ -1104,6 +1104,80 @@ class InventoryManagementTests(unittest.TestCase):
         self.assertEqual(row["deck_id"], None)
         self.assertEqual(row["for_vending"], 0)
 
+    def test_editing_finish_merges_same_printing_into_existing_stack(self) -> None:
+        scryfall_id = "sid-finish-edit-merge"
+        normal_id = self.add_card(
+            "Finish Edit Merge Card",
+            scryfall_id=scryfall_id,
+            finish="normal",
+            quantity=4,
+            owner="Jonathan",
+            location="Binder A",
+        )
+        foil_id = self.add_card(
+            "Finish Edit Merge Card",
+            scryfall_id=scryfall_id,
+            finish="foil",
+            quantity=2,
+            owner="Jonathan",
+            location="Binder A",
+        )
+
+        response = self.post_json(
+            "/update",
+            {"id": foil_id, "field": "finish", "value": "normal"},
+        )
+
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        conn = self.connect()
+        rows = conn.execute(
+            "SELECT id, quantity, finish FROM inventory WHERE scryfall_id=? ORDER BY id",
+            (scryfall_id,),
+        ).fetchall()
+        conn.close()
+        self.assertEqual(
+            [(row["id"], row["quantity"], row["finish"]) for row in rows],
+            [(normal_id, 6, "normal")],
+        )
+
+    def test_editing_finish_does_not_merge_different_vending_buckets(self) -> None:
+        scryfall_id = "sid-finish-edit-vending-bucket"
+        normal_id = self.add_card(
+            "Vending Bucket Card",
+            scryfall_id=scryfall_id,
+            finish="normal",
+            quantity=3,
+            owner="Jonathan",
+            location="Binder A",
+            for_vending=0,
+        )
+        foil_id = self.add_card(
+            "Vending Bucket Card",
+            scryfall_id=scryfall_id,
+            finish="foil",
+            quantity=2,
+            owner="Jonathan",
+            location="Binder A",
+            for_vending=1,
+        )
+
+        response = self.post_json(
+            "/update",
+            {"id": foil_id, "field": "finish", "value": "normal"},
+        )
+
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        conn = self.connect()
+        rows = conn.execute(
+            "SELECT id, quantity, finish, for_vending FROM inventory WHERE scryfall_id=? ORDER BY id",
+            (scryfall_id,),
+        ).fetchall()
+        conn.close()
+        self.assertEqual(
+            [(row["id"], row["quantity"], row["finish"], row["for_vending"]) for row in rows],
+            [(normal_id, 3, "normal", 0), (foil_id, 2, "normal", 1)],
+        )
+
     def test_set_counts_rejects_unknown_card_without_mutating_inventory(self) -> None:
         response = self.post_json(
             "/admin/set_counts",

@@ -88,6 +88,10 @@ jobs:
               dist/linux/CardScanner/CardScanner --self-test
             '
 
+          # The manylinux container runs as root and leaves dist root-owned.
+          # appimagetool runs as the hosted runner user and must write into dist.
+          sudo chown -R "$(id -u):$(id -g)" dist
+
       - name: Build self-contained AppImage
         run: |
           bash scanner-client/appimage/build_appimage.sh
@@ -335,8 +339,7 @@ jobs:
             "/DOutputDir=$outputDir",
             "/DConfigExample=$configExample",
             '/DAppGuid={{1C3C2A1B-7D5C-4C7A-A9C8-08D61D9B4A21}',
-            '/DAppDisplayName="CardScanner Desktop"',
-            "/DAppDirName=CardScanner",
+            "/DAppLite=0",
             "/DOutputName=CardScanner-Setup-x64",
             $script
           )
@@ -352,8 +355,7 @@ jobs:
             "/DOutputDir=$outputDir",
             "/DConfigExample=$configExample",
             '/DAppGuid={{C36B6C91-0A57-4CC0-86E7-18F27D783B5D}',
-            '/DAppDisplayName="CardScanner Lite"',
-            '/DAppDirName="CardScanner Lite"',
+            "/DAppLite=1",
             "/DOutputName=CardScanner-Lite-Setup-x64",
             $script
           )
