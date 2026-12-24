@@ -88,6 +88,36 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertEqual(lite._read_best_title(object()), ("", 0.0, ""))
         self.assertEqual(lite._read_metadata_fallback(object()), ("", None))
 
+    def test_account_vending_default_is_loaded_from_scanner_options(self):
+        class OptionsResponse:
+            def __init__(self, enabled):
+                self.enabled = enabled
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "success": True,
+                    "people": [],
+                    "locations": [],
+                    "scanner_vending_default": self.enabled,
+                }
+
+        for enabled in (False, True):
+            with (
+                patch.object(self.eng, "SERVER_URL", "https://scanner-test.invalid"),
+                patch.object(self.eng, "server_authenticated", return_value=True),
+                patch.object(
+                    self.eng,
+                    "server_request",
+                    return_value=OptionsResponse(enabled),
+                ),
+            ):
+                options = self.eng.fetch_scanner_options()
+            self.assertTrue(options["options_endpoint_ok"])
+            self.assertIs(options["scanner_vending_default"], enabled)
+
     def test_login_rejects_a_redirect_back_to_login_and_reports_server_message(self):
         login_page = self.eng.requests.Response()
         login_page.status_code = 200
