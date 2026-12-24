@@ -41,7 +41,7 @@ The desktop scanner is based on the v36 detector path, with a conservative rotat
 
 ## Installation (Windows)
 
-Download `CardScanner-Setup-x64.exe` from a CardScanner desktop release and run it. It installs a standalone app with Python, Qt, OpenCV, CPU PyTorch/EasyOCR, and OCR model files already bundled. Python and administrator privileges are not required. The portable alternative is `CardScanner-Desktop-Windows-x64.zip`; extract the whole folder and run `CardScanner.exe`. See [README-WINDOWS.md](README-WINDOWS.md) for camera setup, storage paths, and troubleshooting.
+Choose either `CardScanner-Setup-x64.exe` (Full OCR, includes CPU PyTorch/EasyOCR) or `CardScanner-Lite-Setup-x64.exe` (no PyTorch/EasyOCR; camera artwork matching and manual catalog search only). Both are standalone, bundle Python, and install without administrator privileges. The portable full-OCR alternative is `CardScanner-Desktop-Windows-x64.zip`. See [README-WINDOWS.md](README-WINDOWS.md) for the feature comparison and setup details.
 
 ## Installation (Linux / Fish)
 
@@ -66,7 +66,7 @@ If your system's Fish activation script is unavailable, activate the environment
 
 ## AppImage (Linux x86_64) and Windows EXE installer
 
-The desktop release workflow builds both a self-contained Linux AppImage and a standalone Windows installer. The Windows `CardScanner-Setup-x64.exe` bundles the Python runtime, Qt, OpenCV, CPU PyTorch/EasyOCR, and OCR model weights. `CardScanner-Desktop-Windows-x64.zip` is the portable one-folder build. Nightly and tagged releases publish all three desktop downloads.
+The desktop release workflow builds a self-contained Linux AppImage and two standalone Windows installers. `CardScanner-Setup-x64.exe` bundles Python, Qt, OpenCV, CPU PyTorch/EasyOCR, and OCR model weights for full automatic recognition. `CardScanner-Lite-Setup-x64.exe` omits PyTorch and EasyOCR; it keeps the camera, artwork matching, and manual catalog search but does not automatically read card text. `CardScanner-Desktop-Windows-x64.zip` is the portable full-OCR folder build. Nightly and tagged releases publish both installers and the portable ZIP.
 
 The AppImage contains the frozen desktop app and its Python/Qt/OpenCV/CPU OCR runtime. It is built in the PyPA manylinux 2.28 environment and uses the PySide6 6.9.3 Linux wheel, targeting x86-64 glibc 2.28 or newer. It does not require Fish, system Python, or preinstalled Python packages. It still relies on the host Linux kernel, graphics stack, camera drivers, and glibc; AppImage launch also normally uses FUSE 2. If FUSE is unavailable, try `APPIMAGE_EXTRACT_AND_RUN=1 ./CardScanner-Desktop-x86_64.AppImage`.
 
