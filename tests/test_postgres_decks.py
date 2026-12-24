@@ -210,12 +210,16 @@ class PostgreSQLDeckComparisonTests(unittest.TestCase):
             "PG Rendered Card", 1, "pg-rendered-card-printing",
             role_tags=["Ramp", "Draw"],
         )
-        self.add_inventory("PG Rendered Card", "pg-rendered-card-printing", 1)
+        self.add_inventory(
+            "PG Rendered Card", "pg-rendered-card-printing", 1,
+            deck_id=self.deck_id,
+        )
 
         listing = self.client.get("/decks", base_url="http://localhost")
         self.assertEqual(listing.status_code, 200, listing.get_data(as_text=True))
         listing_html = listing.get_data(as_text=True)
         self.assertIn(f"PG comparison Primary {self.token}", listing_html)
+        self.assertIn('data-allocated-copies="1"', listing_html)
         self.assertIn('action="/decks/import"', listing_html)
         self.assertIn("Import a deck", listing_html)
         self.assertIn(f"/decks/{self.deck_id}/delete", listing_html)
