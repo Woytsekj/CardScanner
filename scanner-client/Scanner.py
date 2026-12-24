@@ -827,6 +827,8 @@ class ScannerWindow(QMainWindow):
         self.capture = None
         self.selected_camera_source = None
         self.camera_settings = QSettings("Woytsekj", "CardScannerDesktop")
+        # Existing installs without this key inherit the vending-on default.
+        self.vending_default = self.camera_settings.value("vending_default", True, type=bool)
         self.hotkeys = {
             "scan": str(self.camera_settings.value("hotkey_scan", "Space") or "Space"),
             "save": str(self.camera_settings.value("hotkey_save", "Y") or "Y"),
@@ -1161,6 +1163,7 @@ class ScannerWindow(QMainWindow):
         vending_title = QLabel("VENDING STOCK")
         vending_layout.addWidget(vending_title)
         self.vending_checkbox = QCheckBox("Mark this card for vending")
+        self.vending_checkbox.setChecked(self.vending_default)
         self.vending_checkbox.setToolTip(
             "Add this copy to your vending inventory. This is independent of its storage location."
         )
@@ -1239,6 +1242,24 @@ class ScannerWindow(QMainWindow):
         utility_buttons.addWidget(self.sync_data_button, 2)
 
         settings_layout.addLayout(utility_buttons)
+
+        scan_preferences_heading = QLabel("SCANNING PREFERENCES")
+        scan_preferences_heading.setObjectName("sectionHeading")
+        settings_layout.addWidget(scan_preferences_heading)
+        scan_preferences_note = QLabel(
+            "Choose the default for each new card. You can still change the vending mark on an individual card before saving."
+        )
+        scan_preferences_note.setWordWrap(True)
+        scan_preferences_note.setStyleSheet("color:#9eb2cc;")
+        settings_layout.addWidget(scan_preferences_note)
+        self.vending_default_checkbox = QCheckBox("Mark cards for vending by default")
+        self.vending_default_checkbox.setToolTip(
+            "When enabled, each new scan starts with its vending mark checked. You can turn it off for individual cards."
+        )
+        self.vending_default_checkbox.setChecked(self.vending_default)
+        self.vending_default_checkbox.toggled.connect(self.on_vending_default_changed)
+        settings_layout.addWidget(self.vending_default_checkbox)
+
         settings_close = QDialogButtonBox(QDialogButtonBox.Close)
         settings_close.rejected.connect(self.settings_dialog.reject)
         settings_close.accepted.connect(self.settings_dialog.accept)
@@ -2077,6 +2098,13 @@ class ScannerWindow(QMainWindow):
 
     def on_review_quantity_changed(self, value):
         self.pending_quantity = max(1, int(value))
+
+    def on_vending_default_changed(self, enabled):
+        """Persist the default vending mark and apply it to the current review."""
+        self.vending_default = bool(enabled)
+        self.camera_settings.setValue("vending_default", self.vending_default)
+        if hasattr(self, "vending_checkbox"):
+            self.vending_checkbox.setChecked(self.vending_default)
 
     def open_settings_dialog(self):
         """Open server selection, account authentication, and catalog sync settings."""
@@ -3330,6 +3358,7 @@ class ScannerWindow(QMainWindow):
         self.pending_finish = eng.normalized_finish(self.is_foil_mode)
         self.pending_quantity = 1
         self.review_quantity_spin.setValue(1)
+        self.vending_checkbox.setChecked(self.vending_default)
         self.review_active = False
         self.review_name_edit.blockSignals(True)
         self.review_set_edit.blockSignals(True)
