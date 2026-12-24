@@ -10354,7 +10354,8 @@ def move_inventory_to_deck(deck_id: int):
         status_code = 200
     except ValueError as exc:
         conn.rollback()
-        message = str(exc)
+        app.logger.warning("Inventory-to-deck move validation failed: %s", exc)
+        message = "Could not move card due to invalid input."
     except Exception:
         conn.rollback()
         app.logger.exception("SQLite inventory-to-deck move failed")
