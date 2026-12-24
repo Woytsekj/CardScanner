@@ -6,6 +6,10 @@
   #define BuildDir "dist\windows\CardScanner"
 #endif
 
+#ifndef OutputDir
+  #define OutputDir "dist\windows"
+#endif
+
 [Setup]
 AppId={{1C3C2A1B-7D5C-4C7A-A9C8-08D61D9B4A21}
 AppName=CardScanner Desktop
@@ -15,7 +19,7 @@ DefaultDirName={localappdata}\Programs\CardScanner
 DefaultGroupName=CardScanner
 PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64
-OutputDir=dist\windows
+OutputDir={#OutputDir}
 OutputBaseFilename=CardScanner-Setup-x64
 Compression=lzma2/ultra64
 SolidCompression=yes
