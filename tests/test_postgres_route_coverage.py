@@ -87,6 +87,7 @@ class PostgreSQLRouteCoverageTests(unittest.TestCase):
             "change_user_manager",
             "delete_user",
             "set_collection_visibility",
+            "set_scanner_vending_default",
             "admin_change_password_legacy",
             "change_password",
             "set_counts",

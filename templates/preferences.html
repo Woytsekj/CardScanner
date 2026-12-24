@@ -44,6 +44,20 @@
         </form>
       </article>
       <article class="admin-panel preference-panel">
+        <div class="panel-eyebrow">Scanner</div>
+        <h2>Default vending mark</h2>
+        <p class="subtle">Choose whether each new card captured by the desktop scanner starts marked for vending. You can still change the vending mark on an individual card before saving.</p>
+        <form method="post" action="{{ url_for('set_scanner_vending_default') }}" class="manual-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label class="check-row collection-visibility-toggle">
+            <input type="checkbox" name="scanner_vending_default" value="1" {% if scanner_vending_default %}checked{% endif %}>
+            Mark new desktop scans for vending by default
+          </label>
+          <button class="button" type="submit">Save scanner preference</button>
+          <p class="subtle preference-note">Current status: <strong>{{ 'On' if scanner_vending_default else 'Off' }}</strong>. This setting follows your account when you sign in to the desktop scanner.</p>
+        </form>
+      </article>
+      <article class="admin-panel preference-panel">
         <div class="panel-eyebrow">Security</div>
         <h2>Change your password</h2>
         <p class="subtle">Change the password for the account you are currently signed in with. Passwords must be at least 12 characters.</p>

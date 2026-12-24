@@ -64,6 +64,7 @@ tbody tr:hover { background:#222; }
 .finish-pill,.finish-badge { display:inline-flex; align-items:center; justify-content:center; border-radius:999px; padding:5px 9px; font-size:12px; font-weight:800; }
 .finish-pill.normal,.finish-badge.normal { background:#275a72; color:#c9f0ff; }
 .finish-pill.foil,.finish-badge.foil { background:#715a05; color:#ffe788; }
+.finish-pill.etched,.finish-badge.etched { background:#75421f; color:#ffd5a6; border:1px solid #b97937; }
 .count-pair,.finish-counts { color:#c3c3c3; font-size:13px; }
 .row-actions { display:flex; align-items:center; gap:6px; }
 .icon-button { width:28px; height:28px; border-radius:4px; border:1px solid #3c3c3c; background:#272727; color:#bbb; cursor:pointer; font-size:17px; }
@@ -2554,3 +2555,43 @@ body.login-screen { background:var(--bg) url("login-background.svg") center / 10
 .audit-verify { margin:8px 0 12px; }
 .audit-table { min-width:900px; font-size:.9rem; }
 .audit-table td { vertical-align:top; word-break:break-word; }
+
+/* Deck catalog search and direct inventory allocation actions */
+.deck-add-catalog-picker {
+  display:grid;
+  flex:1 0 100%;
+  width:100%;
+  min-width:0;
+  gap:9px;
+}
+.deck-add-catalog-picker > label { display:grid; gap:6px; }
+.deck-add-catalog-picker .search-inline { display:flex; gap:8px; min-width:0; }
+.deck-add-catalog-picker .search-inline input { flex:1 1 auto; min-width:0; }
+.deck-add-catalog-picker .catalog-results { max-height:280px; }
+.deck-add-printing-preview {
+  justify-content:flex-start;
+  min-height:110px;
+  padding:8px 12px;
+}
+.deck-add-printing-preview img { height:150px; max-width:106px; }
+.deck-inspector-move-form {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:flex-end;
+  gap:8px;
+  margin-top:9px;
+}
+.deck-inspector-move-quantity {
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  color:var(--muted);
+  font-size:11px;
+}
+.deck-inspector-move-quantity input { width:64px; }
+.deck-inspector-source-row .deck-source-action { min-height:34px; }
+@media (max-width:600px) {
+  .deck-add-printing-preview { min-height:96px; }
+  .deck-inspector-move-form { align-items:stretch; }
+  .deck-inspector-move-form .deck-source-action { flex:1 1 120px; }
+}

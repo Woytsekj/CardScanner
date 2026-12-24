@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.woytsekj.cardscanner</id>
+  <name>CardScanner</name>
+  <summary>Scan and manage Magic: The Gathering card collections</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="io.github.woytsekj">
+    <name>Woytsekj</name>
+  </developer>
+  <description>
+    <p>
+      CardScanner is a desktop companion for building and maintaining a
+      Magic: The Gathering collection. It captures cards from a connected
+      camera, helps identify the card and printing, and saves reviewed copies
+      to a CardScanner server or a local inventory.
+    </p>
+    <p>
+      The full desktop build uses image processing, artwork matching, and
+      EasyOCR-based text recognition. Operators can review the suggested
+      name, set, collector number, finish, and quantity before saving a card.
+    </p>
+    <p>
+      CardScanner connects to a self-hosted CardScanner server using an
+      individual account session. Camera support depends on the host operating
+      system, camera driver, and available graphics stack.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/Woytsekj/CardScanner</url>
+  <url type="bugtracker">https://github.com/Woytsekj/CardScanner/issues</url>
+  <url type="vcs-browser">https://github.com/Woytsekj/CardScanner</url>
+  <launchable type="desktop-id">cardscanner.desktop</launchable>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>Magic: The Gathering</keyword>
+    <keyword>MTG</keyword>
+    <keyword>Trading Cards</keyword>
+    <keyword>Collection</keyword>
+    <keyword>OCR</keyword>
+  </keywords>
+  <provides>
+    <binary>CardScanner</binary>
+  </provides>
+</component>

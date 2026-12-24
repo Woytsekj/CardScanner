@@ -7,16 +7,32 @@ import sqlite3
 import json
 import html
 import os
-import easyocr
+import platform
+import shutil
+import sys
+import importlib
 import re
 import numpy as np
 import requests
 import uuid
 
-try:
-    import torch
-except Exception:
-    torch = None
+OCR_DISABLED = os.environ.get("MTG_SCANNER_DISABLE_OCR", "0").strip().casefold() in {
+    "1", "true", "yes", "on"
+}
+easyocr = None
+torch = None
+OCR_IMPORT_ERROR = None
+
+if not OCR_DISABLED:
+    try:
+        easyocr = importlib.import_module("easyocr")
+    except Exception as exc:
+        OCR_IMPORT_ERROR = exc
+        print(f"[OCR] EasyOCR is unavailable: {exc}")
+    try:
+        torch = importlib.import_module("torch")
+    except Exception:
+        torch = None
 from datetime import datetime, timezone
 from io import BytesIO
 from urllib.parse import urlsplit
@@ -28,8 +44,18 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # Source checkouts keep their historic data files beside scanner_engine.py.
 # Packaged launchers (including the AppImage) can override this with a writable
 # per-user directory so mutable data is never written into a read-only mount.
+def _default_scanner_data_dir():
+    """Return a writable per-user directory on Windows and the legacy Linux path."""
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA") or os.path.join(
+            os.path.expanduser("~"), "AppData", "Local"
+        )
+        return os.path.join(local_app_data, "CardScanner")
+    return SCRIPT_DIR
+
+
 DATA_DIR = os.path.abspath(os.path.expanduser(
-    os.environ.get("MTG_SCANNER_DATA_DIR", SCRIPT_DIR)
+    os.environ.get("MTG_SCANNER_DATA_DIR") or _default_scanner_data_dir()
 ))
 os.makedirs(DATA_DIR, exist_ok=True)
 
@@ -63,12 +89,14 @@ _DATA_SYNC_LOCK = threading.Lock()
 # Desktop account sessions reuse CardScanner's normal account/collection checks.
 # The password is never persisted; only the signed Flask cookie and CSRF token
 # are stored in a private local file.
-SESSION_BASE_FILE = os.path.expanduser(
-    os.environ.get(
-        "MTG_SCANNER_SESSION_FILE",
-        "~/.local/share/cardscanner-desktop/scanner_session.json",
-    )
+_default_session_file = (
+    os.path.join(DATA_DIR, "scanner_session.json")
+    if os.name == "nt"
+    else "~/.local/share/cardscanner-desktop/scanner_session.json"
 )
+SESSION_BASE_FILE = os.path.abspath(os.path.expanduser(
+    os.environ.get("MTG_SCANNER_SESSION_FILE") or _default_session_file
+))
 
 
 def _normalize_server_url(value: str) -> str:
@@ -584,8 +612,11 @@ def configure_server_url(value: str, *, restore_session: bool = True) -> dict:
 
 
 _load_saved_server_session()
+OCR_AVAILABLE = easyocr is not None and not OCR_DISABLED
 OCR_GPU_SETTING = os.environ.get("MTG_OCR_GPU", "auto").strip().lower()
-if OCR_GPU_SETTING in {"0", "false", "no", "off", "cpu"}:
+if not OCR_AVAILABLE:
+    OCR_GPU = False
+elif OCR_GPU_SETTING in {"0", "false", "no", "off", "cpu"}:
     OCR_GPU = False
 elif OCR_GPU_SETTING in {"1", "true", "yes", "on", "gpu"}:
     OCR_GPU = True
@@ -602,27 +633,74 @@ if torch is not None:
             print(f"[OCR] PyTorch CUDA available={torch.cuda.is_available()}")
     except Exception as exc:
         print(f"[OCR] Could not query PyTorch GPU status: {exc}")
-else:
+elif OCR_AVAILABLE:
     print("[OCR] PyTorch is unavailable; EasyOCR will use CPU.")
+
+if OCR_DISABLED:
+    print("[OCR] CardScanner Lite build: PyTorch and EasyOCR are disabled.")
+elif not OCR_AVAILABLE:
+    print("[OCR] EasyOCR could not be imported; OCR-dependent recognition is disabled.")
 SCRYFALL_USER_AGENT = os.environ.get("MTG_SCRYFALL_USER_AGENT", f"MTGScannerClient/2.0 ({SCANNER_DEVICE})")
 SCRYFALL_CACHE_FILE = os.path.join(DATA_DIR, "scryfall_print_cache.json")
 SCRYFALL_LOOKUP_ENABLED = os.environ.get("MTG_SCRYFALL_LOOKUP_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
 SCRYFALL_TIMEOUT = float(os.environ.get("MTG_SCRYFALL_TIMEOUT", "8"))
 
 cards_by_name = {}
+cards_by_set = {}
+cards_by_set_collector = {}
+all_card_sets = set()
+all_multiface_names = set()
+multiface_name_by_alias = {}
 all_card_names = []
 all_hashes_flat = []
 tcg_prices = {}
 LAST_OCR_NAME_GUESS = ""
 LAST_OCR_NAME_SCORE = 0.0
 
-print(f"Initializing EasyOCR reader (GPU={OCR_GPU})...")
-try:
-    reader = easyocr.Reader(["en"], gpu=OCR_GPU)
-except Exception as exc:
-    print(f"[!] EasyOCR GPU initialization failed ({exc}); falling back to CPU.")
-    OCR_GPU = False
-    reader = easyocr.Reader(["en"], gpu=False)
+def _prepare_easyocr_model_directory():
+    """Use a writable user cache and seed it from packaged EasyOCR model files."""
+    configured = os.environ.get("MTG_EASYOCR_MODEL_DIR", "").strip()
+    model_dir = os.path.abspath(os.path.expanduser(
+        configured or os.path.join(DATA_DIR, "easyocr-models")
+    ))
+    os.makedirs(model_dir, exist_ok=True)
+
+    bundle_root = getattr(sys, "_MEIPASS", SCRIPT_DIR)
+    bundled_models = os.path.join(bundle_root, "easyocr_models")
+    if not os.path.isdir(bundled_models):
+        bundled_models = os.path.join(SCRIPT_DIR, "easyocr_models")
+    if os.path.isdir(bundled_models):
+        for source in os.scandir(bundled_models):
+            if not source.is_file():
+                continue
+            destination = os.path.join(model_dir, source.name)
+            if not os.path.isfile(destination):
+                try:
+                    shutil.copy2(source.path, destination)
+                except OSError as exc:
+                    print(f"[OCR] Could not copy bundled model {source.name}: {exc}")
+    return model_dir
+
+
+EASYOCR_MODEL_DIR = _prepare_easyocr_model_directory()
+reader = None
+if OCR_AVAILABLE:
+    print(f"Initializing EasyOCR reader (GPU={OCR_GPU})...")
+    try:
+        reader = easyocr.Reader(
+            ["en"],
+            gpu=OCR_GPU,
+            model_storage_directory=EASYOCR_MODEL_DIR,
+        )
+    except Exception as exc:
+        print(f"[!] EasyOCR GPU initialization failed ({exc}); falling back to CPU.")
+        OCR_GPU = False
+        reader = easyocr.Reader(
+            ["en"],
+            gpu=False,
+            model_storage_directory=EASYOCR_MODEL_DIR,
+        )
+    OCR_AVAILABLE = reader is not None
 
 
 def _normalize_camera_source(source=None):
@@ -632,9 +710,68 @@ def _normalize_camera_source(source=None):
     return int(value) if value.isdigit() else value
 
 
+CAMERA_BACKEND_OVERRIDES = {}
+
+
+def camera_backend_candidates():
+    """Return OpenCV capture backends in a platform-appropriate preference order."""
+    system = platform.system().casefold()
+    if system == "windows":
+        names = ("CAP_DSHOW", "CAP_MSMF", "CAP_ANY")
+    elif system == "darwin":
+        names = ("CAP_AVFOUNDATION", "CAP_ANY")
+    else:
+        names = ("CAP_V4L2", "CAP_ANY")
+
+    backends = []
+    for name in names:
+        backend = getattr(cv2, name, None)
+        if backend is not None and backend not in backends:
+            backends.append(backend)
+    return backends or [getattr(cv2, "CAP_ANY", 0)]
+
+
+def probe_camera_source(source):
+    """Find and remember a backend that can actually deliver a frame from a camera."""
+    normalized = _normalize_camera_source(source)
+    source_key = str(normalized)
+    for backend in camera_backend_candidates():
+        capture = cv2.VideoCapture(normalized, backend)
+        try:
+            if not capture.isOpened():
+                continue
+            ok, frame = capture.read()
+            if not ok or frame is None or not getattr(frame, "size", 0):
+                continue
+            CAMERA_BACKEND_OVERRIDES[source_key] = backend
+            try:
+                backend_name = capture.getBackendName()
+            except Exception:
+                backend_name = str(backend)
+            return backend_name
+        finally:
+            capture.release()
+    return None
+
+
 def open_camera(source=None):
-    """Open a selected camera by index or V4L2 device path."""
-    return cv2.VideoCapture(_normalize_camera_source(source), cv2.CAP_V4L2)
+    """Open a camera using DirectShow/Media Foundation or V4L2 as appropriate."""
+    normalized = _normalize_camera_source(source)
+    source_key = str(normalized)
+    preferred = CAMERA_BACKEND_OVERRIDES.get(source_key)
+    backends = camera_backend_candidates()
+    if preferred in backends:
+        backends = [preferred] + [backend for backend in backends if backend != preferred]
+
+    last_capture = None
+    for backend in backends:
+        capture = cv2.VideoCapture(normalized, backend)
+        last_capture = capture
+        if capture.isOpened():
+            return capture
+        capture.release()
+    # Return a closed capture object so the GUI can display its normal camera error.
+    return last_capture if last_capture is not None else cv2.VideoCapture(normalized)
 
 
 def describe_camera_source(source=None):
@@ -852,7 +989,119 @@ def sync_server_data() -> dict:
 
 
 def normalized_finish(is_foil_mode: bool) -> str:
+    """Compatibility helper for the legacy Normal/Foil image matcher."""
     return "foil" if is_foil_mode else "normal"
+
+
+def normalize_print_finish(value) -> str:
+    """Preserve Scryfall's distinct nonfoil, foil, and etched finishes."""
+    if isinstance(value, bool):
+        return "foil" if value else "normal"
+    raw = str(value or "normal").strip().casefold().replace("_", " ").replace("-", " ")
+    raw = " ".join(raw.split())
+    if raw in {"etched", "etched foil", "foil etched"}:
+        return "etched"
+    if raw in {
+        "foil", "traditional foil", "surge foil", "galaxy foil",
+        "textured foil", "glossy foil",
+    }:
+        return "foil"
+    return "normal"
+
+
+def choose_supported_print_finish(preferred, finishes=None) -> str:
+    """Choose an exact physical finish supported by the selected Scryfall printing."""
+    wanted = normalize_print_finish(preferred)
+    available = {
+        normalize_print_finish(value)
+        for value in (finishes or [])
+        if str(value or "").strip()
+    }
+    if not available:
+        return wanted
+    if wanted in available:
+        return wanted
+    for candidate in ("normal", "foil", "etched"):
+        if candidate in available:
+            return candidate
+    return wanted
+
+
+def print_finish_label(value) -> str:
+    return {
+        "normal": "Normal",
+        "foil": "Foil",
+        "etched": "Etched Foil",
+    }[normalize_print_finish(value)]
+
+
+DOUBLE_SIDED_LAYOUTS = {
+    "transform", "modal_dfc", "double_faced_token", "reversible_card",
+}
+
+
+def scryfall_printing_image_metadata(card: dict) -> dict:
+    """Return face-specific image URLs for true double-sided Scryfall layouts."""
+    if not isinstance(card, dict):
+        card = {}
+    layout = str(card.get("layout") or "").strip().casefold()
+    raw_faces = card.get("card_faces")
+    raw_faces = raw_faces if isinstance(raw_faces, list) else []
+    face_names = [
+        str(face.get("name") or "").strip()
+        for face in raw_faces
+        if isinstance(face, dict) and str(face.get("name") or "").strip()
+    ]
+    image_faces = []
+
+    if layout in DOUBLE_SIDED_LAYOUTS:
+        for index, face in enumerate(raw_faces):
+            if not isinstance(face, dict):
+                continue
+            uris = face.get("image_uris")
+            if not isinstance(uris, dict):
+                continue
+            image_url = uris.get("normal") or uris.get("large") or uris.get("png")
+            if not image_url:
+                continue
+            side = "Front" if index == 0 else ("Back" if index == 1 else f"Face {index + 1}")
+            image_faces.append({
+                "side": side,
+                "name": str(face.get("name") or "").strip(),
+                "image_url": str(image_url),
+            })
+
+    # Single-faced cards, and layouts such as Adventure/Split that present
+    # multiple names on one physical face, use the card-level image.
+    if not image_faces:
+        uris = card.get("image_uris")
+        if isinstance(uris, dict):
+            image_url = uris.get("normal") or uris.get("large") or uris.get("png")
+            if image_url:
+                image_faces = [{
+                    "side": "Card",
+                    "name": str(card.get("name") or "").strip(),
+                    "image_url": str(image_url),
+                }]
+        if not image_faces and raw_faces:
+            # Some API responses omit the top-level image for non-DFC layouts.
+            first = raw_faces[0] if isinstance(raw_faces[0], dict) else {}
+            uris = first.get("image_uris") if isinstance(first, dict) else None
+            if isinstance(uris, dict):
+                image_url = uris.get("normal") or uris.get("large") or uris.get("png")
+                if image_url:
+                    image_faces = [{
+                        "side": "Card",
+                        "name": str(first.get("name") or "").strip(),
+                        "image_url": str(image_url),
+                    }]
+
+    return {
+        "layout": layout,
+        "face_names": face_names,
+        "image_faces": image_faces,
+        "image_url": image_faces[0]["image_url"] if image_faces else None,
+    }
 
 
 # ----------------- CV Math Helpers -----------------
@@ -1276,6 +1525,7 @@ def fetch_scanner_options():
     """Load only the signed-in account's authorized people and locations."""
     raw_people = []
     raw_locations = []
+    scanner_vending_default = True
     options_endpoint_ok = False
     if SERVER_URL and server_authenticated():
         try:
@@ -1287,6 +1537,7 @@ def fetch_scanner_options():
             if isinstance(data, dict) and data.get("success") is True:
                 raw_people = data.get("people") or []
                 raw_locations = data.get("locations", data.get("storage_locations", [])) or []
+                scanner_vending_default = bool(data.get("scanner_vending_default", True))
                 options_endpoint_ok = True
         except Exception as exc:
             print(f"[OPTIONS] Could not load account scanner options: {exc}")
@@ -1313,6 +1564,7 @@ def fetch_scanner_options():
     return {
         "people": people,
         "locations": locations,
+        "scanner_vending_default": scanner_vending_default,
         "options_endpoint_ok": options_endpoint_ok,
         "supports_account_mapping": any(
             p.get("id") is not None or p.get("account_id") is not None for p in people
@@ -1567,10 +1819,86 @@ def save_scan(
 
 
 # ----------------- Data Loading -----------------
+def build_local_catalog_indexes(entries):
+    """Build reusable name, set, and exact set/collector indexes for printings."""
+    name_index = {}
+    set_index = {}
+    set_collector_index = {}
+    set_codes = set()
+    multiface_names = set()
+    multiface_alias_index = {}
+    indexed_entries = list(entries)
+
+    for entry in indexed_entries:
+        name = str(entry.get("name") or "")
+        set_code = str(entry.get("set") or "").strip().casefold()
+        collector_key = _normalize_collector_number(entry.get("collector_number"))
+        if set_code:
+            set_codes.add(set_code)
+            set_index.setdefault(set_code, []).append(entry)
+            if collector_key:
+                set_collector_index.setdefault(
+                    (set_code, collector_key), []
+                ).append(entry)
+
+        aliases = card_name_aliases(name)
+        if "//" in name:
+            multiface_names.add(name.casefold())
+            for alias in aliases:
+                normalized_alias = str(alias or "").casefold().strip()
+                if normalized_alias:
+                    multiface_alias_index[normalized_alias] = name
+
+        for alias in aliases:
+            normalized_alias = str(alias or "").casefold().strip()
+            if normalized_alias:
+                name_index.setdefault(normalized_alias, []).append(entry)
+
+    return (
+        name_index,
+        set_index,
+        set_collector_index,
+        set_codes,
+        multiface_names,
+        multiface_alias_index,
+        indexed_entries,
+    )
+
+
+def _phash_to_int(value):
+    """Convert an ImageHash/hex pHash to its unsigned 64-bit integer form."""
+    try:
+        raw = str(value).strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{1,16}", raw):
+            return None
+        return int(raw, 16)
+    except (TypeError, ValueError):
+        return None
+
+
+def hamming_distance_matrix(scan_hash_values, catalog_hash_values):
+    """Vectorized 64-bit Hamming distances; rows are scans, columns are printings."""
+    if not scan_hash_values or not catalog_hash_values:
+        return np.empty((len(scan_hash_values), len(catalog_hash_values)), dtype=np.uint8)
+    scans = np.asarray(scan_hash_values, dtype=np.uint64)
+    catalog = np.asarray(catalog_hash_values, dtype=np.uint64)
+    xor = np.bitwise_xor(scans[:, None], catalog[None, :])
+    byte_values = xor.view(np.uint8).reshape(len(scans), len(catalog), 8)
+    return np.unpackbits(byte_values, axis=2).sum(axis=2).astype(np.uint8)
+
+
 def load_local_data():
-    global cards_by_name, all_card_names, all_hashes_flat, tcg_prices
+    global cards_by_name, cards_by_set, cards_by_set_collector
+    global all_card_sets, all_multiface_names, multiface_name_by_alias
+    global all_card_names, all_hashes_flat
+    global tcg_prices
 
     cards_by_name.clear()
+    cards_by_set.clear()
+    cards_by_set_collector.clear()
+    all_card_sets.clear()
+    all_multiface_names.clear()
+    multiface_name_by_alias.clear()
     all_card_names.clear()
     all_hashes_flat.clear()
     tcg_prices.clear()
@@ -1592,7 +1920,10 @@ def load_local_data():
         c.execute("SELECT scryfall_id, name, set_code, rarity, tcgplayer_id, phash FROM card_art")
         rows = c.fetchall()
         has_cn = False
+    finally:
+        conn.close()
 
+    entries = []
     for row in rows:
         if has_cn:
             scryfall_id, name, set_code, rarity, tcg_id, phash_str, col_num = row
@@ -1601,28 +1932,43 @@ def load_local_data():
             col_num = None
         try:
             phash = imagehash.hex_to_hash(phash_str)
+            hash_int = _phash_to_int(phash)
+            if hash_int is None:
+                continue
         except Exception:
             continue
-        entry = {
+        entries.append({
             "id": scryfall_id,
             "name": name,
             "set": str(set_code).upper(),
             "rarity": str(rarity).capitalize(),
             "tcg_id": tcg_id,
             "hash": phash,
+            "_hash_int": hash_int,
             "collector_number": str(col_num) if col_num else None,
-        }
-        # Scryfall stores split / Room / multi-faced names as one
-        # "Face A // Face B" printing. Index each face as an alias to the
-        # same physical printing, so either door resolves to one inventory card.
-        for alias in card_name_aliases(name):
-            norm_alias = alias.casefold().strip()
-            cards_by_name.setdefault(norm_alias, []).append(entry)
-        all_hashes_flat.append(entry)
+        })
 
-    all_card_names = list(cards_by_name.keys())
-    conn.close()
-    print(f"Indexed {len(all_hashes_flat)} total card printings across {len(all_card_names)} unique names.")
+    (
+        name_index,
+        set_index,
+        set_collector_index,
+        set_codes,
+        multiface_names,
+        multiface_alias_index,
+        indexed_entries,
+    ) = build_local_catalog_indexes(entries)
+    cards_by_name.update(name_index)
+    cards_by_set.update(set_index)
+    cards_by_set_collector.update(set_collector_index)
+    all_card_sets.update(set_codes)
+    all_multiface_names.update(multiface_names)
+    multiface_name_by_alias.update(multiface_alias_index)
+    all_hashes_flat.extend(indexed_entries)
+    all_card_names.extend(name_index.keys())
+    print(
+        f"Indexed {len(all_hashes_flat)} total card printings across "
+        f"{len(all_card_names)} unique names and {len(all_card_sets)} sets."
+    )
 
     if os.path.exists(PRICE_FILE):
         print("Loading TCGplayer offline prices...")
@@ -1681,13 +2027,32 @@ def build_printing_scan_hashes(bgr_card_crop):
 
 
 def score_printing_candidates(scan_hashes, cards):
-    """Return the best whole-card pHash Hamming distance for each local printing."""
+    """Return the best whole-card pHash distance for each local printing."""
     if not scan_hashes or not cards:
         return {}
+
+    usable = [
+        card for card in cards
+        if isinstance(card, dict) and card.get("id") and card.get("hash") is not None
+    ]
+    if not usable:
+        return {}
+
+    scan_values = [_phash_to_int(value) for value in scan_hashes]
+    catalog_values = [card.get("_hash_int") for card in usable]
+    if all(value is not None for value in scan_values) and all(
+        isinstance(value, int) for value in catalog_values
+    ):
+        distances = hamming_distance_matrix(scan_values, catalog_values)
+        best_distances = distances.min(axis=0)
+        return {
+            str(card["id"]): max(0, min(64, int(best_distances[index])))
+            for index, card in enumerate(usable)
+        }
+
+    # Compatibility path for older/custom card dictionaries without the packed hash index.
     scores = {}
-    for card in cards:
-        if not isinstance(card, dict) or not card.get("id") or card.get("hash") is None:
-            continue
+    for card in usable:
         try:
             distance = min(int(scan_hash - card["hash"]) for scan_hash in scan_hashes)
         except Exception:
@@ -1787,7 +2152,7 @@ def _read_split_face_title(bgr_card_crop, current_best):
     individual OCR text lines. A result is eligible only when that face name
     aliases to a catalog printing whose canonical name contains "//".
     """
-    if bgr_card_crop is None or not getattr(bgr_card_crop, "size", 0):
+    if reader is None or bgr_card_crop is None or not getattr(bgr_card_crop, "size", 0):
         return None
 
     split_best = ("", 0.0, "")
@@ -1836,12 +2201,20 @@ def _read_split_face_title(bgr_card_crop, current_best):
 
             for matched_name, score, *_rest in matches:
                 score = float(score)
-                face_entries = cards_by_name.get(str(matched_name).casefold(), [])
-                is_multiface_face = any(
-                    "//" in str(entry.get("name") or "")
-                    for entry in face_entries
-                )
-                if not is_multiface_face:
+                face_alias = str(matched_name).casefold()
+                canonical_face_name = multiface_name_by_alias.get(face_alias)
+                if canonical_face_name is None:
+                    # Compatibility for tests/embedders that populate cards_by_name
+                    # directly instead of using load_local_data()'s index builder.
+                    canonical_face_name = next(
+                        (
+                            str(entry.get("name") or "")
+                            for entry in cards_by_name.get(face_alias, [])
+                            if "//" in str(entry.get("name") or "")
+                        ),
+                        None,
+                    )
+                if not canonical_face_name:
                     continue
 
                 candidate = (str(matched_name), score, text)
@@ -1864,15 +2237,16 @@ def _read_split_face_title(bgr_card_crop, current_best):
 
     minimum_score = max(78.0, float(current_best[1] or 0.0) + 2.0)
     if split_best[1] >= minimum_score:
-        physical_printings = cards_by_name.get(split_best[0].casefold(), [])
-        canonical = next(
-            (
-                str(entry.get("name") or "")
-                for entry in physical_printings
-                if "//" in str(entry.get("name") or "")
-            ),
-            split_best[0],
-        )
+        canonical = multiface_name_by_alias.get(split_best[0].casefold())
+        if not canonical:
+            canonical = next(
+                (
+                    str(entry.get("name") or "")
+                    for entry in cards_by_name.get(split_best[0].casefold(), [])
+                    if "//" in str(entry.get("name") or "")
+                ),
+                split_best[0],
+            )
         debug_event(
             f"Split/Room face matched '{split_best[0]}' "
             f"({split_best[1]:.1f}%); canonical card='{canonical}'."
@@ -1890,6 +2264,8 @@ def _read_best_title(bgr_card_crop):
     as soon as a high-confidence catalog name is found.
     """
     best = ("", 0.0, "")
+    if reader is None:
+        return best
     for label, variant in _title_ocr_variants(bgr_card_crop):
         try:
             raw_parts = reader.readtext(variant, detail=0)
@@ -1928,9 +2304,8 @@ def _read_best_title(bgr_card_crop):
     # inspect rotated split/Room face text. The fallback only accepts a face
     # alias that maps to a canonical "//" catalog name, so ordinary cards and
     # Battles keep their existing OCR path.
-    already_multiface = any(
-        "//" in str(entry.get("name") or "")
-        for entry in cards_by_name.get(str(best[0] or "").casefold(), [])
+    already_multiface = (
+        str(best[0] or "").casefold() in multiface_name_by_alias
     )
     if best[1] < 97.0 and not already_multiface:
         split_candidate = _read_split_face_title(bgr_card_crop, best)
@@ -2004,6 +2379,7 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
         data = response.json()
         prints = []
         for card in data.get("data", []):
+            image_metadata = scryfall_printing_image_metadata(card)
             prints.append({
                 "id": card.get("id"),
                 "name": card.get("name"),
@@ -2011,14 +2387,11 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
                 "collector_number": str(card.get("collector_number") or ""),
                 "tcg_id": card.get("tcgplayer_id"),
                 "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
-                "image_url": ((card.get("image_uris") or {}).get("normal") if isinstance(card.get("image_uris"), dict) else None),
+                "image_url": image_metadata["image_url"],
+                "image_faces": image_metadata["image_faces"],
                 "rarity": str(card.get("rarity") or "?").capitalize(),
-                "layout": str(card.get("layout") or "").lower(),
-                "face_names": [
-                    str(face.get("name") or "").strip()
-                    for face in (card.get("card_faces") or [])
-                    if isinstance(face, dict) and str(face.get("name") or "").strip()
-                ],
+                "layout": image_metadata["layout"],
+                "face_names": image_metadata["face_names"],
             })
         cache[key] = prints
         _write_scryfall_cache(cache)
@@ -2067,10 +2440,7 @@ def _scryfall_exact_set_collector_print(set_code: str, collector_number: str, ex
             )
             return None
 
-        image_uris = card.get("image_uris") or {}
-        if not image_uris and isinstance(card.get("card_faces"), list) and card["card_faces"]:
-            image_uris = card["card_faces"][0].get("image_uris") or {}
-
+        image_metadata = scryfall_printing_image_metadata(card)
         return {
             "id": card.get("id"),
             "name": card_name,
@@ -2078,14 +2448,11 @@ def _scryfall_exact_set_collector_print(set_code: str, collector_number: str, ex
             "collector_number": str(card.get("collector_number") or number),
             "tcg_id": card.get("tcgplayer_id"),
             "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
-            "image_url": image_uris.get("normal") if isinstance(image_uris, dict) else None,
+            "image_url": image_metadata["image_url"],
+            "image_faces": image_metadata["image_faces"],
             "rarity": str(card.get("rarity") or "?").capitalize(),
-            "layout": str(card.get("layout") or "").lower(),
-            "face_names": [
-                str(face.get("name") or "").strip()
-                for face in (card.get("card_faces") or [])
-                if isinstance(face, dict) and str(face.get("name") or "").strip()
-            ],
+            "layout": image_metadata["layout"],
+            "face_names": image_metadata["face_names"],
         }
     except Exception as exc:
         print(f"[SCRYFALL] Exact set/collector lookup failed for {code.upper()} #{number}: {exc}")
@@ -2224,6 +2591,8 @@ def _read_metadata_fallback(bgr_card_crop):
     contrast-normalized so basic lands and older cards have a better chance of
     yielding the printed metadata without making every scan slower.
     """
+    if reader is None:
+        return "", None
     h, w = bgr_card_crop.shape[:2]
     y1, y2 = int(h * 0.89), int(h * 0.999)
     x1, x2 = int(w * 0.03), int(w * 0.99)
@@ -2278,7 +2647,7 @@ def _scryfall_name_artist_prints(name: str, artist: str) -> list[dict]:
                 "tcg_id": card.get("tcgplayer_id"),
                 "artist": card.get("artist") or "",
                 "finishes": card.get("finishes") if isinstance(card.get("finishes"), list) else [],
-                "image_url": ((card.get("image_uris") or {}).get("normal") if isinstance(card.get("image_uris"), dict) else None),
+                **scryfall_printing_image_metadata(card),
             })
         cache[cache_key] = prints
         _write_scryfall_cache(cache)
@@ -2321,10 +2690,20 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
             # misspelled OCR string does not eliminate the correct printing.
             near = process.extract(scanned_name, all_card_names, scorer=fuzz.WRatio, limit=8)
             threshold = max(72.0, title_score - 10.0)
+            candidate_by_id = {}
             for item in near:
                 name_choice, score = item[0], float(item[1])
-                if score >= threshold:
-                    candidate_printings.extend(cards_by_name.get(name_choice, []))
+                if score < threshold:
+                    continue
+                for printing in cards_by_name.get(str(name_choice).casefold(), []):
+                    printing_id = str(printing.get("id") or "").strip()
+                    key = printing_id or (
+                        str(printing.get("name") or "").casefold(),
+                        str(printing.get("set") or "").casefold(),
+                        str(printing.get("collector_number") or "").casefold(),
+                    )
+                    candidate_by_id.setdefault(key, printing)
+            candidate_printings = list(candidate_by_id.values())
             if not candidate_printings:
                 candidate_printings = list(cards_by_name.get(best_name, []))
             print(f"[OCR] '{scanned_name}' -> '{best_name}' ({title_score:.1f}%)")
@@ -2341,7 +2720,7 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
     detected_sets = []
     detected_collector_num = None
     detected_artist = None
-    unique_sets = {str(c["set"]).lower() for c in all_hashes_flat}
+    unique_sets = all_card_sets
 
     if h > 0 and w > 0:
         bottom_y1, bottom_y2 = int(h * 0.87), int(h * 0.998)
@@ -2353,11 +2732,14 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
             big_bottom = cv2.resize(bottom_crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         else:
             big_bottom = bottom_crop
-        try:
-            bottom_results = reader.readtext(big_bottom, detail=0)
-        except Exception as exc:
-            print(f"[OCR META] footer OCR failed; continuing with title/image matching: {exc}")
+        if reader is None:
             bottom_results = []
+        else:
+            try:
+                bottom_results = reader.readtext(big_bottom, detail=0)
+            except Exception as exc:
+                print(f"[OCR META] footer OCR failed; continuing with title/image matching: {exc}")
+                bottom_results = []
         raw_bottom_text = " ".join(bottom_results).lower()
         clean_bottom_text = re.sub(r"[^a-z0-9/ -]", " ", raw_bottom_text)
         clean_bottom_text = re.sub(r"\s+", " ", clean_bottom_text).strip()
@@ -2371,9 +2753,11 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
         detected_artist = _guess_artist_from_metadata(clean_bottom_text, words)
 
         # Basic lands and a few promo/secret-lair layouts can defeat the first
-        # tiny-text pass. Only pay for the enhanced OCR fallback when we still
-        # have an ambiguous common name and lack useful set/collector metadata.
-        if len(candidate_printings) > 8 and (not detected_sets or not detected_collector_num):
+        # tiny-text pass. Only pay for the enhanced OCR fallback when a large
+        # printing family has yielded neither a set nor a collector number.
+        # One reliable footer field already narrows the candidate family enough
+        # for the indexed matching and visual scorer to finish the scan.
+        if len(candidate_printings) > 8 and not detected_sets and not detected_collector_num:
             meta_text, meta_artist = _read_metadata_fallback(bgr_card_crop)
             if meta_text:
                 raw_bottom_text = f"{raw_bottom_text} {meta_text}".strip()
@@ -2457,7 +2841,13 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
 
     global_pool = all_hashes_flat
     if detected_sets:
-        global_pool = [c for c in global_pool if str(c["set"]).lower() in set(detected_sets)]
+        # OCR set hints narrow directly to those sets instead of scanning every
+        # printing in the full catalog on each card capture.
+        global_pool = [
+            printing
+            for set_code in dict.fromkeys(str(value).casefold() for value in detected_sets)
+            for printing in cards_by_set.get(set_code, [])
+        ]
         if detected_rarities:
             rarity_pool = [c for c in global_pool if c["rarity"] in detected_rarities]
             if rarity_pool:
@@ -2470,9 +2860,14 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
         target_set = detected_sets[0]
         target_num = detected_collector_num.lstrip("0") or "0"
         ranked = []
-        for c in all_hashes_flat:
-            if str(c["set"]).lower() != target_set.lower():
-                continue
+        target_collector = _normalize_collector_number(detected_collector_num)
+        exact_indexed = cards_by_set_collector.get(
+            (target_set.casefold(), target_collector), []
+        )
+        # The index covers exact numeric/SET-prefixed forms. If it misses, scan
+        # only this set to retain the lower-priority promotional-prefix rules.
+        set_candidates = exact_indexed or cards_by_set.get(target_set.casefold(), [])
+        for c in set_candidates:
             rank = _collector_match_rank(c.get("collector_number"), detected_collector_num)
             if rank >= 0:
                 name_score = fuzz.WRatio(scanned_name, str(c["name"]).lower()) if scanned_name else 0
@@ -2527,12 +2922,42 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
 
     max_dist = 26 if candidate_printings and title_score >= 88 else (24 if candidate_printings else 8)
     valid_matches = []
-    for item in pool_to_search:
-        distances = sorted(hh - item["hash"] for hh in hashes)
-        # Weight the best match, but require the other crops to agree.
-        combined = (distances[0] * 0.50) + (distances[1] * 0.30) + (distances[2] * 0.20)
-        if distances[0] <= max_dist and combined <= max_dist:
-            valid_matches.append((combined, distances, item))
+    packed_catalog_hashes = [item.get("_hash_int") for item in pool_to_search]
+    packed_scan_hashes = [_phash_to_int(value) for value in hashes]
+    if (
+        all(isinstance(value, int) for value in packed_catalog_hashes)
+        and all(value is not None for value in packed_scan_hashes)
+    ):
+        distance_matrix = hamming_distance_matrix(
+            packed_scan_hashes, packed_catalog_hashes
+        )
+        ordered_distances = np.sort(distance_matrix, axis=0)
+        best_distances = ordered_distances[0]
+        combined_distances = (
+            best_distances.astype(np.float32) * 0.50
+            + ordered_distances[1].astype(np.float32) * 0.30
+            + ordered_distances[2].astype(np.float32) * 0.20
+        )
+        valid_indexes = np.flatnonzero(
+            (best_distances <= max_dist)
+            & (combined_distances <= max_dist)
+        )
+        valid_matches = [
+            (
+                float(combined_distances[index]),
+                [int(value) for value in ordered_distances[:, index]],
+                pool_to_search[int(index)],
+            )
+            for index in valid_indexes
+        ]
+    else:
+        # Compatibility path for cards supplied by older caches or tests that
+        # do not carry the packed 64-bit hash prepared by load_local_data().
+        for item in pool_to_search:
+            distances = sorted(hh - item["hash"] for hh in hashes)
+            combined = (distances[0] * 0.50) + (distances[1] * 0.30) + (distances[2] * 0.20)
+            if distances[0] <= max_dist and combined <= max_dist:
+                valid_matches.append((combined, distances, item))
     if not valid_matches:
         # Local image hashes can be stale or missing for some printings.
         # Fall back to an exact-name Scryfall lookup rather than guessing a

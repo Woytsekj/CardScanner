@@ -16,6 +16,7 @@ def load_current_user(username: str):
                    u.is_superadmin, u.active, u.created_at,
                    u.last_login_at, u.person_id, u.manager_username,
                    u.mfa_enabled, u.session_version,
+                   u.scanner_vending_default,
                    p.name AS person_name, p.is_public AS collection_is_public
             FROM app.users AS u
             LEFT JOIN app.people AS p ON p.id = u.person_id

@@ -198,7 +198,7 @@ def owned_products(conn: sqlite3.Connection) -> list[dict[str, Any]]:
                   MAX(i.set_code) AS set_code,
                   MAX(i.collector_number) AS collector_number,
                   SUM(CASE WHEN IFNULL(NULLIF(i.finish,''),'normal')='normal' THEN IFNULL(i.quantity,1) ELSE 0 END) AS normal_qty,
-                  SUM(CASE WHEN IFNULL(NULLIF(i.finish,''),'normal')='foil' THEN IFNULL(i.quantity,1) ELSE 0 END) AS foil_qty
+                  SUM(CASE WHEN IFNULL(NULLIF(i.finish,''),'normal') IN ('foil','etched','etched foil','foil etched') THEN IFNULL(i.quantity,1) ELSE 0 END) AS foil_qty
            FROM inventory i
            {join_sql}
            WHERE {tcg_id_sql} IS NOT NULL AND TRIM({tcg_id_sql}) <> ''
@@ -326,7 +326,7 @@ def send_discord_alert(card: dict[str, Any], finish: str, old_price: float, new_
     )
     payload: dict[str, Any] = {
         "embeds": [{
-            "title": f"📈 Price Alert — {card.get('name') or 'Unknown card'} ({finish.title()})",
+            "title": f"📈 Price Alert — {card.get('name') or 'Unknown card'} ({'Etched Foil' if finish == 'etched' else finish.title()})",
             "description": description,
             "fields": [
                 {"name": "Set", "value": str(card.get("set_code") or "—"), "inline": True},

@@ -86,14 +86,16 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
         conn.close()
         return deck_id
 
-    def add_requirement(self, deck_id: int, name: str = "Psychosis Crawler", quantity: int = 4, sid: str = "deck-printing") -> None:
+    def add_requirement(self, deck_id: int, name: str = "Psychosis Crawler", quantity: int = 4, sid: str = "deck-printing") -> int:
         conn = self.connect()
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO deck_cards(deck_id,name,quantity,scryfall_id,set_code,collector_number,category,finish) VALUES(?,?,?,?,?,?,?,?)",
             (deck_id, name, quantity, sid, "MOC", "123", "Mainboard", "normal"),
         )
+        card_id = int(cur.lastrowid)
         conn.commit()
         conn.close()
+        return card_id
 
     def add_inventory(self, owner: str, *, name: str = "Psychosis Crawler", sid: str = "deck-printing", deck_id: int | None = None, quantity: int = 1, finish: str = "normal") -> int:
         conn = self.connect()
@@ -156,6 +158,53 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
 
         old_comparison, _ = app_module.deck_comparison(previous, "Jonathan")
         self.assertEqual(old_comparison[0]["sources"][0]["status"], "other-deck")
+
+    def test_removing_deck_card_returns_its_assigned_copies_to_free_pool(self) -> None:
+        deck_id = self.add_deck("Remove card returns copies")
+        card_id = self.add_requirement(
+            deck_id, name="Returned Pool Card", quantity=1, sid="returned-pool-printing"
+        )
+        assigned_id = self.add_inventory(
+            "Jonathan", name="Returned Pool Card", sid="returned-pool-printing",
+            deck_id=deck_id, quantity=2,
+        )
+        foil_id = self.add_inventory(
+            "Jonathan", name="Returned Pool Card", sid="returned-pool-printing",
+            deck_id=deck_id, quantity=1, finish="foil",
+        )
+        unrelated_id = self.add_inventory(
+            "Jonathan", name="Different Assigned Card", sid="different-assigned-printing",
+            deck_id=deck_id, quantity=3,
+        )
+
+        response = self.client.post(
+            f"/decks/{deck_id}/cards/{card_id}/delete",
+            data={"csrf_token": self.csrf},
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 302)
+
+        conn = self.connect()
+        rows = {
+            int(row["id"]): dict(row)
+            for row in conn.execute(
+                "SELECT id,deck_id,quantity,owner,location,finish FROM inventory WHERE id IN (?,?,?)",
+                (assigned_id, foil_id, unrelated_id),
+            ).fetchall()
+        }
+        remaining_requirements = conn.execute(
+            "SELECT COUNT(*) FROM deck_cards WHERE id=? AND deck_id=?",
+            (card_id, deck_id),
+        ).fetchone()[0]
+        conn.close()
+
+        self.assertIsNone(rows[assigned_id]["deck_id"])
+        self.assertEqual(rows[assigned_id]["quantity"], 2)
+        self.assertEqual(rows[assigned_id]["owner"], "Jonathan")
+        self.assertEqual(rows[assigned_id]["location"], "Binder A")
+        self.assertEqual(rows[foil_id]["deck_id"], deck_id, "A different finish must not be released.")
+        self.assertEqual(rows[unrelated_id]["deck_id"], deck_id, "Unrelated deck cards must stay assigned.")
+        self.assertEqual(remaining_requirements, 0)
 
     def test_inventory_csv_import_foil_flag_overrides_finish_column(self) -> None:
         csv_data = (
@@ -452,6 +501,33 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
         ).fetchone()["proxy_status"]
         conn.close()
         self.assertEqual(status, "proxied")
+
+
+class DeckWorkspaceUiRegressionTests(unittest.TestCase):
+    """Protect the deck builder's catalog picker and PostgreSQL allocation controls."""
+
+    def test_deck_page_exposes_inventory_style_catalog_preview(self) -> None:
+        template = (Path(__file__).resolve().parents[1] / "templates" / "deck_view.html").read_text(encoding="utf-8")
+        self.assertIn('id="deckCatalogSearch"', template)
+        self.assertIn('id="deckCatalogResults"', template)
+        self.assertIn('id="deckCatalogPreview"', template)
+        self.assertIn("url_for('catalog_search')", template)
+        self.assertIn("name=\"scryfall_id\"", template)
+
+    def test_postgres_mode_does_not_hide_inventory_assignment_controls(self) -> None:
+        template = (Path(__file__).resolve().parents[1] / "templates" / "deck_view.html").read_text(encoding="utf-8")
+        self.assertIn("{% if deck_editable and source.can_move %}", template)
+        self.assertNotIn("source.can_move and not postgres_mode", template)
+
+    def test_card_inspector_has_permission_scoped_assign_action(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        inspector = (root / "static" / "deck-card-inspector.js").read_text(encoding="utf-8")
+        template = (root / "templates" / "_card_inspector.html").read_text(encoding="utf-8")
+        self.assertIn("deck-inspector-source-move-form", inspector)
+        self.assertIn("panel.dataset.deckEditable === '1'", inspector)
+        self.assertIn('name="csrf_token"', inspector)
+        self.assertIn('data-move-url=', template)
+        self.assertIn("deck is defined and deck is not none", template)
 
 
 if __name__ == "__main__":

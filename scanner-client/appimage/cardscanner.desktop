@@ -1,10 +1,12 @@
 [Desktop Entry]
 Type=Application
 Name=CardScanner
-Comment=Desktop MTG card scanner
+GenericName=Trading Card Scanner
+Comment=Scan and manage a Magic: The Gathering card collection
 Exec=AppRun
 Icon=cardscanner
-Categories=Utility;Office;
+Categories=Utility;
+Keywords=Magic;MTG;Trading Card;Collection;Scanner;
 Terminal=false
 StartupNotify=true
 X-AppImage-Name=CardScanner

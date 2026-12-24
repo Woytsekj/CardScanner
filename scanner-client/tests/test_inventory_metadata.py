@@ -17,15 +17,26 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load_engine():
+def load_engine(disable_ocr=False):
     imagehash = types.ModuleType("imagehash")
     easyocr = types.ModuleType("easyocr")
     easyocr.Reader = lambda *args, **kwargs: object()
     thefuzz = types.ModuleType("thefuzz")
     thefuzz.fuzz = types.SimpleNamespace()
     thefuzz.process = types.SimpleNamespace()
-    with patch.dict(sys.modules, {"imagehash": imagehash, "easyocr": easyocr, "thefuzz": thefuzz}):
-        spec = importlib.util.spec_from_file_location("scanner_engine_metadata_test", ROOT / "scanner_engine.py")
+    env = {"MTG_SCANNER_DISABLE_OCR": "1" if disable_ocr else "0"}
+    with (
+        patch.dict(sys.modules, {
+            "imagehash": imagehash,
+            "easyocr": easyocr,
+            "thefuzz": thefuzz,
+        }),
+        patch.dict(os.environ, env, clear=False),
+    ):
+        spec = importlib.util.spec_from_file_location(
+            f"scanner_engine_metadata_test_{'lite' if disable_ocr else 'full'}",
+            ROOT / "scanner_engine.py",
+        )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     return module
@@ -54,6 +65,58 @@ class ScannerMetadataTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def test_lite_engine_starts_without_easyocr_or_pytorch(self):
+        original_import_module = importlib.import_module
+
+        def reject_ocr_import(name, *args, **kwargs):
+            if str(name).split(".", 1)[0] in {
+                "easyocr", "torch", "torchvision", "torchaudio"
+            }:
+                raise AssertionError(
+                    f"Lite mode must not import optional OCR package: {name}"
+                )
+            return original_import_module(name, *args, **kwargs)
+
+        with patch.object(importlib, "import_module", side_effect=reject_ocr_import):
+            lite = load_engine(disable_ocr=True)
+
+        self.assertFalse(lite.OCR_AVAILABLE)
+        self.assertIsNone(lite.easyocr)
+        self.assertIsNone(lite.torch)
+        self.assertIsNone(lite.reader)
+        self.assertEqual(lite._read_best_title(object()), ("", 0.0, ""))
+        self.assertEqual(lite._read_metadata_fallback(object()), ("", None))
+
+    def test_account_vending_default_is_loaded_from_scanner_options(self):
+        class OptionsResponse:
+            def __init__(self, enabled):
+                self.enabled = enabled
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "success": True,
+                    "people": [],
+                    "locations": [],
+                    "scanner_vending_default": self.enabled,
+                }
+
+        for enabled in (False, True):
+            with (
+                patch.object(self.eng, "SERVER_URL", "https://scanner-test.invalid"),
+                patch.object(self.eng, "server_authenticated", return_value=True),
+                patch.object(
+                    self.eng,
+                    "server_request",
+                    return_value=OptionsResponse(enabled),
+                ),
+            ):
+                options = self.eng.fetch_scanner_options()
+            self.assertTrue(options["options_endpoint_ok"])
+            self.assertIs(options["scanner_vending_default"], enabled)
 
     def test_login_rejects_a_redirect_back_to_login_and_reports_server_message(self):
         login_page = self.eng.requests.Response()
@@ -233,6 +296,57 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertTrue(captured["is_vending"])
         self.assertTrue(captured["vending"])
 
+    def test_scryfall_image_metadata_returns_front_and_back_for_double_faced_cards(self):
+        card = {
+            "id": "double-faced-test",
+            "name": "Daybound // Nightbound",
+            "layout": "transform",
+            "card_faces": [
+                {"name": "Daybound", "image_uris": {"normal": "https://img.example/front.jpg"}},
+                {"name": "Nightbound", "image_uris": {"normal": "https://img.example/back.jpg"}},
+            ],
+        }
+        metadata = self.eng.scryfall_printing_image_metadata(card)
+        self.assertEqual(metadata["layout"], "transform")
+        self.assertEqual(metadata["image_url"], "https://img.example/front.jpg")
+        self.assertEqual(metadata["face_names"], ["Daybound", "Nightbound"])
+        self.assertEqual(
+            [(face["side"], face["name"], face["image_url"]) for face in metadata["image_faces"]],
+            [
+                ("Front", "Daybound", "https://img.example/front.jpg"),
+                ("Back", "Nightbound", "https://img.example/back.jpg"),
+            ],
+        )
+
+    def test_single_faced_adventure_does_not_split_into_two_review_images(self):
+        card = {
+            "name": "Adventure Card // Adventure",
+            "layout": "adventure",
+            "image_uris": {"normal": "https://img.example/adventure-card.jpg"},
+            "card_faces": [
+                {"name": "Adventure Card", "image_uris": {"normal": "https://img.example/adventure-card.jpg"}},
+                {"name": "Adventure", "image_uris": {"normal": "https://img.example/adventure-side.jpg"}},
+            ],
+        }
+        metadata = self.eng.scryfall_printing_image_metadata(card)
+        self.assertEqual(len(metadata["image_faces"]), 1)
+        self.assertEqual(metadata["image_faces"][0]["side"], "Card")
+        self.assertEqual(metadata["image_url"], "https://img.example/adventure-card.jpg")
+
+    def test_etched_finish_is_distinct_and_selected_when_supported(self):
+        self.assertEqual(self.eng.normalize_print_finish("nonfoil"), "normal")
+        self.assertEqual(self.eng.normalize_print_finish("foil"), "foil")
+        self.assertEqual(self.eng.normalize_print_finish("foil etched"), "etched")
+        self.assertEqual(
+            self.eng.choose_supported_print_finish("normal", ["etched"]),
+            "etched",
+        )
+        self.assertEqual(
+            self.eng.choose_supported_print_finish("etched", ["nonfoil", "foil", "etched"]),
+            "etched",
+        )
+        self.assertEqual(self.eng.print_finish_label("etched"), "Etched Foil")
+
     def test_account_price_response_preserves_local_printing_finish_metadata(self):
         self.eng.SESSION_USERNAME = "alice"
         self.eng.SESSION_CSRF_TOKEN = "csrf"
@@ -397,6 +511,165 @@ class ScannerMetadataTests(unittest.TestCase):
         scores = self.eng.score_printing_candidates(hashes, cards)
         self.assertEqual(scores, {"best": 2, "weaker": 7})
         
+    def test_hamming_distance_matrix_matches_scalar_64_bit_popcount(self):
+        scans = [0x0000000000000000, 0xFFFFFFFFFFFFFFFF, 0x0123456789ABCDEF]
+        catalog = [
+            0x0000000000000000,
+            0x0000000000000001,
+            0xFFFFFFFF00000000,
+            0x0123456789ABCDEF,
+            0xFEDCBA9876543210,
+        ]
+        distances = self.eng.hamming_distance_matrix(scans, catalog)
+        expected = [
+            [(scan ^ candidate).bit_count() for candidate in catalog]
+            for scan in scans
+        ]
+        self.assertEqual(distances.tolist(), expected)
+
+    def test_local_catalog_indexes_keep_every_printing_and_resolve_exact_set_number(self):
+        entries = [
+            {
+                "id": f"forest-{index}",
+                "name": "Forest",
+                "set": "TST" if index < 500 else "ALT",
+                "collector_number": str(index + 1),
+            }
+            for index in range(1000)
+        ]
+        (
+            by_name, by_set, by_set_collector, sets,
+            multiface, multiface_aliases, indexed,
+        ) = self.eng.build_local_catalog_indexes(entries)
+
+        self.assertEqual(len(indexed), 1000)
+        self.assertEqual(len(by_name["forest"]), 1000)
+        self.assertEqual(len(by_set["tst"]), 500)
+        exact = by_set_collector[("alt", "750")]
+        self.assertEqual([card["id"] for card in exact], ["forest-749"])
+        self.assertEqual(sets, {"tst", "alt"})
+        self.assertEqual(multiface, set())
+        self.assertEqual(multiface_aliases, {})
+
+        split_entry = {
+            "id": "split-1",
+            "name": "Fire // Ice",
+            "set": "TST",
+            "collector_number": "999",
+        }
+        split_indexes = self.eng.build_local_catalog_indexes([split_entry])
+        self.assertEqual(split_indexes[5]["fire"], "Fire // Ice")
+        self.assertEqual(split_indexes[5]["ice"], "Fire // Ice")
+
+    def test_vectorized_printing_scores_match_best_scalar_inset_distance(self):
+        class FakeHash:
+            def __init__(self, value):
+                self.value = value
+
+            def __str__(self):
+                return f"{self.value:016x}"
+
+            def __sub__(self, other):
+                return (self.value ^ other.value).bit_count()
+
+        scans = [FakeHash(0x10), FakeHash(0x18), FakeHash(0x1F)]
+        cards = [
+            {"id": "best", "hash": FakeHash(0x11), "_hash_int": 0x11},
+            {"id": "weaker", "hash": FakeHash(0xFF), "_hash_int": 0xFF},
+        ]
+        scores = self.eng.score_printing_candidates(scans, cards)
+        expected = {
+            card["id"]: min(
+                (scan.value ^ card["_hash_int"]).bit_count() for scan in scans
+            )
+            for card in cards
+        }
+        self.assertEqual(scores, expected)
+
+    def test_camera_backend_order_prefers_native_windows_capture_apis(self):
+        with patch.object(self.eng.platform, "system", return_value="Windows"):
+            backends = self.eng.camera_backend_candidates()
+        self.assertEqual(
+            backends,
+            [
+                self.eng.cv2.CAP_DSHOW,
+                self.eng.cv2.CAP_MSMF,
+                self.eng.cv2.CAP_ANY,
+            ],
+        )
+
+    def test_camera_probe_selects_first_backend_that_delivers_a_frame(self):
+        attempts = []
+        engine = self.eng
+
+        class FakeCapture:
+            def __init__(self, source, backend):
+                self.source = source
+                self.backend = backend
+                attempts.append(backend)
+
+            def isOpened(self):
+                return self.backend == engine.cv2.CAP_MSMF
+
+            def read(self):
+                return True, engine.np.zeros((4, 4, 3), dtype=engine.np.uint8)
+
+            def getBackendName(self):
+                return "Media Foundation"
+
+            def release(self):
+                pass
+
+        with (
+            patch.object(self.eng.platform, "system", return_value="Windows"),
+            patch.object(self.eng.cv2, "VideoCapture", side_effect=FakeCapture),
+        ):
+            backend_name = self.eng.probe_camera_source(2)
+
+        self.assertEqual(backend_name, "Media Foundation")
+        self.assertEqual(
+            attempts,
+            [self.eng.cv2.CAP_DSHOW, self.eng.cv2.CAP_MSMF],
+        )
+        self.assertEqual(
+            self.eng.CAMERA_BACKEND_OVERRIDES["2"], self.eng.cv2.CAP_MSMF
+        )
+
+    def test_open_camera_reuses_the_backend_that_successfully_probed(self):
+        attempts = []
+        engine = self.eng
+
+        class FakeCapture:
+            def __init__(self, source, backend):
+                attempts.append((source, backend))
+                self.backend = backend
+
+            def isOpened(self):
+                return self.backend == engine.cv2.CAP_MSMF
+
+            def release(self):
+                pass
+
+        self.eng.CAMERA_BACKEND_OVERRIDES["3"] = self.eng.cv2.CAP_MSMF
+        with (
+            patch.object(self.eng.platform, "system", return_value="Windows"),
+            patch.object(self.eng.cv2, "VideoCapture", side_effect=FakeCapture),
+        ):
+            capture = self.eng.open_camera("3")
+
+        self.assertEqual(capture.backend, self.eng.cv2.CAP_MSMF)
+        self.assertEqual(attempts[0], (3, self.eng.cv2.CAP_MSMF))
+
+    def test_windows_data_directory_defaults_to_local_app_data(self):
+        with (
+            patch.object(self.eng.os, "name", "nt"),
+            patch.dict(self.eng.os.environ, {"LOCALAPPDATA": "C:\\Users\\Alice\\AppData\\Local"}),
+        ):
+            expected = self.eng.os.path.join(
+                "C:\\Users\\Alice\\AppData\\Local", "CardScanner"
+            )
+            self.assertEqual(self.eng._default_scanner_data_dir(), expected)
+
     def test_queued_validation_rejection_is_preserved_and_does_not_block_queue(self):
         payload = {"name": "Sol Ring", "is_vending": True}
         queued = {"server_url": self.eng.SERVER_URL, "account_username": "alice", "payload": payload}

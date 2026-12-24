@@ -280,13 +280,55 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
 
         response = self.post_update(item_id, "finish", "etched")
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
-        self.assertEqual(self.fetch_inventory(item_id)["finish"], "foil")
+        self.assertEqual(self.fetch_inventory(item_id)["finish"], "etched")
 
         response = self.post_update(item_id, "location", "Deck Alpha")
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         row = self.fetch_inventory(item_id)
         self.assertEqual(row["location"], "Deck Alpha")
         self.assertIsNone(row["deck_id"])
+
+    def test_changing_finish_merges_quantity_into_matching_stack(self):
+        normal_id = self.add_inventory(finish="normal", quantity=3)
+        foil_id = self.add_inventory(finish="foil", quantity=2)
+        conn = connect_app_database(expected_database="cardscanner_dev")
+        try:
+            conn.execute(
+                "UPDATE app.inventory SET scryfall_id = ? WHERE id IN (?, ?)",
+                ("finish-edit-merge-printing", normal_id, foil_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        response = self.post_update(foil_id, "finish", "normal")
+
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertIsNone(self.fetch_inventory(foil_id))
+        merged = self.fetch_inventory(normal_id)
+        self.assertEqual(merged["quantity"], 5)
+        self.assertEqual(merged["finish"], "normal")
+
+    def test_finish_edit_keeps_vending_and_non_vending_stacks_separate(self):
+        normal_id = self.add_inventory(finish="normal", quantity=3, for_vending=False)
+        foil_id = self.add_inventory(finish="foil", quantity=2, for_vending=True)
+        conn = connect_app_database(expected_database="cardscanner_dev")
+        try:
+            conn.execute(
+                "UPDATE app.inventory SET scryfall_id = ? WHERE id IN (?, ?)",
+                ("finish-edit-vending-bucket", normal_id, foil_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        response = self.post_update(foil_id, "finish", "normal")
+
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        normal = self.fetch_inventory(normal_id)
+        foil = self.fetch_inventory(foil_id)
+        self.assertEqual((normal["quantity"], normal["finish"], normal["for_vending"]), (3, "normal", False))
+        self.assertEqual((foil["quantity"], foil["finish"], foil["for_vending"]), (2, "normal", True))
 
     def test_personal_collection_owner_can_edit_own_cards(self):
         own_item_id = self.add_inventory(

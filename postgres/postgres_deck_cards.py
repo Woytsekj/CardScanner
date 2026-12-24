@@ -356,9 +356,49 @@ def edit_deck_card(
 
 
 def delete_deck_card(conn, deck_id: int, card_id: int) -> dict:
-    """Delete one MTG deck requirement. Caller owns commit/rollback."""
+    """Delete one requirement and return its assigned physical copies to the free pool."""
     if not _lock_mtg_deck(conn, deck_id):
         return {"status": "deck_not_found"}
+
+    # Use the same printing/name/finish matching rules as deck comparison.
+    # Restrict row locks to inventory already assigned to this deck so unrelated
+    # collections and other decks are never changed.
+    from postgres.postgres_deck_lifecycle import (
+        _deck_card_rows,
+        _inventory_matches,
+        _inventory_rows,
+    )
+
+    requirements = _deck_card_rows(conn, deck_id, lock=True)
+    requirement = next(
+        (row for row in requirements if int(row["id"]) == int(card_id)),
+        None,
+    )
+    if requirement is None:
+        return {"status": "card_not_found"}
+
+    assigned_inventory = _inventory_rows(conn, deck_id=deck_id, lock=True)
+    released_rows = [
+        row for row in assigned_inventory
+        if _inventory_matches(requirement, row, fuzzy=False)
+    ]
+    released_ids = [int(row["id"]) for row in released_rows]
+    released_quantity = sum(
+        max(0, int(row.get("quantity") or 0)) for row in released_rows
+    )
+
+    if released_ids:
+        marks = ", ".join("?" for _ in released_ids)
+        conn.execute(
+            f"""
+            UPDATE app.inventory
+            SET deck_id = NULL
+            WHERE game_id = 'mtg'
+              AND deck_id = ?
+              AND id IN ({marks})
+            """,
+            (deck_id, *released_ids),
+        )
 
     deleted = conn.execute(
         """
@@ -372,7 +412,7 @@ def delete_deck_card(conn, deck_id: int, card_id: int) -> dict:
     ).fetchone()
 
     if not deleted:
-        return {"status": "card_not_found"}
+        raise RuntimeError("Deck requirement changed while it was being removed.")
 
     conn.execute(
         """
@@ -383,4 +423,8 @@ def delete_deck_card(conn, deck_id: int, card_id: int) -> dict:
         (deck_id,),
     )
 
-    return {"status": "deleted"}
+    return {
+        "status": "deleted",
+        "released_quantity": released_quantity,
+        "released_rows": len(released_ids),
+    }

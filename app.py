@@ -273,8 +273,22 @@ def enable_inventory_wal(conn: sqlite3.Connection) -> None:
 
 
 def normalize_finish(value: Any) -> str:
+    """Normalize a physical finish without collapsing etched into ordinary foil."""
     value = str(value or "normal").strip().lower().replace("_", " ").replace("-", " ")
-    return "foil" if value in {"foil", "etched", "foil etched", "etched foil", "traditional foil", "surge foil", "galaxy foil", "textured foil", "glossy foil"} else "normal"
+    value = " ".join(value.split())
+    if value in {"etched", "foil etched", "etched foil"}:
+        return "etched"
+    if value in {
+        "foil", "traditional foil", "surge foil", "galaxy foil",
+        "textured foil", "glossy foil",
+    }:
+        return "foil"
+    return "normal"
+
+
+def finish_count_bucket(value: Any) -> str:
+    """Return the legacy two-bucket summary category while retaining row finish."""
+    return "normal" if normalize_finish(value) == "normal" else "foil"
 
 
 def _import_foil_flag(value: Any) -> bool | None:
@@ -457,7 +471,8 @@ def _ensure_people_and_auth(conn: sqlite3.Connection) -> None:
         active INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         last_login_at TEXT,
-        person_id INTEGER REFERENCES people(id) ON DELETE SET NULL
+        person_id INTEGER REFERENCES people(id) ON DELETE SET NULL,
+        scanner_vending_default INTEGER NOT NULL DEFAULT 1
     )""")
     for ddl in (
         "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'",
@@ -474,6 +489,7 @@ def _ensure_people_and_auth(conn: sqlite3.Connection) -> None:
         "ALTER TABLE users ADD COLUMN mfa_last_counter INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE users ADD COLUMN mfa_enabled_at TEXT",
         "ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE users ADD COLUMN scanner_vending_default INTEGER NOT NULL DEFAULT 1",
     ):
         try: c.execute(ddl)
         except sqlite3.OperationalError: pass
@@ -757,6 +773,7 @@ def _load_current_user(username: str) -> sqlite3.Row | None:
                            u.is_superadmin, u.active, u.created_at,
                            u.last_login_at, u.person_id, u.manager_username,
                            u.mfa_enabled, u.session_version,
+                           u.scanner_vending_default,
                            p.name AS person_name, p.is_public AS collection_is_public
                     FROM users u
                     LEFT JOIN people p ON p.id = u.person_id
@@ -1003,7 +1020,7 @@ def _account_snapshot(username: str) -> dict | None:
         row = conn.execute(
             f"""SELECT u.username, u.active, u.role, u.is_admin, u.is_superadmin,
                        u.manager_username, u.person_id, u.password_hash, u.mfa_enabled,
-                       u.mfa_recovery, u.session_version, p.is_public
+                       u.mfa_recovery, u.session_version, u.scanner_vending_default, p.is_public
                 FROM {users} u LEFT JOIN {people} p ON p.id = u.person_id
                 WHERE lower(u.username) = lower(?)""",
             (username,),
@@ -1022,6 +1039,7 @@ def _account_snapshot(username: str) -> dict | None:
         "mfa": bool(row["mfa_enabled"]),
         "recovery": _account_state_fingerprint(row["mfa_recovery"]),
         "sv": _row_int(row, "session_version", 1),
+        "scanner_vending_default": bool(row["scanner_vending_default"]),
         "public": None if row["is_public"] is None else bool(row["is_public"]),
     }
 
@@ -1116,6 +1134,16 @@ def _d_visibility(b, a, ctx):
     return [("collection_visibility_change", "failure", {"reason": "no change"})]
 
 
+def _d_scanner_vending_default(b, a, ctx):
+    if b and a and b["scanner_vending_default"] != a["scanner_vending_default"]:
+        return [(
+            "scanner_vending_default_changed",
+            "success",
+            {"enabled": a["scanner_vending_default"]},
+        )]
+    return [("scanner_vending_default_change", "failure", {"reason": "no change"})]
+
+
 def _audit_subject(kind: str, kwargs: dict) -> str:
     if kind == "route":
         return str(kwargs.get("username") or "")
@@ -1145,6 +1173,7 @@ AUDIT_ACTIONS = {
     "password_change": ("self", _d_pw_change),
     "sessions_revoke": ("self", _d_sessions),
     "visibility": ("self", _d_visibility),
+    "scanner_vending_default": ("self", _d_scanner_vending_default),
 }
 
 
@@ -1703,6 +1732,7 @@ def security_gate():
             "change_user_role": "POST",
             "delete_user": "POST",
             "set_collection_visibility": "POST",
+            "set_scanner_vending_default": "POST",
             "account_mfa_enable": "POST",
             "account_mfa_disable": "POST",
             "account_mfa_recovery_codes": "POST",
@@ -2186,7 +2216,8 @@ def card_value(item: dict[str, Any], prices: dict[str, dict[str, Any]]) -> tuple
     foil = current.get("foil")
     scanned = to_float(item.get("scanned_price"))
     finish = normalize_finish(item.get("finish"))
-    unit = foil if finish == "foil" else normal
+    # Use the exact finish price when it exists; etched must not borrow generic foil.
+    unit = current.get(finish)
     if unit is None:
         unit = scanned
     unit = to_float(unit, scanned)
@@ -2539,7 +2570,7 @@ def inventory_summary(
     grand_total = 0.0
     for row in rows:
         item = dict(row)
-        finish = normalize_finish(item.get("finish"))
+        finish = finish_count_bucket(item.get("finish"))
         quantity = parse_qty(item.get("quantity"))
         _, _, unit_value = card_value(item, prices)
         row_value = unit_value * quantity
@@ -2617,7 +2648,10 @@ def _calculate_price_trend(
     finish: str,
 ) -> tuple[str, float | None]:
     """Compare the latest two values for a finish; changes under 1% are flat."""
-    key = "foil_price" if normalize_finish(finish) == "foil" else "normal_price"
+    normalized = normalize_finish(finish)
+    if normalized == "etched":
+        return "unknown", None
+    key = "foil_price" if normalized == "foil" else "normal_price"
     if len(history) < 2:
         return "unknown", None
 
@@ -2706,7 +2740,12 @@ def inventory_rows(
             price_sort_join = f"LEFT JOIN inventory_price_sort ips ON ips.tcgplayer_id = {joined_tcg_id}"
             finish_expr = "IFNULL(NULLIF(i.finish, ''), 'normal')"
             quantity_expr = "CASE WHEN i.quantity IS NULL OR CAST(i.quantity AS INTEGER) < 1 THEN 1 ELSE CAST(i.quantity AS INTEGER) END"
-            unit_price_expr = f"CASE WHEN {finish_expr} = 'foil' THEN COALESCE(ips.foil_price, CAST(i.price AS REAL), 0) ELSE COALESCE(ips.normal_price, CAST(i.price AS REAL), 0) END"
+            unit_price_expr = (
+                f"CASE WHEN {finish_expr} = 'foil' "
+                "THEN COALESCE(ips.foil_price, CAST(i.price AS REAL), 0) "
+                f"WHEN {finish_expr} = 'etched' THEN COALESCE(CAST(i.price AS REAL), 0) "
+                "ELSE COALESCE(ips.normal_price, CAST(i.price AS REAL), 0) END"
+            )
             if sort_key == "normal":
                 sql_sort = "COALESCE(ips.normal_price, 0)"
             elif sort_key == "foil":
@@ -2796,8 +2835,8 @@ def inventory_rows(
         owner = r["owner"] or "Me"
         finish = normalize_finish(r["finish"])
         qty = int(r["qty"] or 0)
-        owner_finish.setdefault((sid, owner), {"normal": 0, "foil": 0})[finish] += qty
-        card_finish.setdefault(sid, {"normal": 0, "foil": 0})[finish] += qty
+        owner_finish.setdefault((sid, owner), {"normal": 0, "foil": 0, "etched": 0})[finish] += qty
+        card_finish.setdefault(sid, {"normal": 0, "foil": 0, "etched": 0})[finish] += qty
 
     inventory: list[dict[str, Any]] = []
     owner_totals: dict[str, float] = {}
@@ -2843,10 +2882,11 @@ def inventory_rows(
         item["owner_foil_qty"] = counts["foil"]
         item["card_normal_qty"] = card_counts["normal"]
         item["card_foil_qty"] = card_counts["foil"]
+        summary_finish = finish_count_bucket(item["finish"])
         owner_counts.setdefault(owner, {"normal": 0, "foil": 0})
-        owner_counts[owner][item["finish"]] += item["quantity"]
+        owner_counts[owner][summary_finish] += item["quantity"]
 
-        finish_totals[item["finish"]] += item["quantity"]
+        finish_totals[summary_finish] += item["quantity"]
         grand_total += item["calculated_total_value"]
         inventory.append(item)
 
@@ -2871,7 +2911,7 @@ def inventory_rows(
 
         for item in inventory:
             owner = str(item.get("owner") or "Me")
-            finish = item["finish"]
+            finish = finish_count_bucket(item["finish"])
             quantity = int(item["quantity"] or 0)
             value = float(item["calculated_total_value"] or 0.0)
 
@@ -4025,7 +4065,7 @@ def _mfa_recovery_left(user) -> int:
 @app.get("/preferences")
 @login_required
 def preferences_page():
-    """Show account and browser-local display preferences."""
+    """Show account, scanner, and browser-local display preferences."""
     user = current_user()
     mfa_state = mfa_load(str(user["username"])) if _mfa_flag(user) else None
     recovery_raw = str(mfa_state["recovery_raw"] or "").strip() if mfa_state else ""
@@ -4038,12 +4078,56 @@ def preferences_page():
         "preferences.html",
         postgres_mode=(DATABASE_BACKEND == "postgres"),
         collection_is_public=bool(user["collection_is_public"]),
+        scanner_vending_default=bool(user["scanner_vending_default"]),
         mfa_enabled=_mfa_flag(user),
         mfa_required=mfa_required_for(user),
         mfa_recovery_left=_mfa_recovery_left(user),
         mfa_recovery_needs_rotation=recovery_needs_rotation,
         message=request.args.get("message", ""),
     )
+
+
+@app.post("/account/scanner-vending-default")
+@login_required
+@audited("scanner_vending_default")
+def set_scanner_vending_default():
+    """Update only the signed-in account's default vending mark."""
+    user = current_user()
+    if not user:
+        return redirect(url_for("preferences_page", message="Please sign in again."))
+
+    enabled = request.form.get("scanner_vending_default") == "1"
+    if DATABASE_BACKEND == "postgres":
+        from postgres.postgres_app_db import connect_app_database
+
+        conn = connect_app_database()
+        try:
+            conn.execute(
+                "UPDATE app.users SET scanner_vending_default = ? WHERE lower(username) = lower(?)",
+                (enabled, str(user["username"])),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    else:
+        conn = connect_inventory()
+        try:
+            ensure_people_and_auth(conn)
+            conn.execute(
+                "UPDATE users SET scanner_vending_default = ? WHERE username = ?",
+                (1 if enabled else 0, str(user["username"])),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    g._current_user = None
+    message = (
+        "New desktop scans will be marked for vending by default."
+        if enabled else
+        "New desktop scans will not be marked for vending by default."
+    )
+    return redirect(url_for("preferences_page", message=message))
 
 
 @app.post("/account/collection-visibility")
@@ -4124,7 +4208,7 @@ def analytics_page():
                 row = dict(source)
                 if row.get("person_id") is None or int(row["person_id"]) != person_id:
                     continue
-                finish = normalize_finish(row.get("finish"))
+                finish = finish_count_bucket(row.get("finish"))
                 quantity = parse_qty(row.get("quantity"))
                 personal_total += card_value(row, prices)[2] * quantity
                 personal_counts[finish] += quantity
@@ -6169,6 +6253,88 @@ def update_inventory():
             if value and row["deck_id"] is not None:
                 return jsonify({"success": False, "error": "Cards assigned to a deck cannot be marked for vending. Unassign them first."}), 400
             updated = conn.execute("UPDATE inventory SET for_vending=? WHERE id=?", (value, item_id)).rowcount
+        elif field == "finish":
+            # Serialize the read/merge/delete sequence so another edit or scan
+            # cannot create a duplicate stack between our lookup and update.
+            conn.execute("BEGIN IMMEDIATE")
+            source = conn.execute(
+                """
+                SELECT id, scryfall_id, name, set_code, collector_number, owner,
+                       quantity, finish, location, deck_id, for_vending
+                FROM inventory
+                WHERE id = ?
+                """,
+                (item_id,),
+            ).fetchone()
+            if not source:
+                updated = 0
+            elif normalize_finish(source["finish"]) == value:
+                updated = conn.execute(
+                    "UPDATE inventory SET finish=? WHERE id=?",
+                    (value, item_id),
+                ).rowcount
+            else:
+                source_scryfall_id = str(source["scryfall_id"] or "").strip()
+                if source_scryfall_id:
+                    printing_match = "scryfall_id = ?"
+                    printing_args = [source_scryfall_id]
+                else:
+                    # Older/manual rows without a Scryfall ID can still merge
+                    # when their exact name + set + collector number match.
+                    printing_match = """
+                        COALESCE(TRIM(scryfall_id), '') = ''
+                        AND LOWER(TRIM(name)) = LOWER(TRIM(?))
+                        AND LOWER(TRIM(COALESCE(set_code, ''))) = LOWER(TRIM(COALESCE(?, '')))
+                        AND LOWER(TRIM(COALESCE(collector_number, ''))) = LOWER(TRIM(COALESCE(?, '')))
+                    """
+                    printing_args = [
+                        source["name"],
+                        source["set_code"] or "",
+                        source["collector_number"] or "",
+                    ]
+
+                matching_rows = conn.execute(
+                    f"""
+                    SELECT id, quantity
+                    FROM inventory
+                    WHERE id <> ?
+                      AND {printing_match}
+                      AND LOWER(TRIM(COALESCE(owner, 'Me'))) = LOWER(TRIM(COALESCE(?, 'Me')))
+                      AND LOWER(COALESCE(NULLIF(TRIM(finish), ''), 'normal')) = ?
+                      AND LOWER(TRIM(COALESCE(location, 'Free'))) = LOWER(TRIM(COALESCE(?, 'Free')))
+                      AND deck_id IS ?
+                      AND COALESCE(for_vending, 0) = ?
+                    ORDER BY id
+                    """,
+                    (
+                        item_id,
+                        *printing_args,
+                        source["owner"],
+                        value,
+                        source["location"],
+                        source["deck_id"],
+                        int(bool(source["for_vending"])),
+                    ),
+                ).fetchall()
+
+                if matching_rows:
+                    # Keep the oldest matching destination row and fold every
+                    # duplicate target row plus the edited row into its quantity.
+                    destination_id = int(matching_rows[0]["id"])
+                    total_quantity = int(source["quantity"] or 0) + sum(
+                        int(match["quantity"] or 0) for match in matching_rows
+                    )
+                    updated = conn.execute(
+                        "UPDATE inventory SET quantity=? WHERE id=?",
+                        (total_quantity, destination_id),
+                    ).rowcount
+                    for duplicate in [item_id, *(int(match["id"]) for match in matching_rows[1:])]:
+                        conn.execute("DELETE FROM inventory WHERE id=?", (duplicate,))
+                else:
+                    updated = conn.execute(
+                        "UPDATE inventory SET finish=? WHERE id=?",
+                        (value, item_id),
+                    ).rowcount
         else:
             updated = conn.execute(f"UPDATE inventory SET {field}=? WHERE id=?", (value, item_id)).rowcount
         conn.commit()
@@ -6555,13 +6721,18 @@ def import_csv():
             return jsonify({"success": False, "error": "Your account is not linked to an active collection."}), 403
 
     def manabox_finish(row: dict[str, Any]) -> str:
-        # ManaBox exports a dedicated Foil boolean. It must override a generic
-        # Finish/Printing column when both are present (including explicit false).
+        # Keep an explicit Etched label; the boolean column only distinguishes
+        # the broader normal-versus-foil family.
+        finish_value = get(row, "finish", "printing", "treatment", default="normal")
+        normalized_finish = normalize_finish(finish_value)
+        if normalized_finish == "etched":
+            return "etched"
+        # ManaBox's dedicated Foil boolean overrides generic Finish values,
+        # including explicit false for ordinary normal/foil rows.
         foil_flag = _import_foil_flag(get(row, "foil", "is foil", "is_foil", "isFoil"))
         if foil_flag is not None:
             return "foil" if foil_flag else "normal"
-        finish_value = get(row, "finish", "printing", "treatment", default="normal")
-        return normalize_finish(finish_value)
+        return normalized_finish
 
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_app_db import connect_app_database
@@ -6711,7 +6882,7 @@ def export_manabox_csv():
             item.get("name") or "",
             str(item.get("set_code") or "").lower(),
             item.get("collector_number") or "",
-            "foil" if normalize_finish(item.get("finish")) == "foil" else "normal",
+            "normal" if normalize_finish(item.get("finish")) == "normal" else "foil",
             str(item.get("rarity") or "").lower(),
             item.get("quantity") or 1,
             item.get("scryfall_id") or "",
@@ -6977,6 +7148,7 @@ def api_scanner_mobile_options():
             owner = people[0]["name"] if people else None
             locations = _scanner_location_options(conn, owner)
         return jsonify({"success": True, "people": people, "locations": locations, "storage_locations": locations,
+                        "scanner_vending_default": bool(user["scanner_vending_default"]),
                         "account": {"id": str(user["username"]), "name": str(user["username"])}})
     finally:
         conn.close()
@@ -9673,19 +9845,84 @@ def delete_deck_card(deck_id:int, card_id:int):
 
         if result["status"] == "deck_not_found":
             return redirect(url_for("decks_page", message="Deck not found."))
-        message = (
-            "Removed card from deck."
-            if result["status"] == "deleted"
-            else "Deck card not found."
-        )
+        if result["status"] == "deleted":
+            released_quantity = int(result.get("released_quantity") or 0)
+            message = "Removed card from deck."
+            if released_quantity:
+                message += f" Returned {released_quantity} matching inventory copies to your free pool."
+        else:
+            message = "Deck card not found."
         return redirect(url_for("deck_view", deck_id=deck_id, message=message))
 
-    conn=connect_inventory()
-    cur=conn.execute("DELETE FROM deck_cards WHERE id=? AND deck_id=?",(card_id,deck_id))
-    if cur.rowcount:
-        conn.execute("UPDATE decklists SET updated_at=? WHERE id=?",(datetime.now(timezone.utc).isoformat(),deck_id))
-    conn.commit(); conn.close()
-    return redirect(url_for("deck_view",deck_id=deck_id,message=("Removed card from deck." if cur.rowcount else "Deck card not found.")))
+    conn = connect_inventory()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        requirement = conn.execute(
+            """
+            SELECT
+                dc.id, dc.name, dc.scryfall_id, dc.finish,
+                COALESCE(dc.any_printing, 0) AS any_printing,
+                cm.oracle_id AS card_oracle_id
+            FROM deck_cards AS dc
+            LEFT JOIN card_metadata AS cm
+              ON cm.scryfall_id = dc.scryfall_id
+            WHERE dc.id = ? AND dc.deck_id = ?
+            """,
+            (card_id, deck_id),
+        ).fetchone()
+        if requirement is None:
+            conn.rollback()
+            return redirect(url_for("deck_view", deck_id=deck_id, message="Deck card not found."))
+
+        assigned = conn.execute(
+            """
+            SELECT
+                i.id, i.name, i.scryfall_id, i.finish, i.quantity,
+                i.owner, i.location, cm.oracle_id
+            FROM inventory AS i
+            LEFT JOIN card_metadata AS cm
+              ON cm.scryfall_id = i.scryfall_id
+            WHERE i.deck_id = ?
+            ORDER BY i.id
+            """,
+            (deck_id,),
+        ).fetchall()
+        released_rows = [
+            row for row in assigned
+            if _deck_inventory_matches(requirement, row, fuzzy=False)
+        ]
+        released_ids = [int(row["id"]) for row in released_rows]
+        released_quantity = sum(
+            max(0, int(row["quantity"] or 0)) for row in released_rows
+        )
+        if released_ids:
+            marks = ",".join("?" for _ in released_ids)
+            conn.execute(
+                f"UPDATE inventory SET deck_id=NULL WHERE deck_id=? AND id IN ({marks})",
+                (deck_id, *released_ids),
+            )
+
+        deleted = conn.execute(
+            "DELETE FROM deck_cards WHERE id=? AND deck_id=?",
+            (card_id, deck_id),
+        )
+        if deleted.rowcount:
+            conn.execute(
+                "UPDATE decklists SET updated_at=? WHERE id=?",
+                (datetime.now(timezone.utc).isoformat(), deck_id),
+            )
+        conn.commit()
+        message = "Removed card from deck."
+        if deleted.rowcount and released_quantity:
+            message += f" Returned {released_quantity} matching inventory copies to your free pool."
+        elif not deleted.rowcount:
+            message = "Deck card not found."
+        return redirect(url_for("deck_view", deck_id=deck_id, message=message))
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 

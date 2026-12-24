@@ -3,11 +3,11 @@
 <meta charset="utf-8">
 <meta name="csrf-token" content="{{ csrf_token }}"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ deck.name }} · MTG Scanner Inventory</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.27.0') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.28.0') }}">
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
 <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
 <script src="{{ url_for('static', filename='price-history.js', v='39.27.0') }}" defer></script>
-<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.26.0') }}" defer></script>
+<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.28.0') }}" defer></script>
 </head><body>
 {% set page_title = deck.name %}
 {% set page_subtitle = (deck.format or 'Format not set') ~ ' · ' ~ deck.source|capitalize ~ ' · Deck for ' ~ (deck.person_name or selected_owner or 'Unassigned') %}
@@ -103,13 +103,29 @@
   <summary><span class="deck-accordion-title">Add a card</span><span class="deck-accordion-hint">Add a new entry without opening a second decklist</span></summary>
   <form id="addDeckCardForm" method="post" action="{{ url_for('add_deck_card', deck_id=deck.id) }}" class="deck-add-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input name="name" placeholder="Card name" required aria-label="Card name">
+    <div class="deck-add-catalog-picker">
+      <label>Search card catalog
+        <div class="search-inline catalog-search-box">
+          <input id="deckCatalogSearch" type="search" placeholder="Card name, set code, or collector number" autocomplete="off">
+          <button class="button secondary" type="button" id="deckCatalogSearchButton">Search</button>
+        </div>
+      </label>
+      <div id="deckCatalogStatus" class="status" role="status" aria-live="polite">Search for a card, then select the exact printing.</div>
+      <div id="deckCatalogResults" class="catalog-results" aria-label="Card printing search results"></div>
+      <div class="manual-preview deck-add-printing-preview">
+        <img id="deckCatalogPreview" src="" alt="" hidden>
+        <span id="deckCatalogPreviewText">Selected printing preview will appear here.</span>
+      </div>
+    </div>
+    <input type="hidden" name="scryfall_id">
+    <input type="hidden" name="tcgplayer_id">
+    <input name="name" id="deckAddCardName" placeholder="Card name" required aria-label="Card name">
     <input class="small-number" type="number" name="quantity" min="1" value="1" aria-label="Quantity">
-    <input class="small-text" name="set_code" placeholder="Set" maxlength="20" aria-label="Set code">
-    <input class="small-text" name="collector_number" placeholder="Collector #" maxlength="30" aria-label="Collector number">
+    <input class="small-text" name="set_code" id="deckAddSetCode" placeholder="Set" maxlength="20" aria-label="Set code">
+    <input class="small-text" name="collector_number" id="deckAddCollectorNumber" placeholder="Collector #" maxlength="30" aria-label="Collector number">
     <input class="small-text" name="category" value="Mainboard" placeholder="Category" maxlength="100" aria-label="Category">
     <input class="small-text" name="role_tags" placeholder="Role tags (Ramp, Draw)" aria-label="Role tags">
-    <select name="finish" aria-label="Finish"><option value="normal">Normal</option><option value="foil">Foil</option></select>
+    <select name="finish" aria-label="Finish"><option value="normal">Normal</option><option value="foil">Foil</option><option value="etched">Etched Foil</option></select>
     <button class="button" type="submit">Add to deck</button>
     <p class="subtle deck-basic-land-help">Basic lands are automatically treated as generic requirements and can match any owned artwork/printing.</p>
   </form>
@@ -143,14 +159,14 @@
         data-category="{{ item.category }}" data-required="{{ item.required }}"
         data-price="{{ item.price or '' }}"
         data-search="{{ (item.name ~ ' ' ~ item.category ~ ' ' ~ (item.set_code or '') ~ ' ' ~ (item.collector_number or '') ~ ' ' ~ (item.role_tags|join(' ')))|lower }}"
-        data-proxy-line="{{ item.required }} {{ item.name }}{% if item.set_code %} ({{ item.set_code }}){% endif %}{% if item.collector_number %} #{{ item.collector_number }}{% endif %}{% if item.finish == 'foil' %} [Foil]{% endif %}{% if item.scryfall_id %} [Scryfall: {{ item.scryfall_id }}]{% endif %}">
+        data-proxy-line="{{ item.required }} {{ item.name }}{% if item.set_code %} ({{ item.set_code }}){% endif %}{% if item.collector_number %} #{{ item.collector_number }}{% endif %}{% if item.finish == 'foil' %} [Foil]{% elif item.finish == 'etched' %} [Etched Foil]{% endif %}{% if item.scryfall_id %} [Scryfall: {{ item.scryfall_id }}]{% endif %}">
         <label class="deck-card-select" title="Select {{ item.name }}"><input type="checkbox" value="{{ item.id }}" data-deck-card-select aria-label="Select {{ item.name }}"><span>Select</span></label>
         <button type="button" class="deck-workspace-art deck-card-detail-trigger" data-card-details-open aria-label="View details for {{ item.name }}">
           {% if item.image_url %}<img src="{{ item.image_url }}" alt="{{ item.name }}" loading="lazy">{% else %}<span class="deck-card-art-placeholder">No artwork</span>{% endif %}
         </button>
         <div class="deck-workspace-card-copy">
           <button type="button" class="deck-workspace-card-name deck-card-detail-trigger" data-card-details-open>{{ item.name }}</button>
-          <div class="deck-workspace-card-meta">{{ item.required }} required · {{ item.category }} · {{ item.finish|capitalize }}</div>
+          <div class="deck-workspace-card-meta">{{ item.required }} required · {{ item.category }} · {% if item.finish == 'etched' %}Etched Foil{% else %}{{ item.finish|capitalize }}{% endif %}</div>
           <div class="deck-tag-list">{% for tag in item.role_tags %}<span class="deck-tag">{{ tag }}</span>{% endfor %}</div>
           {% if item.proxy_status == 'wanted' %}
           <div class="deck-workspace-card-status"><span class="deck-proxy-status wanted">To be proxied</span></div>
@@ -317,6 +333,113 @@
     if (selected.length !== 1) return;
     document.querySelector('[data-deck-edit][data-card-id="' + CSS.escape(selected[0].value) + '"]')?.click();
   });
+  const deckAddForm = document.getElementById('addDeckCardForm');
+  if (deckAddForm) {
+    const catalogSearch = document.getElementById('deckCatalogSearch');
+    const catalogSearchButton = document.getElementById('deckCatalogSearchButton');
+    const catalogStatus = document.getElementById('deckCatalogStatus');
+    const catalogResults = document.getElementById('deckCatalogResults');
+    const catalogPreview = document.getElementById('deckCatalogPreview');
+    const catalogPreviewText = document.getElementById('deckCatalogPreviewText');
+    const addFields = {
+      name: document.getElementById('deckAddCardName'),
+      set: document.getElementById('deckAddSetCode'),
+      collector: document.getElementById('deckAddCollectorNumber'),
+      scryfall: deckAddForm.elements.namedItem('scryfall_id'),
+      tcg: deckAddForm.elements.namedItem('tcgplayer_id')
+    };
+    let catalogRequest = 0;
+    const escapeCatalogHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+    }[char]));
+
+    function selectDeckPrinting(card, index) {
+      addFields.name.value = card.name || '';
+      addFields.set.value = card.set_code || '';
+      addFields.collector.value = card.collector_number || '';
+      addFields.scryfall.value = card.scryfall_id || '';
+      addFields.tcg.value = card.tcgplayer_id || '';
+      if (card.image_url) {
+        catalogPreview.src = card.image_url;
+        catalogPreview.alt = (card.name || 'Card') + ' · ' + (card.set_code || '') + ' #' + (card.collector_number || '');
+        catalogPreview.hidden = false;
+        catalogPreviewText.hidden = true;
+      } else {
+        catalogPreview.removeAttribute('src');
+        catalogPreview.hidden = true;
+        catalogPreviewText.hidden = false;
+      }
+      catalogStatus.textContent = 'Selected ' + (card.name || 'card') + ' · ' +
+        (card.set_code || 'unknown set') + ' #' + (card.collector_number || '—') +
+        '. Confirm the section, quantity, and finish before adding it.';
+      catalogResults.querySelectorAll('.catalog-result').forEach(button => {
+        const active = Number(button.dataset.index) === index;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    }
+
+    async function searchDeckCatalog() {
+      const term = catalogSearch.value.trim();
+      const requestId = ++catalogRequest;
+      if (!term) {
+        catalogStatus.textContent = 'Enter a card name, set code, or collector number.';
+        catalogResults.innerHTML = '';
+        return;
+      }
+      catalogStatus.textContent = 'Searching the card catalog…';
+      catalogResults.innerHTML = '';
+      try {
+        const response = await fetch('{{ url_for('catalog_search') }}?q=' + encodeURIComponent(term));
+        const payload = await response.json().catch(() => ({}));
+        if (requestId !== catalogRequest) return;
+        if (!response.ok || !payload.success) {
+          catalogStatus.textContent = payload.error || 'Card catalog search failed.';
+          return;
+        }
+        const cards = Array.isArray(payload.results) ? payload.results : [];
+        if (!cards.length) {
+          catalogStatus.textContent = 'No matching printings found.';
+          return;
+        }
+        catalogStatus.textContent = cards.length + ' matching printing(s). Select the exact printing for this deck.';
+        catalogResults.innerHTML = cards.map((card, index) =>
+          '<button type="button" class="catalog-result" data-index="' + index + '" aria-pressed="false">' +
+          (card.image_url
+            ? '<img src="' + escapeCatalogHtml(card.image_url) + '" alt="" loading="lazy">'
+            : '<div class="catalog-thumb-placeholder">—</div>') +
+          '<span><strong>' + escapeCatalogHtml(card.name) + '</strong><small>' +
+          escapeCatalogHtml((card.set_code || '—').toUpperCase()) + ' · #' +
+          escapeCatalogHtml(card.collector_number || '—') + ' · ' +
+          escapeCatalogHtml(card.rarity || '') + '</small></span></button>'
+        ).join('');
+        catalogResults.querySelectorAll('.catalog-result').forEach(button => {
+          button.addEventListener('click', () => {
+            const index = Number(button.dataset.index);
+            if (cards[index]) selectDeckPrinting(cards[index], index);
+          });
+        });
+      } catch (_) {
+        if (requestId === catalogRequest) {
+          catalogStatus.textContent = 'Could not reach the card catalog. Please try again.';
+        }
+      }
+    }
+    catalogSearchButton?.addEventListener('click', searchDeckCatalog);
+    catalogSearch?.addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        searchDeckCatalog();
+      }
+    });
+    addFields.name.addEventListener('input', () => {
+      addFields.scryfall.value = '';
+      addFields.tcg.value = '';
+      catalogPreview.removeAttribute('src');
+      catalogPreview.hidden = true;
+      catalogPreviewText.hidden = false;
+    });
+  }
   const copyButton = document.getElementById('copyProxyList');
   const copyStatus = document.getElementById('proxyCopyStatus');
   copyButton?.addEventListener('click', async () => {
@@ -369,12 +492,12 @@
             data-tcgplayer-id="{{ item.tcgplayer_id or '' }}" data-any-printing="{{ '1' if item.any_printing else '0' }}"
             data-proxy-status="{{ item.proxy_status or 'none' }}">Edit card</button>{% endif %}
         </div></div></td>
-        <td><div class="deck-tag-list">{% for tag in item.role_tags %}<span class="deck-tag">{{ tag }}</span>{% endfor %}</div></td><td><span class="finish-pill {{ item.finish }}">{{ item.finish|capitalize }}</span></td>
+        <td><div class="deck-tag-list">{% for tag in item.role_tags %}<span class="deck-tag">{{ tag }}</span>{% endfor %}</div></td><td><span class="finish-pill {{ item.finish }}">{% if item.finish == 'etched' %}Etched Foil{% else %}{{ item.finish|capitalize }}{% endif %}</span></td>
         <td>{{ item.required }}</td><td>{{ item.assigned }}</td><td>{{ item.free_available }}</td><td>{{ item.other_deck_available }}</td><td>{{ item.other_people_available }}</td><td>{% if item.missing %}<strong class="deck-missing-count">{{ item.missing }}</strong>{% else %}0{% endif %}</td>
         <td class="deck-sources-cell"><div class="deck-source-list">
         {% for source in item.sources %}<div class="deck-source-row source-{{ source.status }}"><div class="deck-source-copy"><span class="deck-source-badge">{{ source.status_label }}</span><strong>{{ source.quantity }} × {{ item.name }}</strong>
-          <span class="deck-source-meta">{{ source.owner }}{% if source.deck_name %} · {{ source.deck_name }}{% else %} · Free pool{% endif %} · {{ source.location }} · {{ source.finish|capitalize }} · {{ source.set_code or 'Unknown set' }} #{{ source.collector_number or '—' }}</span></div>
-          {% if deck_editable and source.can_move and not postgres_mode %}<form method="post" action="{{ url_for('move_inventory_to_deck', deck_id=deck.id) }}" class="deck-source-move-form"
+          <span class="deck-source-meta">{{ source.owner }}{% if source.deck_name %} · {{ source.deck_name }}{% else %} · Free pool{% endif %} · {{ source.location }} · {% if source.finish == 'etched' %}Etched Foil{% else %}{{ source.finish|capitalize }}{% endif %} · {{ source.set_code or 'Unknown set' }} #{{ source.collector_number or '—' }}</span></div>
+          {% if deck_editable and source.can_move %}<form method="post" action="{{ url_for('move_inventory_to_deck', deck_id=deck.id) }}" class="deck-source-move-form"
             data-confirm="{% if source.status == 'other-deck' %}Move {{ item.name }} from {{ source.deck_name }} into {{ deck.name }}? The copy will leave {{ source.deck_name }}, but its decklist requirement will remain and show the copy as blue.{% else %}Assign {{ item.name }} from the free pool to {{ deck.name }}?{% endif %}"
             onsubmit="return confirm('Move ' + this.elements.quantity.value + ' copy/copies? ' + this.dataset.confirm);">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="inventory_id" value="{{ source.inventory_id }}">
@@ -407,7 +530,7 @@
     <label>Collector #<input name="collector_number" maxlength="30"></label>
     <label>Category<input name="category" maxlength="100"></label>
     <label class="deck-edit-tags">Role tags<input name="role_tags" placeholder="Ramp, Draw"></label>
-    <label>Finish<select name="finish"><option value="normal">Normal</option><option value="foil">Foil</option></select></label>
+    <label>Finish<select name="finish"><option value="normal">Normal</option><option value="foil">Foil</option><option value="etched">Etched Foil</option></select></label>
     <label class="check-row"><input type="checkbox" name="any_printing" value="1"> Match any artwork/printing (generic basic-land requirement)</label>
     <label>Proxy status<select name="proxy_status"><option value="none">No proxy status</option><option value="wanted">Wanted</option><option value="proxied">Already proxied</option></select></label>
     <div class="deck-edit-actions">

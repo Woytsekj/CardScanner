@@ -80,6 +80,45 @@ class ScannerMobileApiTests(unittest.TestCase):
         conn.close()
         return person_id
 
+    def test_account_vending_default_preference_controls_desktop_scanner_options(self):
+        options_url = "/api/scanner/mobile/options"
+        initial_options = self.client.get(options_url, base_url="http://localhost")
+        self.assertEqual(initial_options.status_code, 200, initial_options.get_data(as_text=True))
+        self.assertTrue(initial_options.get_json()["scanner_vending_default"])
+
+        preferences = self.client.get("/preferences", base_url="http://localhost")
+        self.assertEqual(preferences.status_code, 200, preferences.get_data(as_text=True))
+        self.assertIn(
+            'name="scanner_vending_default" value="1" checked',
+            preferences.get_data(as_text=True),
+        )
+
+        # An unchecked HTML checkbox is omitted from the form; omission means off.
+        saved_off = self.client.post(
+            "/account/scanner-vending-default",
+            data={"csrf_token": self.csrf},
+            base_url="http://localhost",
+        )
+        self.assertEqual(saved_off.status_code, 302)
+        options_off = self.client.get(options_url, base_url="http://localhost")
+        self.assertEqual(options_off.status_code, 200, options_off.get_data(as_text=True))
+        self.assertFalse(options_off.get_json()["scanner_vending_default"])
+        preferences_off = self.client.get("/preferences", base_url="http://localhost")
+        self.assertNotIn(
+            'name="scanner_vending_default" value="1" checked',
+            preferences_off.get_data(as_text=True),
+        )
+
+        saved_on = self.client.post(
+            "/account/scanner-vending-default",
+            data={"csrf_token": self.csrf, "scanner_vending_default": "1"},
+            base_url="http://localhost",
+        )
+        self.assertEqual(saved_on.status_code, 302)
+        options_on = self.client.get(options_url, base_url="http://localhost")
+        self.assertEqual(options_on.status_code, 200, options_on.get_data(as_text=True))
+        self.assertTrue(options_on.get_json()["scanner_vending_default"])
+
     def test_mobile_options_scope_non_admin_to_linked_person(self):
         member_id = self.add_member()
         with self.client.session_transaction() as session:
@@ -684,6 +723,23 @@ class ScannerMobileApiTests(unittest.TestCase):
         response = self.client.get("/?view=list", base_url="http://localhost")
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:1000])
         self.assertIn('href="https://www.tcgplayer.com/product/123456"', response.get_data(as_text=True))
+
+    def test_scanner_tools_menu_links_linux_and_windows_desktop_downloads(self):
+        response = self.client.get("/", base_url="http://localhost")
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:1000])
+        html = response.get_data(as_text=True)
+        self.assertIn(
+            "releases/latest/download/CardScanner-Desktop-x86_64.AppImage",
+            html,
+        )
+        self.assertIn(
+            "releases/latest/download/CardScanner-Setup-x64.exe",
+            html,
+        )
+        self.assertIn(
+            "releases/latest/download/CardScanner-Lite-Setup-x64.exe",
+            html,
+        )
 
     def test_desktop_download_contains_only_client_bundle_files(self):
         from zipfile import ZipFile

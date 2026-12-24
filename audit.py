@@ -44,6 +44,8 @@ EVENT_TYPES = frozenset({
     "account_person_assigned", "person_assignment_change",
     # Collection security settings
     "collection_visibility_changed", "collection_visibility_change",
+    # Desktop scanner preferences
+    "scanner_vending_default_changed", "scanner_vending_default_change",
     # Housekeeping
     "audit_pruned",
 })
@@ -51,7 +53,7 @@ OUTCOMES = frozenset({"success", "failure", "denied"})
 DETAIL_KEYS = frozenset({
     "reason", "method", "old_role", "new_role", "old_manager", "new_manager",
     "old_person_id", "new_person_id", "new_username", "visibility",
-    "removed", "through_id", "cutoff", "role", "sessions_revoked", "attempt",
+    "removed", "through_id", "cutoff", "role", "sessions_revoked", "attempt", "enabled",
 })
 _SENSITIVE = re.compile(r"pass|secret|token|code|hash|cookie|authoriz|key|otp", re.I)
 # Control characters, DEL, C1, line/paragraph separators and bidi overrides.

@@ -162,8 +162,10 @@ class TwoStepLoginTests(unittest.TestCase):
         page = self.client.get("/login/mfa/setup").get_data(as_text=True)
         self.assertIn("<svg", page)
         key = re.search(r'class="mfa-key">([^<]+)<', page).group(1).replace(" ", "")
-        done = self.second_step("/login/mfa/setup", mfa.code_at(key))
+        enrollment_code = mfa.code_at(key)
+        done = self.second_step("/login/mfa/setup", enrollment_code)
         self.assertEqual(done.status_code, 200)
+        self.enrollment_code = enrollment_code
         codes = re.findall(r"<code>([A-Z0-9]{5}-[A-Z0-9]{5})</code>", done.get_data(as_text=True))
         self.assertEqual(len(codes), mfa.RECOVERY_CODE_COUNT)
         return key, codes
@@ -213,7 +215,10 @@ class TwoStepLoginTests(unittest.TestCase):
         other = app_module.app.test_client()
         self.password_step("boss", client=other)
         # The code from enrollment was just accepted, so it is spent.
-        replay = self.second_step("/login/mfa", mfa.code_at(secret), client=other)
+        # Replay the exact code already consumed during enrollment. Generating a
+        # new current-time code here could cross a 30-second TOTP boundary and
+        # accidentally test a fresh code instead of replay protection.
+        replay = self.second_step("/login/mfa", self.enrollment_code, client=other)
         self.assertTrue(replay.headers["Location"].endswith("/login/mfa"))
         self.assertFalse(self.logged_in(other))
 

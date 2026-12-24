@@ -86,7 +86,7 @@
   <div class="grid-card-body">
     <h3><button type="button" class="vendor-card-name-trigger" data-card-details-open>{{ item.name }}</button></h3>
     {% if item.alternate_names %}<div class="alternate-name">{{ item.alternate_names }}</div>{% endif %}
-    <div class="subtle">{{ item.set_code or '—' }} #{{ item.collector_number or '—' }} · {{ item.finish|capitalize }}</div>
+    <div class="subtle">{{ item.set_code or '—' }} #{{ item.collector_number or '—' }} · {% if item.finish == 'etched' %}Etched Foil{% else %}{{ item.finish|capitalize }}{% endif %}</div>
     <div class="subtle">Storage: {{ item.location or 'Free' }}</div>
     <div class="vending-price"><div class="vending-unit-price">${{ '%.2f'|format(item.calculated_unit_price) }}</div><span>each</span></div>
     <div class="vending-price-meta"><span>Row total</span><strong>${{ '%.2f'|format(item.calculated_total_value) }}</strong></div>

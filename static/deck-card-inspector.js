@@ -195,6 +195,29 @@
       const allocation = allocated
         ? '<span class="deck-inspector-source-allocation">' + allocated + ' copy/copies counted toward this deck</span>'
         : '';
+      const inventoryId = Number(source.inventory_id);
+      const moveUrl = panel.dataset.moveUrl || '';
+      const canMove = panel.dataset.deckEditable === '1'
+        && source.can_move === true
+        && Number.isSafeInteger(inventoryId)
+        && inventoryId > 0
+        && quantity > 0
+        && Boolean(moveUrl);
+      const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+      const csrfToken = csrfMeta ? csrfMeta.content : '';
+      const fuzzy = panel.dataset.fuzzy === '1' ? '1' : '0';
+      const moveLabel = source.status === 'other-deck' ? 'Move here' : 'Assign here';
+      const confirmation = source.status === 'other-deck'
+        ? 'Move this copy from ' + (source.deck_name || 'another deck') + ' into this deck?'
+        : 'Assign this free-pool copy to this deck?';
+      const moveForm = canMove
+        ? '<form method="post" action="' + escapeHtml(moveUrl) + '" class="deck-source-move-form deck-inspector-move-form" data-confirm="' + escapeHtml(confirmation) + '">' +
+          '<input type="hidden" name="csrf_token" value="' + escapeHtml(csrfToken) + '">' +
+          '<input type="hidden" name="inventory_id" value="' + inventoryId + '">' +
+          '<input type="hidden" name="fuzzy" value="' + fuzzy + '">' +
+          '<label class="deck-inspector-move-quantity">Copies<input class="deck-source-quantity" type="number" name="quantity" min="1" max="' + quantity + '" value="1" aria-label="Copies to move"></label>' +
+          '<button class="button secondary deck-source-action" type="submit">' + moveLabel + '</button></form>'
+        : '';
       return '<article class="deck-inspector-source-row source-' + escapeHtml(source.status || '') + '">' +
         '<div class="deck-inspector-source-row-heading"><strong>' + quantity + ' × ' +
         escapeHtml(title.textContent || 'Card') + '</strong><span class="deck-source-badge">' +
@@ -203,7 +226,7 @@
         '</span><span><strong>Deck:</strong> ' + deckName +
         '</span><span><strong>Storage:</strong> ' + location +
         '</span><span><strong>Printing:</strong> ' + escapeHtml(printing || 'Printing not recorded') +
-        '</span></div>' + allocation + '</article>';
+        '</span></div>' + allocation + moveForm + '</article>';
     }).join('');
   }
 
@@ -396,6 +419,16 @@
   closeImageZoomButton?.addEventListener('click', closeEnlargedArtwork);
   imageZoomDialog?.addEventListener('click', event => {
     if (event.target === imageZoomDialog) closeEnlargedArtwork();
+  });
+
+  sourceList?.addEventListener('submit', event => {
+    const form = event.target.closest('.deck-inspector-source-move-form');
+    if (!form) return;
+    const quantity = form.elements.namedItem('quantity')?.value || '1';
+    const confirmation = form.dataset.confirm || 'Move this inventory copy into the deck?';
+    if (!window.confirm('Move ' + quantity + ' copy/copies? ' + confirmation)) {
+      event.preventDefault();
+    }
   });
 
   sourcePanel?.addEventListener('click', event => {

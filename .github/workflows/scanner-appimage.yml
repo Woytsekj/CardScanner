@@ -36,27 +36,111 @@ jobs:
   build-appimage:
     name: Build Linux x86_64 AppImage
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 90
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install desktop packaging tools
+      - name: Install AppImage packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes fish desktop-file-utils librsvg2-bin
+          sudo apt-get install --yes appstream desktop-file-utils librsvg2-bin
 
-      - name: Validate launchers and desktop entry
+      - name: Validate AppImage launchers and desktop entry
         run: |
           bash -n scanner-client/appimage/AppRun
           bash -n scanner-client/appimage/build_appimage.sh
-          fish --no-config --no-execute scanner-client/start_scanner.fish
           desktop-file-validate scanner-client/appimage/cardscanner.desktop
+          appstreamcli validate scanner-client/appimage/io.github.woytsekj.cardscanner.metainfo.xml
+          test -f scanner-client/appimage/io.github.woytsekj.cardscanner.metainfo.xml
           python3 -m py_compile scanner-client/Scanner.py scanner-client/scanner_engine.py scanner-client/scanner_tracking.py scanner-client/camera_probe.py
 
-      - name: Build AppImage
-        run: bash scanner-client/appimage/build_appimage.sh
+      - name: Build standalone Linux runtime on the glibc 2.28 baseline
+        run: |
+          mkdir -p build/packaging/easyocr-models
+          docker run --rm --user 0:0 \
+            --volume "${GITHUB_WORKSPACE}:/work" \
+            --workdir /work \
+            quay.io/pypa/manylinux_2_28_x86_64 \
+            /bin/bash -lc '
+              set -eux
+              # Qt's Linux GUI runtime needs EGL/GL dispatch libraries. Install
+              # them in the manylinux build image so PyInstaller can discover
+              # and bundle them rather than requiring them on the host distro.
+              if command -v apt-get >/dev/null 2>&1; then
+                if [ "$(id -u)" -eq 0 ]; then
+                  apt-get update
+                  DEBIAN_FRONTEND=noninteractive apt-get install -y libegl1 libgl1 libopengl0
+                  rm -rf /var/lib/apt/lists/*
+                elif command -v sudo >/dev/null 2>&1; then
+                  sudo apt-get update
+                  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y libegl1 libgl1 libopengl0
+                  sudo rm -rf /var/lib/apt/lists/*
+                else
+                  echo "EGL runtime packages require root or sudo in the manylinux image." >&2
+                  id >&2
+                  exit 1
+                fi
+              elif command -v yum >/dev/null 2>&1; then
+                yum install -y mesa-libEGL mesa-libGL libglvnd-egl libglvnd-glx
+                yum clean all
+              elif command -v microdnf >/dev/null 2>&1; then
+                microdnf install -y mesa-libEGL mesa-libGL libglvnd-egl libglvnd-glx
+                microdnf clean all
+              elif command -v dnf >/dev/null 2>&1; then
+                dnf install -y mesa-libEGL mesa-libGL libglvnd-egl libglvnd-glx
+                dnf clean all
+              else
+                echo "No supported package manager is available in the manylinux image." >&2
+                cat /etc/os-release >&2 || true
+                exit 1
+              fi
+              PYTHON_ROOT=/opt/cardscanner-python
+              PYTHON_ARCHIVE=/tmp/cardscanner-python-3.12.16.tar.gz
+              PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only.tar.gz"
+              PYTHON_SHA256=bcf13b51a5db1de95ae4e72498c0d46f14dd79a7fee55b58cb7f4166687b9093
+
+              curl --fail --location --retry 3 --retry-delay 2 "$PYTHON_URL" --output "$PYTHON_ARCHIVE"
+              echo "$PYTHON_SHA256  $PYTHON_ARCHIVE" | sha256sum --check -
+              mkdir -p "$PYTHON_ROOT"
+              tar -xzf "$PYTHON_ARCHIVE" --strip-components=1 -C "$PYTHON_ROOT"
+              PYTHON="$PYTHON_ROOT/bin/python3.12"
+              export LD_LIBRARY_PATH="$PYTHON_ROOT/lib:${LD_LIBRARY_PATH:-}"
+
+              test -x "$PYTHON"
+              test -f "$PYTHON_ROOT/lib/libpython3.12.so.1.0"
+              echo "Shared CPython runtime found: $PYTHON_ROOT/lib/libpython3.12.so.1.0"
+              "$PYTHON" -m pip install --upgrade pip
+              "$PYTHON" -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+              "$PYTHON" -m pip install -r scanner-client/scanner_requirements.txt -c scanner-client/scanner_appimage_constraints.txt
+              "$PYTHON" -m pip install -r scanner-client/scanner_packaging_requirements.txt
+              mkdir -p build/packaging/easyocr-models
+              MTG_OCR_GPU=0 "$PYTHON" -c "import easyocr; from pathlib import Path; easyocr.Reader([\"en\"], gpu=False, model_storage_directory=str(Path(\"build\") / \"packaging\" / \"easyocr-models\"))"
+              "$PYTHON" -m PyInstaller --noconfirm --clean --distpath dist/linux --workpath build/linux-pyinstaller scanner-client/CardScanner.spec
+              EGL_RUNTIME_LIB="$(find dist/linux/CardScanner -name "libEGL.so.1" -print -quit || true)"
+              if [ -z "$EGL_RUNTIME_LIB" ]; then
+                echo "PyInstaller did not bundle libEGL.so.1; refusing to create a broken AppImage." >&2
+                exit 1
+              fi
+              echo "Bundled EGL runtime: $EGL_RUNTIME_LIB"
+              dist/linux/CardScanner/CardScanner --self-test
+
+          # The manylinux container runs as root and leaves dist root-owned.
+          # appimagetool runs as the hosted runner user and must write into dist.
+          sudo chown -R "$(id -u):$(id -g)" dist
+
+      - name: Build self-contained AppImage
+        run: |
+          bash scanner-client/appimage/build_appimage.sh
+          mkdir -p "$RUNNER_TEMP/cardscanner-appimage-home"
+          HOME="$RUNNER_TEMP/cardscanner-appimage-home" \
+            XDG_CONFIG_HOME="$RUNNER_TEMP/cardscanner-appimage-home/config" \
+            XDG_DATA_HOME="$RUNNER_TEMP/cardscanner-appimage-home/data" \
+            XDG_STATE_HOME="$RUNNER_TEMP/cardscanner-appimage-home/state" \
+            QT_QPA_PLATFORM=offscreen \
+            APPIMAGE_EXTRACT_AND_RUN=1 \
+            ./dist/CardScanner-Desktop-x86_64.AppImage --self-test
 
       - name: Package Docker Compose examples
         run: |
@@ -158,10 +242,191 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  build-windows:
+    name: Build and test Windows x64 EXE installer
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python 3.12 x64
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          architecture: "x64"
+
+      - name: Install CPU OCR and packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          python -m pip install -r scanner-client/scanner_requirements.txt
+          python -m pip install -r scanner-client/scanner_packaging_requirements.txt
+
+      - name: Download EasyOCR models for offline first launch
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          New-Item -ItemType Directory -Force -Path "build/packaging/easyocr-models" | Out-Null
+          $env:MTG_OCR_GPU = "0"
+          python -c "import easyocr; easyocr.Reader(['en'], gpu=False, model_storage_directory=r'build/packaging/easyocr-models')"
+          if (-not (Get-ChildItem "build/packaging/easyocr-models" -File)) {
+            throw "EasyOCR model download did not produce model files."
+          }
+
+      - name: Run Windows scanner tests
+        env:
+          PYTHONPATH: scanner-client
+        run: |
+          python -m py_compile scanner-client/Scanner.py scanner-client/scanner_engine.py scanner-client/scanner_tracking.py scanner-client/camera_probe.py
+          python -m unittest discover -s scanner-client/tests -v
+
+      - name: Validate PowerShell source launcher syntax
+        shell: pwsh
+        run: |
+          $files = @("scanner-client/start_scanner.ps1", "scanner-client/scanner.env.ps1.example")
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $file), [ref]$tokens, [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.ToString() }
+              exit 1
+            }
+          }
+
+      - name: Build full Windows desktop application with PyTorch
+        shell: pwsh
+        run: |
+          $env:CARD_SCANNER_BUILD_VARIANT = "full"
+          python -m PyInstaller --noconfirm --clean --distpath dist/windows/full --workpath build/windows-full scanner-client/CardScanner.spec
+          $fullDir = "dist/windows/full/CardScanner"
+          if (-not (Test-Path "$fullDir/CardScanner.exe")) {
+            throw "PyInstaller did not produce the full CardScanner.exe."
+          }
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $fullOutput = (& "$fullDir/CardScanner.exe" --self-test 2>&1 | Out-String)
+          Write-Host $fullOutput
+          if ($LASTEXITCODE -ne 0 -or $fullOutput -notmatch "OCR available: yes") {
+            throw "The full Windows executable failed its OCR-enabled startup self-test."
+          }
+          Copy-Item "scanner-client/README-WINDOWS.md" "$fullDir/README-WINDOWS.md"
+
+      - name: Build Lite Windows desktop application without PyTorch
+        shell: pwsh
+        run: |
+          $liteVenv = "build/lite-venv"
+          python -m venv $liteVenv
+          $litePython = Join-Path $liteVenv "Scripts/python.exe"
+          & $litePython -m pip install --upgrade pip
+          & $litePython -m pip install -r scanner-client/scanner_lite_requirements.txt
+          & $litePython -m pip install -r scanner-client/scanner_packaging_requirements.txt
+          & $litePython -c "import importlib.util; assert importlib.util.find_spec('torch') is None; assert importlib.util.find_spec('easyocr') is None; print('Lite build environment contains no PyTorch or EasyOCR.')"
+          $env:PYTHONPATH = "scanner-client"
+          $env:MTG_SCANNER_DISABLE_OCR = "1"
+          & $litePython -c "import scanner_engine; assert scanner_engine.reader is None; assert not scanner_engine.OCR_AVAILABLE; print('Lite scanner engine imports without OCR.')"
+          $env:CARD_SCANNER_BUILD_VARIANT = "lite"
+          & $litePython -m PyInstaller --noconfirm --clean --distpath dist/windows/lite --workpath build/windows-lite scanner-client/CardScanner.spec
+          $liteDir = "dist/windows/lite/CardScanner"
+          if (-not (Test-Path "$liteDir/CardScanner.exe")) {
+            throw "PyInstaller did not produce the Lite CardScanner.exe."
+          }
+          Remove-Item Env:MTG_SCANNER_DISABLE_OCR -ErrorAction SilentlyContinue
+          $liteOutput = (& "$liteDir/CardScanner.exe" --self-test 2>&1 | Out-String)
+          Write-Host $liteOutput
+          if ($LASTEXITCODE -ne 0 -or $liteOutput -notmatch "OCR available: no") {
+            throw "The Lite Windows executable did not start in OCR-disabled mode."
+          }
+          $forbidden = Get-ChildItem -LiteralPath $liteDir -Recurse -Force |
+            Where-Object { $_.Name -match '(?i)(easyocr|torch|torchvision|torchaudio|torchgen|triton)' }
+          if ($forbidden) {
+            throw "Lite build unexpectedly contains PyTorch/EasyOCR payload: $($forbidden.Name -join ', ')"
+          }
+          Copy-Item "scanner-client/README-WINDOWS.md" "$liteDir/README-WINDOWS.md"
+
+      - name: Install Inno Setup 7
+        shell: pwsh
+        run: |
+          winget install --id JRSoftware.InnoSetup.7 -e --scope user --silent --accept-package-agreements --accept-source-agreements
+          $compilerCandidates = @(
+            "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 7\ISCC.exe"
+          )
+          $compiler = $compilerCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $compiler) {
+            throw "Inno Setup 7 ISCC.exe was not found after installation."
+          }
+          "INNO_SETUP_COMPILER=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build full and Lite Windows setup executables
+        shell: pwsh
+        run: |
+          $version = (Get-Content "scanner-client/VERSION" -Raw).Trim()
+          $outputDir = (Resolve-Path "dist/windows").Path
+          $configExample = (Resolve-Path "scanner-client/scanner.env.example").Path
+          $script = "scanner-client/windows/CardScanner.iss"
+
+          $fullDir = (Resolve-Path "dist/windows/full/CardScanner").Path
+          $fullArgs = @(
+            "/DAppVersion=$version",
+            "/DBuildDir=$fullDir",
+            "/DOutputDir=$outputDir",
+            "/DConfigExample=$configExample",
+            '/DAppGuid={{1C3C2A1B-7D5C-4C7A-A9C8-08D61D9B4A21}',
+            "/DAppLite=0",
+            "/DOutputName=CardScanner-Setup-x64",
+            $script
+          )
+          & $env:INNO_SETUP_COMPILER @fullArgs
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist/windows/CardScanner-Setup-x64.exe")) {
+            throw "Inno Setup failed to produce CardScanner-Setup-x64.exe."
+          }
+
+          $liteDir = (Resolve-Path "dist/windows/lite/CardScanner").Path
+          $liteArgs = @(
+            "/DAppVersion=$version",
+            "/DBuildDir=$liteDir",
+            "/DOutputDir=$outputDir",
+            "/DConfigExample=$configExample",
+            '/DAppGuid={{C36B6C91-0A57-4CC0-86E7-18F27D783B5D}',
+            "/DAppLite=1",
+            "/DOutputName=CardScanner-Lite-Setup-x64",
+            $script
+          )
+          & $env:INNO_SETUP_COMPILER @liteArgs
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist/windows/CardScanner-Lite-Setup-x64.exe")) {
+            throw "Inno Setup failed to produce CardScanner-Lite-Setup-x64.exe."
+          }
+
+      - name: Package portable full Windows folder
+        shell: pwsh
+        run: |
+          $zip = "dist/windows/CardScanner-Desktop-Windows-x64.zip"
+          Compress-Archive -Path "dist/windows/full/CardScanner/*" -DestinationPath $zip -CompressionLevel Optimal
+          if (-not (Test-Path -LiteralPath $zip)) {
+            throw "Portable Windows package was not created."
+          }
+
+      - name: Upload Windows desktop packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CardScanner-Desktop-Windows-x64
+          path: |
+            dist/windows/CardScanner-Setup-x64.exe
+            dist/windows/CardScanner-Lite-Setup-x64.exe
+            dist/windows/CardScanner-Desktop-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+
   publish-nightly:
     name: Publish rolling nightly pre-release
     if: github.event_name == 'schedule'
-    needs: build-appimage
+    needs: [build-appimage, build-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -172,6 +437,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: CardScanner-Release-Assets-${{ github.sha }}
+          path: dist
+
+      - name: Download Windows desktop package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: CardScanner-Desktop-Windows-x64
           path: dist
 
       - name: Publish nightly pre-release assets
@@ -192,6 +463,9 @@ jobs:
           overwrite_files: true
           files: |
             dist/CardScanner-Desktop-x86_64.AppImage
+            dist/CardScanner-Setup-x64.exe
+            dist/CardScanner-Lite-Setup-x64.exe
+            dist/CardScanner-Desktop-Windows-x64.zip
             dist/CardScanner-Docker-Compose-Examples.zip
             dist/CardScanner-Docker-Compose.yml
             dist/CardScanner-Docker-Compose.env.example
@@ -217,7 +491,7 @@ jobs:
   publish-stable:
     name: Publish stable versioned release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build-appimage
+    needs: [build-appimage, build-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -228,6 +502,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: CardScanner-Release-Assets-${{ github.sha }}
+          path: dist
+
+      - name: Download Windows desktop package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: CardScanner-Desktop-Windows-x64
           path: dist
 
       - name: Publish stable release
@@ -241,7 +521,10 @@ jobs:
 
             ## Downloads
 
-            - **CardScanner-Desktop-x86_64.AppImage** — Linux x86_64 desktop scanner. This uses the host's Fish shell and Python environment; see the desktop scanner README for ROCm/PyTorch requirements.
+            - **CardScanner-Desktop-x86_64.AppImage** — self-contained Linux x86_64 desktop scanner with bundled Python, Qt, OpenCV, CPU PyTorch/EasyOCR and OCR model files. Optional host ROCm/CUDA Python override remains available.
+            - **CardScanner-Setup-x64.exe** — Windows x64 full installer with CPU PyTorch and EasyOCR for automatic card-name, set and collector recognition.
+            - **CardScanner-Lite-Setup-x64.exe** — smaller Windows x64 installer without PyTorch or EasyOCR. Camera capture, artwork matching and manual catalog search remain available; automatic text recognition is not included.
+            - **CardScanner-Desktop-Windows-x64.zip** — portable full-OCR Windows folder build for users who prefer not to run an installer.
             - **CardScanner-Docker-Compose-Examples.zip** — main self-hosted Compose stack and its environment template, plus the separate PostgreSQL development helper.
             - **CardScanner-Docker-Compose.yml** and **CardScanner-Docker-Compose.env.example** — main stack templates.
             - **CardScanner-Postgres-Dev-Compose.yml** and **CardScanner-Postgres-Dev.env.example** — development-only PostgreSQL templates.
@@ -252,6 +535,9 @@ jobs:
           overwrite_files: true
           files: |
             dist/CardScanner-Desktop-x86_64.AppImage
+            dist/CardScanner-Setup-x64.exe
+            dist/CardScanner-Lite-Setup-x64.exe
+            dist/CardScanner-Desktop-Windows-x64.zip
             dist/CardScanner-Docker-Compose-Examples.zip
             dist/CardScanner-Docker-Compose.yml
             dist/CardScanner-Docker-Compose.env.example

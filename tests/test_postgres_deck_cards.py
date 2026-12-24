@@ -288,7 +288,7 @@ class PostgreSQLDeckCardTests(unittest.TestCase):
         self.assertEqual(row["collector_number"], "DECKTEST")
         self.assertEqual(row["category"], "Mainboard")
         self.assertEqual(row["role_tags_json"], ["Ramp", "Artifact", "Draw"])
-        self.assertEqual(row["finish"], "foil")
+        self.assertEqual(row["finish"], "etched")
         self.assertIs(row["any_printing"], True)
         self.assertIsNone(row["card_id"])
         self.assertIsNone(row["printing_id"])
@@ -415,7 +415,7 @@ class PostgreSQLDeckCardTests(unittest.TestCase):
         )
         self.assertEqual(row["category"], "Mainboard")
         self.assertEqual(row["role_tags_json"], ["Ramp", "Draw"])
-        self.assertEqual(row["finish"], "foil")
+        self.assertEqual(row["finish"], "etched")
         self.assertEqual(row["scryfall_id"], self.RESOLVED_SCRYFALL_ID)
         self.assertEqual(
             row["tcgplayer_id"], self.catalog["tcgplayer_id"] or "98765"
