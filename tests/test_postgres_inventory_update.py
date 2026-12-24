@@ -280,7 +280,7 @@ class PostgreSQLInventoryUpdateTests(unittest.TestCase):
 
         response = self.post_update(item_id, "finish", "etched")
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
-        self.assertEqual(self.fetch_inventory(item_id)["finish"], "foil")
+        self.assertEqual(self.fetch_inventory(item_id)["finish"], "etched")
 
         response = self.post_update(item_id, "location", "Deck Alpha")
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))

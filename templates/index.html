@@ -135,7 +135,7 @@
         <form class="owner-filter" method="get" action="{{ url_for('index') }}">
           <input type="hidden" name="q" value="{{ search }}"><input type="hidden" name="sort" value="{{ sort_key }}"><input type="hidden" name="dir" value="{{ direction }}"><input type="hidden" name="view" value="{{ view }}">{% if include_public_cards %}<input type="hidden" name="public" value="1">{% endif %}
           {% if owner_explicit %}<input type="hidden" name="owner" value="{{ selected_owner }}">{% endif %}{% if selected_type %}<input type="hidden" name="type" value="{{ selected_type }}">{% endif %}{% if selected_color %}<input type="hidden" name="color" value="{{ selected_color }}">{% endif %}{% if selected_location %}<input type="hidden" name="location" value="{{ selected_location }}">{% endif %}{% if selected_vending %}<input type="hidden" name="vending" value="{{ selected_vending }}">{% endif %}
-          <label for="finish">Finish</label><select id="finish" name="finish" onchange="this.form.submit()"><option value="">Normal + Foil</option><option value="normal" {% if selected_finish == 'normal' %}selected{% endif %}>Normal only</option><option value="foil" {% if selected_finish == 'foil' %}selected{% endif %}>Foil only</option></select>
+          <label for="finish">Finish</label><select id="finish" name="finish" onchange="this.form.submit()"><option value="">Normal + Foil</option><option value="normal" {% if selected_finish == 'normal' %}selected{% endif %}>Normal only</option><option value="foil" {% if selected_finish == 'foil' %}selected{% endif %}>Foil only</option><option value="etched" {% if selected_finish == 'etched' %}selected{% endif %}>Etched Foil only</option></select>
         </form>
 
         <div class="view-toggle" aria-label="View mode">
@@ -253,7 +253,7 @@
           <span class="tile-image-wrap">
             {% if item.image_url %}<img src="{{ item.image_url }}" class="card-image" alt="{{ item.name }}" loading="lazy" onerror="imageFailed(this)">
             {% else %}<span class="image-placeholder">No card image</span>{% endif %}
-            <span class="finish-badge {{ item.finish }}">{{ item.finish|capitalize }}</span>
+            <span class="finish-badge {{ item.finish }}">{% if item.finish == 'etched' %}Etched Foil{% else %}{{ item.finish|capitalize }}{% endif %}</span>
             {% if item_public_only %}<span class="badge public-card-badge">Public</span>{% endif %}
           </span>
           <span class="tile-price-badge">
@@ -278,7 +278,7 @@
             <div class="tile-edit-controls">
               <button class="button secondary counts-button" data-scryfall="{{ item.scryfall_id }}" data-owner="{{ item.owner|e }}" data-name="{{ item.name|e }}" data-normal="{{ item.owner_normal_qty }}" data-foil="{{ item.owner_foil_qty }}">Edit counts</button>
               <button class="button secondary move-button" data-id="{{ item.id }}" data-name="{{ item.name|e }}" data-qty="{{ item.quantity }}" data-location="{{ '' if item_public_only else item.location|e }}">Move</button>
-              <label>Finish<select class="finish-input" data-id="{{ item.id }}" data-field="finish"><option value="normal" {% if item.finish == 'normal' %}selected{% endif %}>Normal</option><option value="foil" {% if item.finish == 'foil' %}selected{% endif %}>Foil</option></select></label>
+              <label>Finish<select class="finish-input" data-id="{{ item.id }}" data-field="finish"><option value="normal" {% if item.finish == 'normal' %}selected{% endif %}>Normal</option><option value="foil" {% if item.finish == 'foil' %}selected{% endif %}>Foil</option><option value="etched" {% if item.finish == 'etched' %}selected{% endif %}>Etched Foil</option></select></label>
               <label>Rarity<input class="inline-input rarity-input" type="text" maxlength="40" data-id="{{ item.id }}" data-field="rarity" value="{{ item.rarity or '' }}" aria-label="Rarity for {{ item.name }}"></label>
               <label>Quantity<input class="qty-input" type="number" min="1" step="1" data-id="{{ item.id }}" data-field="quantity" value="{{ item.quantity }}" aria-label="Quantity for {{ item.name }}"></label>
               <label>Location<input class="location-input" type="text" data-id="{{ item.id }}" data-field="location" value="{{ item.location|e }}" aria-label="Location for {{ item.name }}"></label>
@@ -321,7 +321,7 @@
               <td>{{ item.collector_number or '—' }}</td>
               <td><span class="badge">{{ item.set_code or '—' }}</span></td>
               <td>{{ item.rarity }}</td>
-              <td><span class="finish-pill {{ item.finish }}">{{ item.finish|capitalize }}</span></td>
+              <td><span class="finish-pill {{ item.finish }}">{% if item.finish == 'etched' %}Etched Foil{% else %}{{ item.finish|capitalize }}{% endif %}</span></td>
               <td>
                 <span class="edit-value">{{ item.owner }}</span>{% if item_public_only %} <span class="badge public-card-badge">Public</span>{% endif %}
                 {% if admin_user and item_editable %}<select class="inline-input owner-input edit-only-control" data-id="{{ item.id }}" data-field="owner" aria-label="Owner for {{ item.name }}">{% for owner in editable_owners %}<option value="{{ owner }}" {% if owner == item.owner %}selected{% endif %}>{{ owner }}</option>{% endfor %}</select>{% endif %}
@@ -351,6 +351,7 @@
                 <select class="finish-input edit-only-control" data-id="{{ item.id }}" data-field="finish">
                   <option value="normal" {% if item.finish == 'normal' %}selected{% endif %}>Normal</option>
                   <option value="foil" {% if item.finish == 'foil' %}selected{% endif %}>Foil</option>
+                  <option value="etched" {% if item.finish == 'etched' %}selected{% endif %}>Etched Foil</option>
                 </select>
                 <button class="icon-button delete-button edit-only-control" data-id="{{ item.id }}" title="Delete">×</button>
                 {% endif %}

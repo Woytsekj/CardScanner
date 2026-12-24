@@ -36,6 +36,28 @@ class DeckPricingTests(unittest.TestCase):
         self.assertEqual(summary["owned_value"], "$11.75")
         self.assertEqual(summary["missing_cost"], "$4.25")
 
+    def test_etched_finish_is_distinct_and_does_not_borrow_foil_price(self) -> None:
+        self.assertEqual(app_module.normalize_finish("etched"), "etched")
+        self.assertEqual(app_module.normalize_finish("foil etched"), "etched")
+        self.assertEqual(app_module.normalize_finish("traditional foil"), "foil")
+
+        normal, foil, unit = app_module.card_value(
+            {
+                "tcgplayer_id": "etched-product",
+                "finish": "etched",
+                "scanned_price": "1.25",
+            },
+            {"etched-product": {"normal": 2.00, "foil": 9.00}},
+        )
+        self.assertEqual((normal, foil, unit), (2.00, 9.00, 1.25))
+
+        summary = app_module.deck_price_summary(
+            [{"tcgplayer_id": "etched-product", "finish": "etched", "required": 1, "owned": 0, "missing": 1}],
+            {"etched-product": {"normal": 2.00, "foil": 9.00, "foil_low": 8.00}},
+        )
+        self.assertEqual(summary["market_total"], "—")
+        self.assertIn("1 copy missing price data", summary["market_detail"])
+
     def test_unavailable_low_price_does_not_hide_market_price(self) -> None:
         summary = app_module.deck_price_summary(
             [{"tcgplayer_id": "300", "finish": "normal", "required": 1, "owned": 1, "missing": 0}],

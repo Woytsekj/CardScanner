@@ -1104,6 +1104,25 @@ class InventoryManagementTests(unittest.TestCase):
         self.assertEqual(row["deck_id"], None)
         self.assertEqual(row["for_vending"], 0)
 
+    def test_editing_finish_to_etched_preserves_exact_finish(self) -> None:
+        item_id = self.add_card(
+            "Etched Finish Card",
+            scryfall_id="sid-etched-finish-edit",
+            finish="foil",
+            quantity=1,
+            owner="Jonathan",
+            location="Binder A",
+        )
+        response = self.post_json(
+            "/update",
+            {"id": item_id, "field": "finish", "value": "etched"},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        conn = self.connect()
+        row = conn.execute("SELECT finish FROM inventory WHERE id=?", (item_id,)).fetchone()
+        conn.close()
+        self.assertEqual(row["finish"], "etched")
+
     def test_editing_finish_merges_same_printing_into_existing_stack(self) -> None:
         scryfall_id = "sid-finish-edit-merge"
         normal_id = self.add_card(

@@ -64,6 +64,7 @@ tbody tr:hover { background:#222; }
 .finish-pill,.finish-badge { display:inline-flex; align-items:center; justify-content:center; border-radius:999px; padding:5px 9px; font-size:12px; font-weight:800; }
 .finish-pill.normal,.finish-badge.normal { background:#275a72; color:#c9f0ff; }
 .finish-pill.foil,.finish-badge.foil { background:#715a05; color:#ffe788; }
+.finish-pill.etched,.finish-badge.etched { background:#75421f; color:#ffd5a6; border:1px solid #b97937; }
 .count-pair,.finish-counts { color:#c3c3c3; font-size:13px; }
 .row-actions { display:flex; align-items:center; gap:6px; }
 .icon-button { width:28px; height:28px; border-radius:4px; border:1px solid #3c3c3c; background:#272727; color:#bbb; cursor:pointer; font-size:17px; }

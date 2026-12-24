@@ -125,7 +125,7 @@
     <input class="small-text" name="collector_number" id="deckAddCollectorNumber" placeholder="Collector #" maxlength="30" aria-label="Collector number">
     <input class="small-text" name="category" value="Mainboard" placeholder="Category" maxlength="100" aria-label="Category">
     <input class="small-text" name="role_tags" placeholder="Role tags (Ramp, Draw)" aria-label="Role tags">
-    <select name="finish" aria-label="Finish"><option value="normal">Normal</option><option value="foil">Foil</option></select>
+    <select name="finish" aria-label="Finish"><option value="normal">Normal</option><option value="foil">Foil</option><option value="etched">Etched Foil</option></select>
     <button class="button" type="submit">Add to deck</button>
     <p class="subtle deck-basic-land-help">Basic lands are automatically treated as generic requirements and can match any owned artwork/printing.</p>
   </form>
@@ -159,14 +159,14 @@
         data-category="{{ item.category }}" data-required="{{ item.required }}"
         data-price="{{ item.price or '' }}"
         data-search="{{ (item.name ~ ' ' ~ item.category ~ ' ' ~ (item.set_code or '') ~ ' ' ~ (item.collector_number or '') ~ ' ' ~ (item.role_tags|join(' ')))|lower }}"
-        data-proxy-line="{{ item.required }} {{ item.name }}{% if item.set_code %} ({{ item.set_code }}){% endif %}{% if item.collector_number %} #{{ item.collector_number }}{% endif %}{% if item.finish == 'foil' %} [Foil]{% endif %}{% if item.scryfall_id %} [Scryfall: {{ item.scryfall_id }}]{% endif %}">
+        data-proxy-line="{{ item.required }} {{ item.name }}{% if item.set_code %} ({{ item.set_code }}){% endif %}{% if item.collector_number %} #{{ item.collector_number }}{% endif %}{% if item.finish == 'foil' %} [Foil]{% elif item.finish == 'etched' %} [Etched Foil]{% endif %}{% if item.scryfall_id %} [Scryfall: {{ item.scryfall_id }}]{% endif %}">
         <label class="deck-card-select" title="Select {{ item.name }}"><input type="checkbox" value="{{ item.id }}" data-deck-card-select aria-label="Select {{ item.name }}"><span>Select</span></label>
         <button type="button" class="deck-workspace-art deck-card-detail-trigger" data-card-details-open aria-label="View details for {{ item.name }}">
           {% if item.image_url %}<img src="{{ item.image_url }}" alt="{{ item.name }}" loading="lazy">{% else %}<span class="deck-card-art-placeholder">No artwork</span>{% endif %}
         </button>
         <div class="deck-workspace-card-copy">
           <button type="button" class="deck-workspace-card-name deck-card-detail-trigger" data-card-details-open>{{ item.name }}</button>
-          <div class="deck-workspace-card-meta">{{ item.required }} required · {{ item.category }} · {{ item.finish|capitalize }}</div>
+          <div class="deck-workspace-card-meta">{{ item.required }} required · {{ item.category }} · {% if item.finish == 'etched' %}Etched Foil{% else %}{{ item.finish|capitalize }}{% endif %}</div>
           <div class="deck-tag-list">{% for tag in item.role_tags %}<span class="deck-tag">{{ tag }}</span>{% endfor %}</div>
           {% if item.proxy_status == 'wanted' %}
           <div class="deck-workspace-card-status"><span class="deck-proxy-status wanted">To be proxied</span></div>
@@ -530,7 +530,7 @@
     <label>Collector #<input name="collector_number" maxlength="30"></label>
     <label>Category<input name="category" maxlength="100"></label>
     <label class="deck-edit-tags">Role tags<input name="role_tags" placeholder="Ramp, Draw"></label>
-    <label>Finish<select name="finish"><option value="normal">Normal</option><option value="foil">Foil</option></select></label>
+    <label>Finish<select name="finish"><option value="normal">Normal</option><option value="foil">Foil</option><option value="etched">Etched Foil</option></select></label>
     <label class="check-row"><input type="checkbox" name="any_printing" value="1"> Match any artwork/printing (generic basic-land requirement)</label>
     <label>Proxy status<select name="proxy_status"><option value="none">No proxy status</option><option value="wanted">Wanted</option><option value="proxied">Already proxied</option></select></label>
     <div class="deck-edit-actions">
