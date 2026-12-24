@@ -3,15 +3,15 @@
 #endif
 
 #ifndef BuildDir
-  #define BuildDir "dist\\windows\\full\\CardScanner"
+  #define BuildDir "dist\windows\full\CardScanner"
 #endif
 
 #ifndef OutputDir
-  #define OutputDir "dist\\windows"
+  #define OutputDir "dist\windows"
 #endif
 
 #ifndef ConfigExample
-  #define ConfigExample "scanner-client\\scanner.env.example"
+  #define ConfigExample "scanner-client\scanner.env.example"
 #endif
 
 #ifndef AppGuid
@@ -35,7 +35,7 @@ AppId={#AppGuid}
 AppName={#AppDisplayName}
 AppVersion={#AppVersion}
 AppPublisher=CardScanner
-DefaultDirName={localappdata}\\Programs\\{#AppDirName}
+DefaultDirName={localappdata}\Programs\{#AppDirName}
 DefaultGroupName={#AppDisplayName}
 PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64
@@ -44,7 +44,7 @@ OutputBaseFilename={#OutputName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\\CardScanner.exe
+UninstallDisplayIcon={app}\CardScanner.exe
 CloseApplications=yes
 RestartApplications=no
 DisableProgramGroupPage=yes
@@ -54,15 +54,15 @@ SetupLogging=yes
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
 
 [Files]
-Source: "{#BuildDir}\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#ConfigExample}"; DestDir: "{userappdata}\\CardScanner"; DestName: "scanner.env"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#ConfigExample}"; DestDir: "{userappdata}\CardScanner"; DestName: "scanner.env"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
-Name: "{autoprograms}\\{#AppDisplayName}"; Filename: "{app}\\CardScanner.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\\{#AppDisplayName}"; Filename: "{app}\\CardScanner.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppDisplayName}"; Filename: "{app}\CardScanner.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\{#AppDisplayName}"; Filename: "{app}\CardScanner.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\\CardScanner.exe"; Description: "Launch {#AppDisplayName}"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\CardScanner.exe"; Description: "Launch {#AppDisplayName}"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent
 
 [UninstallDelete]
 ; User configuration, model cache, catalog, queue and session files are in
