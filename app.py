@@ -1718,6 +1718,7 @@ def security_gate():
             "change_user_role": "POST",
             "delete_user": "POST",
             "set_collection_visibility": "POST",
+            "set_scanner_vending_default": "POST",
             "account_mfa_enable": "POST",
             "account_mfa_disable": "POST",
             "account_mfa_recovery_codes": "POST",
