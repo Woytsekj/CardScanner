@@ -712,9 +712,8 @@ class ScanRecognitionWorker(QThread):
                 # There is no generic Etched price. Never substitute ordinary
                 # foil/nonfoil pricing for a distinct etched physical finish.
                 chosen = prices.get(finish) if isinstance(prices, dict) else None
-                if chosen is None and isinstance(prices, dict) and finish == "foil":
-                    chosen = prices.get("normal")
                 price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
+                match["_finish_prices"] = dict(prices) if isinstance(prices, dict) else {}
 
             self.result_ready.emit({
                 "hashes": hashes,
@@ -2806,10 +2805,9 @@ class ScannerWindow(QMainWindow):
             prices = eng.tcg_prices.get(str(tcg_id), {}) if tcg_id else {}
 
         # Do not substitute a generic foil price for an etched physical finish.
-        chosen = prices.get(finish) if prices else None
-        if chosen is None and prices and finish == "foil":
-            chosen = prices.get("normal")
+        chosen = prices.get(finish) if isinstance(prices, dict) else None
         price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
+        selected["_finish_prices"] = dict(prices) if isinstance(prices, dict) else {}
 
         self.pending_card = selected
         self.pending_finish = finish
@@ -2827,6 +2825,9 @@ class ScannerWindow(QMainWindow):
         )
         self.set_finish_options(selected.get("server_finishes") or selected.get("finishes"), finish)
         finish = self.pending_finish
+        chosen = selected["_finish_prices"].get(finish)
+        price = f"{chosen:.2f}" if isinstance(chosen, (float, int)) else "N/A"
+        self.pending_price = price
         self.review_quantity_spin.setValue(quantity)
         self.update_review_save_state()
         self.cancel_button.setEnabled(True)
@@ -2881,6 +2882,15 @@ class ScannerWindow(QMainWindow):
         if self.pending_card is None and not self.review_active:
             self.set_status(f"Finish: {eng.print_finish_label(self.pending_finish)}.")
         elif self.review_active:
+            prices = getattr(self, "pending_card", None) or {}
+            prices = prices.get("_finish_prices") if isinstance(prices, dict) else {}
+            prices = prices if isinstance(prices, dict) else {}
+            selected_price = prices.get(self.pending_finish)
+            self.pending_price = (
+                f"{selected_price:.2f}"
+                if isinstance(selected_price, (float, int))
+                else "N/A"
+            )
             self.update_review_save_state()
 
     def update_frame(self):
