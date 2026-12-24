@@ -492,7 +492,7 @@
     const replacement = document.importNode(refreshedCard, true);
     currentCard.replaceWith(replacement);
     activeDeckCardElement = replacement;
-    activeSourceFilter = 'current';
+    activeSourceFilter = 'all';
     const trigger = replacement.querySelector('[data-card-details-open]');
     if (!trigger) throw new Error('The allocation succeeded, but the card inspector could not be refreshed.');
     trigger.dataset.sourceFilter = activeSourceFilter;
