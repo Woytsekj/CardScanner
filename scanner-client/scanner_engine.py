@@ -170,6 +170,10 @@ def _redact_debug_message(message: str) -> str:
     value = value.replace("\n", " ").replace("\r", " ").strip()
     value = _DEBUG_SECRET_FIELD_PATTERN.sub(r"\1<redacted>", value)
     value = re.sub(r"(?i)\bBearer\s+\S+", "Bearer <redacted>", value)
+    # Mask standalone MFA/OTP-like numeric codes.
+    value = re.sub(r"(?<!\d)\d{6,10}(?!\d)", "<redacted>", value)
+    # Mask long token-like values that are commonly secrets/session artifacts.
+    value = re.sub(r"\b[A-Za-z0-9_\-]{24,}\b", "<redacted>", value)
     return value[:2000]
 
 
