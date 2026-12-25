@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="csrf-token" content="{{ csrf_token }}"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Decks · MTG Scanner Inventory</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.27.0') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.27.1') }}">
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
 <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
 </head><body>
@@ -73,15 +73,6 @@
                 <form method="post" action="{{ url_for('delete_deck', deck_id=deck.id) }}" class="deck-delete-form"
                       data-deck-name="{{ deck.name }}" data-allocated-copies="{{ deck.allocated_inventory_count|default(0, true) }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  {% if deck.allocated_inventory_count|default(0, true)|int > 0 %}
-                  <label class="deck-delete-inventory-option">
-                    <input type="checkbox" name="delete_inventory" value="1">
-                    <span><strong>Also permanently delete {{ deck.allocated_inventory_count }} assigned inventory copies</strong>
-                    <small>Only copies currently assigned to this deck will be removed. Unassigned inventory and other decks are unaffected.</small></span>
-                  </label>
-                  {% else %}
-                  <span class="subtle deck-delete-no-inventory">No inventory copies are currently assigned to this deck.</span>
-                  {% endif %}
                   <button class="button secondary" type="submit">Delete deck</button>
                 </form>
                 {% endif %}
@@ -96,6 +87,30 @@
   </section>
 </section>
 </main>
+
+<dialog id="deckDeleteDialog" class="deck-delete-dialog" aria-labelledby="deckDeleteDialogTitle" aria-describedby="deckDeleteSummary">
+  <form id="deckDeleteDialogForm" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p class="panel-eyebrow">Delete deck</p>
+    <h2 id="deckDeleteDialogTitle">What would you like to delete?</h2>
+    <p id="deckDeleteSummary" class="subtle"></p>
+    <div class="deck-delete-dialog-options">
+      <section class="deck-delete-dialog-option">
+        <strong>Delete deck only</strong>
+        <p>Remove the deck list, but keep your physical cards. Any copies assigned to this deck will return to your free inventory with their storage locations preserved.</p>
+      </section>
+      <section id="deckDeleteAssignedOption" class="deck-delete-dialog-option deck-delete-dialog-option-danger">
+        <strong>Delete deck and assigned cards</strong>
+        <p>Permanently remove all copies currently assigned to this deck from your collection. Unassigned inventory and cards assigned to other decks will not be affected.</p>
+      </section>
+    </div>
+    <div class="dialog-actions deck-delete-dialog-actions">
+      <button class="button secondary" type="button" id="deckDeleteDialogCancel">Cancel</button>
+      <button class="button secondary" type="submit" id="deckDeleteSafeButton" name="delete_inventory" value="0" autofocus>Delete deck</button>
+      <button class="button danger" type="submit" id="deckDeleteAssignedButton" name="delete_inventory" value="1">Delete deck + assigned cards</button>
+    </div>
+  </form>
+</dialog>
 <datalist id="location-options">{% for location in locations %}<option value="{{ location }}">{% endfor %}</datalist>
 <script>
 const addInventoryCheck = document.getElementById('addInventoryCheck');
@@ -104,19 +119,36 @@ addInventoryCheck?.addEventListener('change', () => {
   if (addInventoryCheck.checked && !locationInput.value.trim()) locationInput.value = 'Free';
 });
 
+const deckDeleteDialog = document.getElementById('deckDeleteDialog');
+const deckDeleteDialogForm = document.getElementById('deckDeleteDialogForm');
+const deckDeleteSummary = document.getElementById('deckDeleteSummary');
+const deckDeleteSafeButton = document.getElementById('deckDeleteSafeButton');
+const deckDeleteAssignedOption = document.getElementById('deckDeleteAssignedOption');
+const deckDeleteAssignedButton = document.getElementById('deckDeleteAssignedButton');
+
 document.querySelectorAll('.deck-delete-form').forEach(form => {
   form.addEventListener('submit', event => {
-    const deleteInventory = Boolean(form.elements.namedItem('delete_inventory')?.checked);
+    // Keep a safe native form submission as the no-JavaScript fallback.
+    if (!deckDeleteDialog || !deckDeleteDialogForm) return;
+    event.preventDefault();
+
     const deckName = form.dataset.deckName || 'this deck';
-    const count = Number(form.dataset.allocatedCopies || 0);
-    const message = deleteInventory
-      ? 'Permanently delete "' + deckName + '" and remove all ' + count +
-        ' assigned physical inventory copies from your collection? This cannot be undone. ' +
-        'Only copies assigned to this deck will be deleted.'
-      : 'Delete "' + deckName + '"? Its ' + count +
-        ' assigned inventory copies will return to your free pool. The physical cards and storage locations will be preserved.';
-    if (!window.confirm(message)) event.preventDefault();
+    const count = Math.max(0, Number(form.dataset.allocatedCopies || 0));
+    deckDeleteDialogForm.action = form.action;
+    deckDeleteSummary.textContent = count > 0
+      ? '"' + deckName + '" currently has ' + count +
+        ' physical inventory copies assigned to it. Choose what should happen to those copies.'
+      : '"' + deckName + '" has no physical inventory copies assigned to it.';
+
+    deckDeleteSafeButton.textContent = count > 0 ? 'Delete deck only' : 'Delete deck';
+    deckDeleteAssignedOption.hidden = count < 1;
+    deckDeleteAssignedButton.hidden = count < 1;
+    deckDeleteDialog.showModal();
   });
+});
+
+document.getElementById('deckDeleteDialogCancel')?.addEventListener('click', () => {
+  deckDeleteDialog?.close();
 });
 </script>
 </body></html>

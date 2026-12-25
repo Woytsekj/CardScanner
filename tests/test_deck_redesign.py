@@ -722,5 +722,26 @@ class DeckWorkspaceUiRegressionTests(unittest.TestCase):
         self.assertIn("deck is defined and deck is not none", template)
 
 
+
+class DeckDeleteDialogUiTests(unittest.TestCase):
+    def test_dashboard_uses_shared_delete_dialog_instead_of_per_card_inventory_controls(self) -> None:
+        template = (Path(__file__).resolve().parents[1] / "templates" / "decks.html").read_text(encoding="utf-8")
+        self.assertIn('id="deckDeleteDialog"', template)
+        self.assertIn('id="deckDeleteDialogForm"', template)
+        self.assertIn('name="delete_inventory" value="0"', template)
+        self.assertIn('name="delete_inventory" value="1"', template)
+        self.assertNotIn('type="checkbox" name="delete_inventory"', template)
+        self.assertNotIn("deck-delete-inventory-option", template)
+
+    def test_delete_dialog_explains_both_inventory_outcomes_and_keeps_safe_default(self) -> None:
+        template = (Path(__file__).resolve().parents[1] / "templates" / "decks.html").read_text(encoding="utf-8")
+        self.assertIn("Delete deck only", template)
+        self.assertIn("Delete deck and assigned cards", template)
+        self.assertIn("storage locations preserved", template)
+        self.assertIn("Unassigned inventory and cards assigned to other decks will not be affected", template)
+        self.assertIn("deckDeleteDialog.showModal()", template)
+        self.assertIn("deckDeleteSafeButton.textContent = count > 0 ? 'Delete deck only' : 'Delete deck'", template)
+
+
 if __name__ == "__main__":
     unittest.main()
