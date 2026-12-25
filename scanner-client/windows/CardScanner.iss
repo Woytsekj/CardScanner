@@ -45,7 +45,11 @@ PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputName}
-Compression=lzma2/ultra64
+#ifndef CompressionMode
+  #define CompressionMode "lzma2/ultra64"
+#endif
+
+Compression={#CompressionMode}
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\CardScanner.exe
