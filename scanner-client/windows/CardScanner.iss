@@ -34,6 +34,10 @@
   #define OutputName "CardScanner-Setup-x64"
 #endif
 
+#ifndef CompressionMode
+  #define CompressionMode "lzma2/ultra64"
+#endif
+
 [Setup]
 AppId={#AppGuid}
 AppName={#AppDisplayName}
@@ -45,10 +49,6 @@ PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputName}
-#ifndef CompressionMode
-  #define CompressionMode "lzma2/ultra64"
-#endif
-
 Compression={#CompressionMode}
 SolidCompression=yes
 WizardStyle=modern
