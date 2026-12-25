@@ -362,7 +362,7 @@ jobs:
           }
           "INNO_SETUP_COMPILER=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Benchmark Windows installer compression levels
+      - name: Build Full and Lite Windows installers with normal compression
         shell: pwsh
         run: |
           $version = (Get-Content "scanner-client/VERSION" -Raw).Trim()
@@ -370,92 +370,72 @@ jobs:
           $configExample = (Resolve-Path "scanner-client/scanner.env.example").Path
           $script = "scanner-client/windows/CardScanner.iss"
 
-          # Benchmark three installer compression levels against the exact same
-          # PyInstaller output. The shipped installer remains ultra64 until the
-          # measurements justify changing the default.
-          $levels = @(
-            [pscustomobject]@{ Name = "ultra64"; Value = "lzma2/ultra64" },
-            [pscustomobject]@{ Name = "normal";  Value = "lzma2/normal"  },
-            [pscustomobject]@{ Name = "fast";    Value = "lzma2/fast"    }
-          )
           $variants = @(
             [pscustomobject]@{
               Name = "Full"
               BuildDir = (Resolve-Path "dist/windows/full/CardScanner").Path
               AppLite = "0"
               AppGuidArg = '/DAppGuid={{1C3C2A1B-7D5C-4C7A-A9C8-08D61D9B4A21}'
-              OutputPrefix = "CardScanner-Setup-x64"
+              OutputName = "CardScanner-Setup-x64"
             },
             [pscustomobject]@{
               Name = "Lite"
               BuildDir = (Resolve-Path "dist/windows/lite/CardScanner").Path
               AppLite = "1"
               AppGuidArg = '/DAppGuid={{C36B6C91-0A57-4CC0-86E7-18F27D783B5D}'
-              OutputPrefix = "CardScanner-Lite-Setup-x64"
+              OutputName = "CardScanner-Lite-Setup-x64"
             }
           )
 
-          $benchmarkRows = [System.Collections.Generic.List[object]]::new()
+          $buildRows = [System.Collections.Generic.List[object]]::new()
           foreach ($variant in $variants) {
-            foreach ($level in $levels) {
-              $outputName = "$($variant.OutputPrefix)-$($level.Name)"
-              $outputPath = Join-Path $outputDir "$outputName.exe"
-              if (Test-Path -LiteralPath $outputPath) {
-                Remove-Item -LiteralPath $outputPath -Force
-              }
-
-              $compilerArgs = @(
-                "/DAppVersion=$version",
-                "/DBuildDir=$($variant.BuildDir)",
-                "/DOutputDir=$outputDir",
-                "/DConfigExample=$configExample",
-                $variant.AppGuidArg,
-                "/DAppLite=$($variant.AppLite)",
-                "/DCompressionMode=$($level.Value)",
-                "/DOutputName=$outputName",
-                $script
-              )
-
-              Write-Host "Packaging $($variant.Name) installer with $($level.Value)..."
-              $timer = [System.Diagnostics.Stopwatch]::StartNew()
-              & $env:INNO_SETUP_COMPILER @compilerArgs
-              $exitCode = $LASTEXITCODE
-              $timer.Stop()
-
-              if ($exitCode -ne 0 -or -not (Test-Path -LiteralPath $outputPath)) {
-                throw "Inno Setup failed for $($variant.Name) / $($level.Name) (exit $exitCode)."
-              }
-
-              $file = Get-Item -LiteralPath $outputPath
-              $row = [pscustomobject]@{
-                Variant = $variant.Name
-                Compression = $level.Name
-                Bytes = [long]$file.Length
-                MiB = [math]::Round($file.Length / 1MB, 2)
-                Seconds = [math]::Round($timer.Elapsed.TotalSeconds, 1)
-                Installer = $file.Name
-              }
-              $benchmarkRows.Add($row)
-              Write-Host ("RESULT {0} / {1}: {2:N2} MiB in {3:N1}s" -f $row.Variant, $row.Compression, $row.MiB, $row.Seconds)
-
-              # Preserve today's release assets under their existing names.
-              if ($level.Name -eq "ultra64") {
-                $releasePath = Join-Path $outputDir "$($variant.OutputPrefix).exe"
-                Copy-Item -LiteralPath $outputPath -Destination $releasePath -Force
-              }
+            $outputPath = Join-Path $outputDir "$($variant.OutputName).exe"
+            if (Test-Path -LiteralPath $outputPath) {
+              Remove-Item -LiteralPath $outputPath -Force
             }
+
+            $compilerArgs = @(
+              "/DAppVersion=$version",
+              "/DBuildDir=$($variant.BuildDir)",
+              "/DOutputDir=$outputDir",
+              "/DConfigExample=$configExample",
+              $variant.AppGuidArg,
+              "/DAppLite=$($variant.AppLite)",
+              "/DCompressionMode=lzma2/normal",
+              "/DOutputName=$($variant.OutputName)",
+              $script
+            )
+
+            Write-Host "Packaging $($variant.Name) installer with LZMA2 normal compression..."
+            $timer = [System.Diagnostics.Stopwatch]::StartNew()
+            & $env:INNO_SETUP_COMPILER @compilerArgs
+            $exitCode = $LASTEXITCODE
+            $timer.Stop()
+
+            if ($exitCode -ne 0 -or -not (Test-Path -LiteralPath $outputPath)) {
+              throw "Inno Setup failed for $($variant.Name) (exit $exitCode)."
+            }
+
+            $file = Get-Item -LiteralPath $outputPath
+            $row = [pscustomobject]@{
+              Variant = $variant.Name
+              Compression = "lzma2/normal"
+              Bytes = [long]$file.Length
+              MiB = [math]::Round($file.Length / 1MB, 2)
+              Seconds = [math]::Round($timer.Elapsed.TotalSeconds, 1)
+              Installer = $file.Name
+            }
+            $buildRows.Add($row)
+            Write-Host ("RESULT {0}: {1:N2} MiB in {2:N1}s" -f $row.Variant, $row.MiB, $row.Seconds)
           }
 
-          $csvPath = Join-Path $outputDir "windows-installer-compression-benchmark.csv"
-          $benchmarkRows | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding utf8
           Write-Host ""
-          Write-Host "=== Windows installer compression benchmark (same build inputs) ==="
-          $benchmarkRows | Sort-Object Variant, Compression | Format-Table Variant, Compression, MiB, Seconds -AutoSize
-          Write-Host "Benchmark CSV: $csvPath"
+          Write-Host "=== Windows installer build results (LZMA2 normal) ==="
+          $buildRows | Format-Table Variant, Compression, MiB, Seconds, Installer -AutoSize
 
           foreach ($releaseName in @("CardScanner-Setup-x64.exe", "CardScanner-Lite-Setup-x64.exe")) {
             if (-not (Test-Path -LiteralPath (Join-Path $outputDir $releaseName))) {
-              throw "The current ultra64 release installer is missing: $releaseName"
+              throw "The Windows release installer is missing: $releaseName"
             }
           }
 
@@ -476,7 +456,6 @@ jobs:
             dist/windows/CardScanner-Setup-x64.exe
             dist/windows/CardScanner-Lite-Setup-x64.exe
             dist/windows/CardScanner-Desktop-Windows-x64.zip
-            dist/windows/windows-installer-compression-benchmark.csv
           if-no-files-found: error
           retention-days: 30
 
