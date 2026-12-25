@@ -2530,7 +2530,7 @@ class ScannerWindow(QMainWindow):
             set_code = str(card.get("set") or "?").upper()
             collector = str(card.get("collector_number") or "?")
             candidate_item = QListWidgetItem(
-                f"{card.get('name') or 'Recognized printing'}\\n"
+                f"{card.get('name') or 'Recognized printing'}\n"
                 f"{set_code} #{collector}  ·  SCAN CANDIDATE  ·  searching alternatives…"
             )
             candidate_item.setData(Qt.UserRole, card)
@@ -2589,7 +2589,7 @@ class ScannerWindow(QMainWindow):
                 set_code = str(pending.get("set") or "?").upper()
                 collector = str(pending.get("collector_number") or "?")
                 item = QListWidgetItem(
-                    f"{pending.get('name') or 'Recognized printing'}\\n"
+                    f"{pending.get('name') or 'Recognized printing'}\n"
                     f"{set_code} #{collector}  ·  SCAN CANDIDATE  ·  search error"
                 )
                 item.setData(Qt.UserRole, pending)
