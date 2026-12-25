@@ -2573,8 +2573,9 @@ class ScannerWindow(QMainWindow):
         pending_candidate = getattr(self, "pending_card", None)
         candidate_matches_name = (
             isinstance(pending_candidate, dict)
-            and re.sub(r"[^a-z0-9]", "", str(pending_candidate.get("name") or "").casefold())
-            == re.sub(r"[^a-z0-9]", "", query.casefold())
+            and eng.printing_name_query_matches(
+                pending_candidate.get("name") or "", query
+            )
         )
         if not candidate_matches_name:
             pending_candidate = None
@@ -2594,12 +2595,26 @@ class ScannerWindow(QMainWindow):
             candidate_set_code=candidate_set,
             candidate_collector_number=candidate_collector,
         )
+        self.debug_event(
+            f"Printing search started: query_words={len(query.split())}; "
+            f"candidate_retained={bool(pending_candidate)}; "
+            f"query_count={len(search_queries)}; "
+            f"set_hint={bool(set_guess)}; collector_hint={bool(collector_guess)}"
+        )
 
         cards_by_key = {}
-        for search_query in search_queries:
+        for query_index, search_query in enumerate(search_queries, start=1):
             try:
                 found_cards = search_manual_printings(search_query, 40)
+                self.debug_event(
+                    f"Printing search query {query_index}/{len(search_queries)} "
+                    f"returned {len(found_cards)} candidates"
+                )
             except Exception as exc:
+                self.debug_event(
+                    f"Printing search query {query_index}/{len(search_queries)} "
+                    f"failed: {type(exc).__name__}"
+                )
                 print(f"[PRINTING SEARCH] Query failed for {search_query!r}: {exc}")
                 continue
             for card in found_cards:
@@ -2621,8 +2636,13 @@ class ScannerWindow(QMainWindow):
             cards_by_key.setdefault(candidate_key, pending_candidate)
 
         cards = list(cards_by_key.values())
-        image_distances = eng.score_printing_candidates(
-            getattr(self, "pending_scan_hashes", None), cards
+        scan_hashes = getattr(self, "pending_scan_hashes", None)
+        image_distances = eng.score_printing_candidates(scan_hashes, cards)
+        self.debug_event(
+            f"Printing search complete: candidates={len(cards)}; "
+            f"scan_candidate_included={bool(pending_candidate)}; "
+            f"scan_hashes={len(scan_hashes or [])}; "
+            f"art_hashes_scored={len(image_distances)}"
         )
 
         def evidence(card):
@@ -2687,8 +2707,9 @@ class ScannerWindow(QMainWindow):
                     visible_cards.sort(key=sort_key)
             cards = visible_cards
         if not cards:
+            self.debug_event("Printing search produced no candidates for the current review query")
             item = QListWidgetItem(
-                "No printing matches. Try correcting the name or searching again."
+                "No printing matches for this search. Try another part of the card name or check the catalog."
             )
             item.setFlags(Qt.NoItemFlags)
             self.review_results.addItem(item)
