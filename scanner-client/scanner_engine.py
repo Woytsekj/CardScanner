@@ -1906,6 +1906,26 @@ def _phash_to_int(value):
         return None
 
 
+def printing_review_key(card):
+    """Return a Qt-safe string key for a printing review item.
+
+    Printing dictionaries contain unsigned 64-bit hash values. Passing the
+    whole dictionary through QListWidgetItem.setData can overflow Qt's signed
+    integer conversion, so the GUI stores only this key in UserRole.
+    """
+    if not isinstance(card, dict):
+        return ""
+    printing_id = str(card.get("id") or "").strip()
+    if printing_id:
+        return f"scryfall:{printing_id}"
+    fallback = (
+        str(card.get("name") or "").strip().casefold(),
+        str(card.get("set") or "").strip().casefold(),
+        str(card.get("collector_number") or "").strip().casefold(),
+    )
+    return "printing:" + "|".join(fallback)
+
+
 def hamming_distance_matrix(scan_hash_values, catalog_hash_values):
     """Vectorized 64-bit Hamming distances; rows are scans, columns are printings."""
     if not scan_hash_values or not catalog_hash_values:
