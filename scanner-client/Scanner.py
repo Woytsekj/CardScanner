@@ -1118,6 +1118,8 @@ class ScannerWindow(QMainWindow):
         review_layout.addWidget(search_hint)
 
         self.review_results = QListWidget()
+        # Keep full printing objects in Python; Qt.UserRole stores only a safe string key.
+        self.review_result_cards = {}
         self.review_results.setMinimumHeight(120)
         self.review_results.setStyleSheet("")
         self.review_results.currentItemChanged.connect(self.on_review_search_selection_changed)
@@ -2526,6 +2528,7 @@ class ScannerWindow(QMainWindow):
         self.show_review_card_image(card)
         self.update_review_save_state()
         self.review_results.clear()
+        self.review_result_cards = {}
         if isinstance(card, dict):
             set_code = str(card.get("set") or "?").upper()
             collector = str(card.get("collector_number") or "?")
@@ -2533,7 +2536,9 @@ class ScannerWindow(QMainWindow):
                 f"{card.get('name') or 'Recognized printing'}\n"
                 f"{set_code} #{collector}  ·  SCAN CANDIDATE  ·  searching alternatives…"
             )
-            candidate_item.setData(Qt.UserRole, card)
+            review_key = eng.printing_review_key(card)
+            self.review_result_cards[review_key] = card
+            candidate_item.setData(Qt.UserRole, review_key)
             candidate_item.setToolTip(
                 "This is the printing already identified by the scan. "
                 "Other printings will appear here as the catalog search completes."
@@ -2578,8 +2583,18 @@ class ScannerWindow(QMainWindow):
         try:
             self.update_review_search_results()
         except Exception as exc:
-            self.debug_event(f"Printing search crashed: {type(exc).__name__}")
+            trace = traceback.extract_tb(exc.__traceback__)
+            location = trace[-1] if trace else None
+            detail = (
+                f" at {location.filename}:{location.lineno} in {location.name}"
+                if location else ""
+            )
+            self.debug_event(
+                f"Printing search crashed: {type(exc).__name__}: {exc}{detail}"
+            )
+            print(f"[PRINTING SEARCH] Unexpected error:\n{traceback.format_exc()}")
             self.review_results.clear()
+            self.review_result_cards = {}
             self.change_printing_button.setEnabled(False)
             query = self.review_name_edit.text().strip()
             pending = getattr(self, "pending_card", None)
@@ -2593,7 +2608,9 @@ class ScannerWindow(QMainWindow):
                     f"{pending.get('name') or 'Recognized printing'}\n"
                     f"{set_code} #{collector}  ·  SCAN CANDIDATE  ·  search error"
                 )
-                item.setData(Qt.UserRole, pending)
+                review_key = eng.printing_review_key(pending)
+                self.review_result_cards[review_key] = pending
+                item.setData(Qt.UserRole, review_key)
                 item.setToolTip(
                     "The scan candidate is still available. Review the debug log for "
                     "the printing-search error before relying on alternative results."
@@ -2611,6 +2628,7 @@ class ScannerWindow(QMainWindow):
         query = self.review_name_edit.text().strip()
         if len(query) < 2:
             self.review_results.clear()
+            self.review_result_cards = {}
             self.change_printing_button.setEnabled(False)
             item = QListWidgetItem("Enter at least two characters of the card name.")
             item.setFlags(Qt.NoItemFlags)
@@ -2762,6 +2780,7 @@ class ScannerWindow(QMainWindow):
         if not cards:
             self.debug_event("Printing search produced no candidates for the current review query")
             self.review_results.clear()
+            self.review_result_cards = {}
             self.change_printing_button.setEnabled(False)
             item = QListWidgetItem(
                 "No printing matches for this search. Try another part of the card name or check the catalog."
@@ -2772,6 +2791,7 @@ class ScannerWindow(QMainWindow):
 
         # Keep the previous candidate visible until a completed search can replace it.
         self.review_results.clear()
+        self.review_result_cards = {}
         self.review_result_scores = {}
         for card in cards:
             total, _metadata, distance, set_match, number_match = evidence(card)
@@ -2808,7 +2828,9 @@ class ScannerWindow(QMainWindow):
                 f"{set_code} #{collector}  ·  {art_label}  ·  {comparison_label}  ·  SCORE {total}"
             )
             item = QListWidgetItem(label)
-            item.setData(Qt.UserRole, card)
+            review_key = eng.printing_review_key(card)
+            self.review_result_cards[review_key] = card
+            item.setData(Qt.UserRole, review_key)
             item.setToolTip(
                 f"{card.get('name', 'Unknown')} · {set_code} #{collector}\n"
                 f"{art_strength}; {comparison_label.lower()}; combined ranking score {total}. "
@@ -2823,7 +2845,11 @@ class ScannerWindow(QMainWindow):
         self.review_results.setCurrentRow(0)
 
     def on_review_search_selection_changed(self, current, _previous):
-        card = current.data(Qt.UserRole) if current else None
+        review_key = current.data(Qt.UserRole) if current else None
+        card = (
+            self.review_result_cards.get(review_key)
+            if isinstance(review_key, str) else None
+        )
         self.change_printing_button.setEnabled(isinstance(card, dict))
         if not isinstance(card, dict):
             return
@@ -2851,7 +2877,11 @@ class ScannerWindow(QMainWindow):
 
     def apply_selected_review_printing(self):
         item = self.review_results.currentItem()
-        selected = item.data(Qt.UserRole) if item else None
+        review_key = item.data(Qt.UserRole) if item else None
+        selected = (
+            self.review_result_cards.get(review_key)
+            if isinstance(review_key, str) else None
+        )
         if not isinstance(selected, dict):
             return
 
