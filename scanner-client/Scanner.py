@@ -1137,7 +1137,7 @@ class ScannerWindow(QMainWindow):
         self.review_search_timer = QTimer(self)
         self.review_search_timer.setSingleShot(True)
         self.review_search_timer.setInterval(300)
-        self.review_search_timer.timeout.connect(self.update_review_search_results)
+        self.review_search_timer.timeout.connect(self.run_review_search_safely)
 
         panel = QFrame()
         panel.setObjectName("panel")
@@ -2524,8 +2524,27 @@ class ScannerWindow(QMainWindow):
                     "No printing confirmed yet. Search results below are ranked against the OCR set and collector guesses."
                 )
         self.show_review_card_image(card)
-        self.change_printing_button.setEnabled(False)
         self.update_review_save_state()
+        self.review_results.clear()
+        if isinstance(card, dict):
+            set_code = str(card.get("set") or "?").upper()
+            collector = str(card.get("collector_number") or "?")
+            candidate_item = QListWidgetItem(
+                f"{card.get('name') or 'Recognized printing'}\n"
+                f"{set_code} #{collector}  ·  SCAN CANDIDATE  ·  searching alternatives…"
+            )
+            candidate_item.setData(Qt.UserRole, card)
+            candidate_item.setToolTip(
+                "This is the printing already identified by the scan. "
+                "Other printings will appear here as the catalog search completes."
+            )
+            self.review_results.addItem(candidate_item)
+            self.review_results.setCurrentRow(0)
+        else:
+            self.change_printing_button.setEnabled(False)
+            waiting_item = QListWidgetItem("Searching the local printing catalog…")
+            waiting_item.setFlags(Qt.NoItemFlags)
+            self.review_results.addItem(waiting_item)
         self.schedule_review_search()
 
     def schedule_review_search(self):
@@ -2554,11 +2573,45 @@ class ScannerWindow(QMainWindow):
         )
         return effective_set, _compact_collector(effective_collector)
 
+    def run_review_search_safely(self):
+        """Keep the recognized printing visible if live catalog search raises."""
+        try:
+            self.update_review_search_results()
+        except Exception as exc:
+            self.debug_event(f"Printing search crashed: {type(exc).__name__}")
+            self.review_results.clear()
+            self.change_printing_button.setEnabled(False)
+            query = self.review_name_edit.text().strip()
+            pending = getattr(self, "pending_card", None)
+            if (
+                isinstance(pending, dict)
+                and eng.printing_name_query_matches(pending.get("name") or "", query)
+            ):
+                set_code = str(pending.get("set") or "?").upper()
+                collector = str(pending.get("collector_number") or "?")
+                item = QListWidgetItem(
+                    f"{pending.get('name') or 'Recognized printing'}\n"
+                    f"{set_code} #{collector}  ·  SCAN CANDIDATE  ·  search error"
+                )
+                item.setData(Qt.UserRole, pending)
+                item.setToolTip(
+                    "The scan candidate is still available. Review the debug log for "
+                    "the printing-search error before relying on alternative results."
+                )
+            else:
+                item = QListWidgetItem(
+                    "Printing search failed. The scan candidate is not a match for the current name."
+                )
+                item.setFlags(Qt.NoItemFlags)
+            self.review_results.addItem(item)
+            if item.flags() != Qt.NoItemFlags:
+                self.review_results.setCurrentRow(0)
+
     def update_review_search_results(self):
         query = self.review_name_edit.text().strip()
-        self.review_results.clear()
-        self.change_printing_button.setEnabled(False)
         if len(query) < 2:
+            self.review_results.clear()
+            self.change_printing_button.setEnabled(False)
             item = QListWidgetItem("Enter at least two characters of the card name.")
             item.setFlags(Qt.NoItemFlags)
             self.review_results.addItem(item)
@@ -2573,8 +2626,9 @@ class ScannerWindow(QMainWindow):
         pending_candidate = getattr(self, "pending_card", None)
         candidate_matches_name = (
             isinstance(pending_candidate, dict)
-            and re.sub(r"[^a-z0-9]", "", str(pending_candidate.get("name") or "").casefold())
-            == re.sub(r"[^a-z0-9]", "", query.casefold())
+            and eng.printing_name_query_matches(
+                pending_candidate.get("name") or "", query
+            )
         )
         if not candidate_matches_name:
             pending_candidate = None
@@ -2594,12 +2648,26 @@ class ScannerWindow(QMainWindow):
             candidate_set_code=candidate_set,
             candidate_collector_number=candidate_collector,
         )
+        self.debug_event(
+            f"Printing search started: query_words={len(query.split())}; "
+            f"candidate_retained={bool(pending_candidate)}; "
+            f"query_count={len(search_queries)}; "
+            f"set_hint={bool(set_guess)}; collector_hint={bool(collector_guess)}"
+        )
 
         cards_by_key = {}
-        for search_query in search_queries:
+        for query_index, search_query in enumerate(search_queries, start=1):
             try:
                 found_cards = search_manual_printings(search_query, 40)
+                self.debug_event(
+                    f"Printing search query {query_index}/{len(search_queries)} "
+                    f"returned {len(found_cards)} candidates"
+                )
             except Exception as exc:
+                self.debug_event(
+                    f"Printing search query {query_index}/{len(search_queries)} "
+                    f"failed: {type(exc).__name__}"
+                )
                 print(f"[PRINTING SEARCH] Query failed for {search_query!r}: {exc}")
                 continue
             for card in found_cards:
@@ -2621,8 +2689,13 @@ class ScannerWindow(QMainWindow):
             cards_by_key.setdefault(candidate_key, pending_candidate)
 
         cards = list(cards_by_key.values())
-        image_distances = eng.score_printing_candidates(
-            getattr(self, "pending_scan_hashes", None), cards
+        scan_hashes = getattr(self, "pending_scan_hashes", None)
+        image_distances = eng.score_printing_candidates(scan_hashes, cards)
+        self.debug_event(
+            f"Printing search complete: candidates={len(cards)}; "
+            f"scan_candidate_included={bool(pending_candidate)}; "
+            f"scan_hashes={len(scan_hashes or [])}; "
+            f"art_hashes_scored={len(image_distances)}"
         )
 
         def evidence(card):
@@ -2687,13 +2760,18 @@ class ScannerWindow(QMainWindow):
                     visible_cards.sort(key=sort_key)
             cards = visible_cards
         if not cards:
+            self.debug_event("Printing search produced no candidates for the current review query")
+            self.review_results.clear()
+            self.change_printing_button.setEnabled(False)
             item = QListWidgetItem(
-                "No printing matches. Try correcting the name or searching again."
+                "No printing matches for this search. Try another part of the card name or check the catalog."
             )
             item.setFlags(Qt.NoItemFlags)
             self.review_results.addItem(item)
             return
 
+        # Keep the previous candidate visible until a completed search can replace it.
+        self.review_results.clear()
         self.review_result_scores = {}
         for card in cards:
             total, _metadata, distance, set_match, number_match = evidence(card)
