@@ -35,7 +35,12 @@
   const rotateReset = byId('oracleRotateReset');
   const sourcePanel = byId('deckInspectorInventoryPanel');
   const sourceList = byId('deckInspectorInventoryList');
+  const moveStatus = byId('deckInspectorMoveStatus');
+  const allocationSummary = byId('deckInspectorAllocationSummary');
   let activeSourceRecords = [];
+  let activeDeckCardElement = null;
+  let activeSourceFilter = 'all';
+  let moveInProgress = false;
 
   let requestSequence = 0;
   let activeScryfallId = '';
@@ -155,7 +160,7 @@
   function renderInventorySources(records, filter = 'all', show = true) {
     if (!sourcePanel || !sourceList) return;
     activeSourceRecords = Array.isArray(records) ? records : [];
-    if (!show || !activeSourceRecords.length) {
+    if (!show) {
       sourcePanel.hidden = true;
       sourceList.innerHTML = '';
       return;
@@ -178,7 +183,7 @@
       'other-owner': 'Another owner’s collection'
     };
     if (!visible.length) {
-      sourceList.innerHTML = '<div class="subtle">No inventory copies are listed for this source.</div>';
+      sourceList.innerHTML = '<div class="subtle">No copies match this source filter. Check another filter or add the card to inventory.</div>';
       return;
     }
     sourceList.innerHTML = visible.map(source => {
@@ -214,6 +219,7 @@
         ? '<form method="post" action="' + escapeHtml(moveUrl) + '" class="deck-source-move-form deck-inspector-move-form" data-confirm="' + escapeHtml(confirmation) + '">' +
           '<input type="hidden" name="csrf_token" value="' + escapeHtml(csrfToken) + '">' +
           '<input type="hidden" name="inventory_id" value="' + inventoryId + '">' +
+          '<input type="hidden" name="deck_card_id" value="' + escapeHtml(activeDeckCardElement?.dataset.cardId || '') + '">' +
           '<input type="hidden" name="fuzzy" value="' + fuzzy + '">' +
           '<label class="deck-inspector-move-quantity">Copies<input class="deck-source-quantity" type="number" name="quantity" min="1" max="' + quantity + '" value="1" aria-label="Copies to move"></label>' +
           '<button class="button secondary deck-source-action" type="submit">' + moveLabel + '</button></form>'
@@ -228,6 +234,28 @@
         '</span><span><strong>Printing:</strong> ' + escapeHtml(printing || 'Printing not recorded') +
         '</span></div>' + allocation + moveForm + '</article>';
     }).join('');
+  }
+
+  function renderAllocationSummary(data, isDeckCard) {
+    if (!allocationSummary) return;
+    if (!isDeckCard) {
+      allocationSummary.hidden = true;
+      allocationSummary.innerHTML = '';
+      return;
+    }
+    const entries = [
+      ['Required', data.required],
+      ['Assigned', data.assigned],
+      ['Free', data.freeAvailable],
+      ['Other decks', data.otherDeckAvailable],
+      ['Other owners', data.otherPeopleAvailable],
+      ['Need', data.missing]
+    ];
+    allocationSummary.innerHTML = entries.map(([label, raw]) => {
+      const value = Math.max(0, Number(raw || 0));
+      return '<div><span>' + escapeHtml(label) + '</span><strong>' + value + '</strong></div>';
+    }).join('');
+    allocationSummary.hidden = false;
   }
 
   function formatRulingDate(value) {
@@ -354,8 +382,16 @@
     } catch (_) {
       sourceRecords = [];
     }
-    const sourceFilter = trigger.dataset.sourceFilter || 'all';
-    renderInventorySources(sourceRecords, sourceFilter, Boolean(trigger.dataset.sourceFilter));
+    const isDeckCard = cardElement.matches('[data-deck-card]');
+    activeDeckCardElement = isDeckCard ? cardElement : null;
+    activeSourceFilter = trigger.dataset.sourceFilter || 'all';
+    renderAllocationSummary(data, isDeckCard);
+    renderInventorySources(sourceRecords, activeSourceFilter, isDeckCard || Boolean(trigger.dataset.sourceFilter));
+    if (moveStatus) {
+      moveStatus.hidden = true;
+      moveStatus.textContent = '';
+      moveStatus.classList.remove('error');
+    }
 
 
     updateHeaderOffset();
@@ -421,13 +457,107 @@
     if (event.target === imageZoomDialog) closeEnlargedArtwork();
   });
 
-  sourceList?.addEventListener('submit', event => {
+  function setMoveStatus(message, isError = false) {
+    if (!moveStatus) return;
+    moveStatus.textContent = message || '';
+    moveStatus.hidden = !message;
+    moveStatus.classList.toggle('error', Boolean(isError));
+  }
+
+  async function refreshDeckAfterMove() {
+    const activeId = activeDeckCardElement?.dataset.cardId;
+    if (!activeId) throw new Error('The selected deck card is no longer available.');
+
+    const response = await fetch(window.location.href, {
+      credentials: 'same-origin',
+      headers: {Accept: 'text/html'}
+    });
+    if (!response.ok) throw new Error('The deck page could not be refreshed.');
+    const markup = await response.text();
+    const refreshedDocument = new DOMParser().parseFromString(markup, 'text/html');
+
+    for (const selector of ['.summary-grid', '#deckContextEmpty .deck-context-stats']) {
+      const current = document.querySelector(selector);
+      const fresh = refreshedDocument.querySelector(selector);
+      if (current && fresh) current.replaceWith(document.importNode(fresh, true));
+    }
+
+    const selector = '[data-deck-card][data-card-id="' + CSS.escape(String(activeId)) + '"]';
+    const currentCard = document.querySelector(selector);
+    const refreshedCard = refreshedDocument.querySelector(selector);
+    if (!currentCard || !refreshedCard) {
+      throw new Error('The allocation succeeded, but the selected card could not be refreshed.');
+    }
+
+    const replacement = document.importNode(refreshedCard, true);
+    currentCard.replaceWith(replacement);
+    activeDeckCardElement = replacement;
+    activeSourceFilter = 'all';
+    const trigger = replacement.querySelector('[data-card-details-open]');
+    if (!trigger) throw new Error('The allocation succeeded, but the card inspector could not be refreshed.');
+    trigger.dataset.sourceFilter = activeSourceFilter;
+    await openInspector(trigger);
+  }
+
+  sourceList?.addEventListener('submit', async event => {
     const form = event.target.closest('.deck-inspector-source-move-form');
     if (!form) return;
-    const quantity = form.elements.namedItem('quantity')?.value || '1';
+    event.preventDefault();
+    if (moveInProgress) return;
+
+    const quantityField = form.elements.namedItem('quantity');
+    const quantity = quantityField?.value || '1';
+    const maximum = Number(quantityField?.max || 0);
+    if (!Number.isInteger(Number(quantity)) || Number(quantity) < 1 ||
+        (maximum > 0 && Number(quantity) > maximum)) {
+      setMoveStatus('Enter a valid quantity of available copies.', true);
+      return;
+    }
+
     const confirmation = form.dataset.confirm || 'Move this inventory copy into the deck?';
-    if (!window.confirm('Move ' + quantity + ' copy/copies? ' + confirmation)) {
-      event.preventDefault();
+    if (!window.confirm('Move ' + quantity + ' copy/copies? ' + confirmation)) return;
+
+    const button = form.querySelector('button[type="submit"]');
+    const originalLabel = button?.textContent || 'Assign here';
+    moveInProgress = true;
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Moving…';
+    }
+    setMoveStatus('Updating deck allocation…');
+
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST',
+        body: new FormData(form),
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest'
+        }
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.success) {
+        setMoveStatus(payload.message || payload.error || 'Could not update the deck allocation.', true);
+        return;
+      }
+
+      try {
+        await refreshDeckAfterMove();
+        setMoveStatus(payload.message || 'Card allocation updated.');
+      } catch (refreshError) {
+        setMoveStatus((payload.message || 'Card allocation updated.') +
+          ' The allocation succeeded, but the sidebar could not refresh: ' +
+          (refreshError.message || 'reload the page to see the latest counts.'), true);
+      }
+    } catch (_) {
+      setMoveStatus('Could not reach the server. The card allocation was not confirmed; check the deck before retrying.', true);
+    } finally {
+      moveInProgress = false;
+      if (button && button.isConnected) {
+        button.disabled = false;
+        button.textContent = originalLabel;
+      }
     }
   });
 

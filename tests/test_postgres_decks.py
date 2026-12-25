@@ -210,12 +210,16 @@ class PostgreSQLDeckComparisonTests(unittest.TestCase):
             "PG Rendered Card", 1, "pg-rendered-card-printing",
             role_tags=["Ramp", "Draw"],
         )
-        self.add_inventory("PG Rendered Card", "pg-rendered-card-printing", 1)
+        self.add_inventory(
+            "PG Rendered Card", "pg-rendered-card-printing", 1,
+            deck_id=self.deck_id,
+        )
 
         listing = self.client.get("/decks", base_url="http://localhost")
         self.assertEqual(listing.status_code, 200, listing.get_data(as_text=True))
         listing_html = listing.get_data(as_text=True)
         self.assertIn(f"PG comparison Primary {self.token}", listing_html)
+        self.assertIn('data-allocated-copies="1"', listing_html)
         self.assertIn('action="/decks/import"', listing_html)
         self.assertIn("Import a deck", listing_html)
         self.assertIn(f"/decks/{self.deck_id}/delete", listing_html)
@@ -234,9 +238,94 @@ class PostgreSQLDeckComparisonTests(unittest.TestCase):
         self.assertIn(f"/decks/{self.deck_id}/settings", detail_html)
         self.assertIn(f"/decks/{self.deck_id}/cover", detail_html)
         self.assertIn(f"/decks/{self.deck_id}/missing.csv", detail_html)
-        self.assertIn(f'action="/decks/{self.deck_id}/move-inventory"', detail_html)
-        self.assertIn('name="inventory_id"', detail_html)
-        self.assertIn("Assign here", detail_html)
+        self.assertIn(f'data-move-url="/decks/{self.deck_id}/move-inventory"', detail_html)
+        self.assertIn('id="deckInspectorInventoryPanel"', detail_html)
+        self.assertIn('id="deckInspectorInventoryList"', detail_html)
+        self.assertIn('id="deckInspectorAllocationSummary"', detail_html)
+        self.assertNotIn("Inventory matching and allocation details", detail_html)
+
+    def test_deleting_deck_can_permanently_remove_allocated_inventory(self):
+        self.add_requirement(
+            "PG Wrong Import Card", 2, "pg-wrong-import-printing"
+        )
+        assigned_id = self.add_inventory(
+            "PG Wrong Import Card", "pg-wrong-import-printing", 2,
+            deck_id=self.deck_id,
+        )
+        free_id = self.add_inventory(
+            "PG Wrong Import Card", "pg-wrong-import-printing", 4,
+        )
+        other_deck_id = self.add_inventory(
+            "PG Wrong Import Card", "pg-wrong-import-printing", 1,
+            deck_id=self.other_deck_id,
+        )
+
+        response = self.client.post(
+            f"/decks/{self.deck_id}/delete",
+            data={
+                "csrf_token": f"csrf-{self.token}",
+                "delete_inventory": "1",
+            },
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 302)
+
+        conn = connect_app_database(expected_database="cardscanner_dev")
+        try:
+            deleted_deck = conn.execute(
+                "SELECT COUNT(*) AS n FROM app.decklists WHERE id = ?",
+                (self.deck_id,),
+            ).fetchone()["n"]
+            assigned = conn.execute(
+                "SELECT COUNT(*) AS n FROM app.inventory WHERE id = ?",
+                (assigned_id,),
+            ).fetchone()["n"]
+            free = conn.execute(
+                "SELECT deck_id, quantity FROM app.inventory WHERE id = ?",
+                (free_id,),
+            ).fetchone()
+            other = conn.execute(
+                "SELECT deck_id, quantity FROM app.inventory WHERE id = ?",
+                (other_deck_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+
+        self.assertEqual(deleted_deck, 0)
+        self.assertEqual(assigned, 0)
+        self.assertIsNone(free["deck_id"])
+        self.assertEqual(free["quantity"], 4)
+        self.assertEqual(other["deck_id"], self.other_deck_id)
+        self.assertEqual(other["quantity"], 1)
+
+    def test_deleting_deck_without_inventory_option_preserves_allocated_copies(self):
+        self.add_requirement(
+            "PG Preserved Deck Card", 1, "pg-preserved-deck-printing"
+        )
+        assigned_id = self.add_inventory(
+            "PG Preserved Deck Card", "pg-preserved-deck-printing", 3,
+            deck_id=self.deck_id,
+        )
+
+        response = self.client.post(
+            f"/decks/{self.deck_id}/delete",
+            data={"csrf_token": f"csrf-{self.token}"},
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 302)
+
+        conn = connect_app_database(expected_database="cardscanner_dev")
+        try:
+            row = conn.execute(
+                "SELECT deck_id, quantity, owner FROM app.inventory WHERE id = ?",
+                (assigned_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+
+        self.assertIsNone(row["deck_id"])
+        self.assertEqual(row["quantity"], 3)
+        self.assertEqual(row["owner"], self.owner)
 
     def test_removing_deck_card_returns_assigned_copies_to_free_pool(self):
         card_id = self.add_requirement(

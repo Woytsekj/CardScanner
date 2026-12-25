@@ -8985,7 +8985,9 @@ def decks_page():
     else:
         conn = connect_inventory()
         rows = conn.execute(
-            "SELECT d.*,COALESCE(SUM(dc.quantity),0) card_count FROM decklists d "
+            "SELECT d.*,COALESCE(SUM(dc.quantity),0) card_count, "
+            "COALESCE((SELECT SUM(i.quantity) FROM inventory i WHERE i.deck_id=d.id),0) "
+            "AS allocated_inventory_count FROM decklists d "
             "LEFT JOIN deck_cards dc ON dc.deck_id=d.id "
             "GROUP BY d.id ORDER BY d.updated_at DESC, d.name COLLATE NOCASE"
         ).fetchall()
@@ -10177,29 +10179,58 @@ def assign_free_to_deck(deck_id:int):
 @app.post("/decks/<int:deck_id>/move-inventory")
 @admin_required
 def move_inventory_to_deck(deck_id: int):
-    """Move a physical copy between deck allocations without changing its owner or printing."""
+    """Move a physical copy into this deck; supports form redirects and AJAX JSON."""
+    wants_json = (
+        request.headers.get("X-Requested-With", "").strip().lower() == "xmlhttprequest"
+        or request.accept_mimetypes.best == "application/json"
+    )
+    fuzzy = str(request.form.get("fuzzy") or "0").strip().lower() in {"1", "true", "yes", "on"}
+
+    def respond(message: str, *, success: bool = False, status_code: int = 200, destination: str = "deck"):
+        if wants_json:
+            return jsonify({"success": success, "message": message}), status_code
+        if destination == "decks":
+            return redirect(url_for("decks_page", message=message))
+        return redirect(url_for(
+            "deck_view", deck_id=deck_id,
+            fuzzy="1" if fuzzy else "0", message=message
+        ))
+
     if not _can_manage_deck(deck_id):
-        return redirect(url_for("decks_page", message="You can only change decks assigned to collections you manage."))
+        return respond(
+            "You can only change decks assigned to collections you manage.",
+            status_code=403,
+            destination="decks",
+        )
     try:
         inventory_id = int(request.form.get("inventory_id") or 0)
         quantity = max(1, int(request.form.get("quantity") or 1))
+        deck_card_id_raw = str(request.form.get("deck_card_id") or "").strip()
+        deck_card_id = int(deck_card_id_raw) if deck_card_id_raw else None
     except (TypeError, ValueError):
-        return redirect(url_for("deck_view", deck_id=deck_id, message="Choose a valid inventory copy and quantity."))
-    fuzzy = str(request.form.get("fuzzy") or "0").strip().lower() in {"1", "true", "yes", "on"}
+        return respond("Choose a valid inventory copy, deck card, and quantity.", status_code=400)
     if not _can_manage_inventory_row(inventory_id):
-        return redirect(url_for("deck_view", deck_id=deck_id, message="You can only move cards in collections you manage."))
+        return respond(
+            "You can only move cards in collections you manage.",
+            status_code=403,
+        )
 
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_app_db import connect_app_database
         from postgres.postgres_deck_lifecycle import move_inventory_to_deck as pg_move_inventory_to_deck
 
         conn = connect_app_database()
+        success = False
+        status_code = 400
         try:
             result = pg_move_inventory_to_deck(
-                conn, deck_id, inventory_id, quantity, fuzzy=fuzzy
+                conn, deck_id, inventory_id, quantity,
+                fuzzy=fuzzy, deck_card_id=deck_card_id,
             )
             if result["status"] == "moved":
                 conn.commit()
+                success = True
+                status_code = 200
                 message = (
                     f"Moved {result['quantity']} {result['card_name']} copy/copies "
                     f"into {result['deck_name']}. The previous decklist requirement "
@@ -10221,18 +10252,18 @@ def move_inventory_to_deck(deck_id: int):
                     "invalid_quantity": "Choose a valid inventory copy and quantity.",
                 }
                 message = messages.get(result["status"], "Could not move card.")
-        except Exception as exc:
+        except Exception:
             conn.rollback()
             app.logger.exception("PostgreSQL inventory-to-deck move failed")
-            message = f"Could not move card: {exc}"
+            message = "Could not move card because of a server error."
+            status_code = 500
         finally:
             conn.close()
-        return redirect(url_for(
-            "deck_view", deck_id=deck_id,
-            fuzzy="1" if fuzzy else "0", message=message
-        ))
+        return respond(message, success=success, status_code=status_code)
 
     conn = connect_inventory()
+    success = False
+    status_code = 400
     try:
         conn.execute("BEGIN IMMEDIATE")
         deck = conn.execute("SELECT id,name,person_name FROM decklists WHERE id=?", (deck_id,)).fetchone()
@@ -10256,13 +10287,19 @@ def move_inventory_to_deck(deck_id: int):
         matching_requirements = [card for card in requirements if _deck_inventory_matches(card, source, fuzzy=fuzzy)]
         if not matching_requirements:
             raise ValueError("That inventory copy does not match a card required by this deck.")
-        # Prefer a row that is not already an exact printing match. This makes a
-        # fuzzy assignment retarget the imported Archidekt/Moxfield placeholder
-        # to the physical printing the user actually selected.
-        target_requirement = next(
-            (card for card in matching_requirements if not _deck_inventory_matches(card, source, fuzzy=False)),
-            matching_requirements[0],
-        )
+        if deck_card_id is not None:
+            target_requirement = next(
+                (card for card in matching_requirements if int(card["id"]) == deck_card_id),
+                None,
+            )
+            if target_requirement is None:
+                raise ValueError("That inventory copy does not match the selected deck card.")
+        else:
+            # Backward compatibility for clients that do not send a target card ID.
+            target_requirement = next(
+                (card for card in matching_requirements if not _deck_inventory_matches(card, source, fuzzy=False)),
+                matching_requirements[0],
+            )
         previous_deck_id = source["deck_id"]
         if previous_deck_id is not None and int(previous_deck_id) == deck_id:
             raise ValueError("That copy is already assigned to this deck.")
@@ -10313,13 +10350,20 @@ def move_inventory_to_deck(deck_id: int):
             message += " The deck entry artwork/printing was updated to the copy you selected."
         if bool(target_requirement["any_printing"]):
             message += " Its generic basic-land requirement still accepts any art/printing."
-    except Exception as exc:
+        success = True
+        status_code = 200
+    except ValueError as exc:
         conn.rollback()
-        message = f"Could not move card: {exc}"
+        app.logger.warning("Inventory-to-deck move validation failed: %s", exc)
+        message = "Could not move card due to invalid input."
+    except Exception:
+        conn.rollback()
+        app.logger.exception("SQLite inventory-to-deck move failed")
+        message = "Could not move card because of a server error."
+        status_code = 500
     finally:
         conn.close()
-    return redirect(url_for("deck_view", deck_id=deck_id, fuzzy="1" if fuzzy else "0", message=message))
-
+    return respond(message, success=success, status_code=status_code)
 
 @app.get("/decks/<int:deck_id>/missing.csv")
 def deck_missing_csv(deck_id:int):
@@ -10872,22 +10916,31 @@ def enrich_metadata():
 def delete_deck(deck_id: int):
     if not _can_manage_deck(deck_id):
         return redirect(url_for("decks_page", message="You can only change decks assigned to collections you manage."))
+    delete_inventory = str(request.form.get("delete_inventory") or "").strip().lower() in {"1", "true", "yes", "on"}
     if DATABASE_BACKEND == "postgres":
         from postgres.postgres_app_db import connect_app_database
         from postgres.postgres_deck_lifecycle import delete_deck as pg_delete_deck
 
         conn = connect_app_database()
         try:
-            result = pg_delete_deck(conn, deck_id)
+            result = pg_delete_deck(
+                conn, deck_id, delete_inventory=delete_inventory
+            )
             if result["status"] == "deleted":
                 conn.commit()
                 if result.get("cover_filename"):
                     _remove_deck_cover_file(result["cover_filename"])
-                moved_qty = int(result["moved_quantity"])
-                message = (
-                    f"Deck deleted. Unassigned {moved_qty} inventory copies; "
-                    "physical storage locations were preserved."
-                )
+                affected_qty = int(result.get("inventory_quantity", 0))
+                if delete_inventory:
+                    message = (
+                        f"Deck deleted. Permanently removed {affected_qty} assigned "
+                        "inventory copies from your collection."
+                    )
+                else:
+                    message = (
+                        f"Deck deleted. Unassigned {affected_qty} inventory copies; "
+                        "physical storage locations were preserved."
+                    )
                 return redirect(url_for("decks_page", message=message))
             conn.rollback()
             return redirect(url_for("decks_page", message="Deck not found."))
@@ -10906,15 +10959,25 @@ def delete_deck(deck_id: int):
             conn.rollback()
             return redirect(url_for("decks_page", message="Deck not found."))
         rows = conn.execute("SELECT id,quantity FROM inventory WHERE deck_id=?", (deck_id,)).fetchall()
-        moved_qty = sum(max(0, int(row["quantity"] or 0)) for row in rows)
-        # Unassign copies, preserving physical location, quantity, finish, owner, and sale flag.
-        conn.execute("UPDATE inventory SET deck_id=NULL WHERE deck_id=?", (deck_id,))
+        inventory_qty = sum(max(0, int(row["quantity"] or 0)) for row in rows)
+        if delete_inventory:
+            # Only physical rows allocated to this deck are removed. Free-pool
+            # copies and allocations belonging to other decks are untouched.
+            conn.execute("DELETE FROM inventory WHERE deck_id=?", (deck_id,))
+        else:
+            # Default behavior preserves copies and their physical metadata.
+            conn.execute("UPDATE inventory SET deck_id=NULL WHERE deck_id=?", (deck_id,))
         conn.execute("DELETE FROM deck_cards WHERE deck_id=?", (deck_id,))
         cur = conn.execute("DELETE FROM decklists WHERE id=?", (deck_id,))
         conn.commit()
         if cur.rowcount and deck["cover_filename"]:
             _remove_deck_cover_file(deck["cover_filename"])
-        message = f"Deck deleted. Unassigned {moved_qty} inventory copies; physical storage locations were preserved." if cur.rowcount else "Deck not found."
+        if not cur.rowcount:
+            message = "Deck not found."
+        elif delete_inventory:
+            message = f"Deck deleted. Permanently removed {inventory_qty} assigned inventory copies from your collection."
+        else:
+            message = f"Deck deleted. Unassigned {inventory_qty} inventory copies; physical storage locations were preserved."
         return redirect(url_for("decks_page", message=message))
     except Exception as exc:
         conn.rollback()

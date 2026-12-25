@@ -24,7 +24,13 @@ def fetch_deck_list_data(conn):
         """
         SELECT
             d.*,
-            COALESCE(SUM(dc.quantity), 0)::bigint AS card_count
+            COALESCE(SUM(dc.quantity), 0)::bigint AS card_count,
+            COALESCE((
+                SELECT SUM(i.quantity)
+                FROM app.inventory AS i
+                WHERE i.game_id = d.game_id
+                  AND i.deck_id = d.id
+            ), 0)::bigint AS allocated_inventory_count
         FROM app.decklists AS d
         LEFT JOIN app.deck_cards AS dc
           ON dc.deck_id = d.id

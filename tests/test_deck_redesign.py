@@ -159,6 +159,187 @@ class DeckRedesignDatabaseTests(unittest.TestCase):
         old_comparison, _ = app_module.deck_comparison(previous, "Jonathan")
         self.assertEqual(old_comparison[0]["sources"][0]["status"], "other-deck")
 
+    def test_inventory_to_deck_supports_ajax_json_without_redirect(self) -> None:
+        deck_id = self.add_deck("AJAX allocation")
+        requirement_id = self.add_requirement(deck_id)
+        inventory_id = self.add_inventory("Jonathan", quantity=2)
+
+        response = self.client.post(
+            f"/decks/{deck_id}/move-inventory",
+            data={
+                "csrf_token": self.csrf,
+                "inventory_id": str(inventory_id),
+                "deck_card_id": str(requirement_id),
+                "quantity": "1",
+            },
+            headers={
+                "Accept": "application/json",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload["success"], payload)
+        self.assertIn("Moved 1", payload["message"])
+
+        conn = self.connect()
+        rows = conn.execute(
+            "SELECT deck_id,quantity FROM inventory WHERE owner='Jonathan' AND scryfall_id='deck-printing' ORDER BY id"
+        ).fetchall()
+        conn.close()
+        self.assertEqual(sum(int(row["quantity"]) for row in rows), 2)
+        self.assertEqual(sum(int(row["quantity"]) for row in rows if row["deck_id"] == deck_id), 1)
+        self.assertEqual(sum(int(row["quantity"]) for row in rows if row["deck_id"] is None), 1)
+
+    def test_ajax_assignment_targets_the_selected_duplicate_deck_requirement(self) -> None:
+        deck_id = self.add_deck("Selected duplicate requirement")
+        first_id = self.add_requirement(
+            deck_id, name="Psychosis Crawler", quantity=1, sid="first-placeholder"
+        )
+        second_id = self.add_requirement(
+            deck_id, name="Psychosis Crawler", quantity=1, sid="second-placeholder"
+        )
+        inventory_id = self.add_inventory(
+            "Jonathan", name="Psychosis Crawler", sid="owned-alt-printing", quantity=1
+        )
+
+        response = self.client.post(
+            f"/decks/{deck_id}/move-inventory",
+            data={
+                "csrf_token": self.csrf,
+                "inventory_id": str(inventory_id),
+                "deck_card_id": str(second_id),
+                "quantity": "1",
+                "fuzzy": "1",
+            },
+            headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertTrue(response.get_json()["success"])
+
+        conn = self.connect()
+        rows = {
+            int(row["id"]): row["scryfall_id"]
+            for row in conn.execute(
+                "SELECT id,scryfall_id FROM deck_cards WHERE deck_id=?",
+                (deck_id,),
+            ).fetchall()
+        }
+        conn.close()
+        self.assertEqual(rows[first_id], "first-placeholder")
+        self.assertEqual(rows[second_id], "owned-alt-printing")
+
+    def test_deck_dashboard_shows_allocated_inventory_copy_count(self) -> None:
+        deck_id = self.add_deck("Inventory count dashboard")
+        self.add_requirement(deck_id)
+        self.add_inventory("Jonathan", deck_id=deck_id, quantity=3)
+
+        response = self.client.get("/decks", base_url="http://localhost")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('data-allocated-copies="3"', response.get_data(as_text=True))
+
+    def test_deck_view_exposes_inventory_assignment_in_sidebar_not_bottom_table(self) -> None:
+        deck_id = self.add_deck("Sidebar allocation")
+        self.add_requirement(deck_id)
+        self.add_inventory("Jonathan", quantity=1)
+
+        response = self.client.get(f"/decks/{deck_id}", base_url="http://localhost")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('id="deckInspectorInventoryPanel"', html)
+        self.assertIn('id="deckInspectorMoveStatus"', html)
+        self.assertIn("Inventory &amp; deck assignment", html)
+        self.assertNotIn("Inventory matching and allocation details", html)
+        self.assertNotIn('class="deck-allocation-details"', html)
+
+    def test_deleting_deck_defaults_to_returning_allocated_inventory_to_free_pool(self) -> None:
+        deck_id = self.add_deck("Delete deck preserve inventory")
+        card_id = self.add_requirement(
+            deck_id, name="Preserved Card", quantity=2, sid="preserved-printing"
+        )
+        inventory_id = self.add_inventory(
+            "Jonathan", name="Preserved Card", sid="preserved-printing",
+            deck_id=deck_id, quantity=3,
+        )
+
+        response = self.client.post(
+            f"/decks/{deck_id}/delete",
+            data={"csrf_token": self.csrf},
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 302)
+
+        conn = self.connect()
+        deck_exists = conn.execute(
+            "SELECT COUNT(*) FROM decklists WHERE id=?", (deck_id,)
+        ).fetchone()[0]
+        card_exists = conn.execute(
+            "SELECT COUNT(*) FROM deck_cards WHERE id=?", (card_id,)
+        ).fetchone()[0]
+        inventory = conn.execute(
+            "SELECT deck_id,quantity,owner,location FROM inventory WHERE id=?",
+            (inventory_id,),
+        ).fetchone()
+        conn.close()
+
+        self.assertEqual(deck_exists, 0)
+        self.assertEqual(card_exists, 0)
+        self.assertIsNone(inventory["deck_id"])
+        self.assertEqual(inventory["quantity"], 3)
+        self.assertEqual(inventory["owner"], "Jonathan")
+        self.assertEqual(inventory["location"], "Binder A")
+
+    def test_deleting_deck_can_permanently_remove_only_its_allocated_inventory(self) -> None:
+        deck_id = self.add_deck("Delete wrong imported deck")
+        other_deck_id = self.add_deck("Keep other deck")
+        self.add_requirement(
+            deck_id, name="Wrong Import Card", quantity=2, sid="wrong-import-printing"
+        )
+        assigned_id = self.add_inventory(
+            "Jonathan", name="Wrong Import Card", sid="wrong-import-printing",
+            deck_id=deck_id, quantity=2,
+        )
+        free_id = self.add_inventory(
+            "Jonathan", name="Wrong Import Card", sid="wrong-import-printing",
+            deck_id=None, quantity=4,
+        )
+        other_deck_inventory_id = self.add_inventory(
+            "Jonathan", name="Wrong Import Card", sid="wrong-import-printing",
+            deck_id=other_deck_id, quantity=1,
+        )
+
+        response = self.client.post(
+            f"/decks/{deck_id}/delete",
+            data={"csrf_token": self.csrf, "delete_inventory": "1"},
+            base_url="http://localhost",
+        )
+        self.assertEqual(response.status_code, 302)
+
+        conn = self.connect()
+        deck_exists = conn.execute(
+            "SELECT COUNT(*) FROM decklists WHERE id=?", (deck_id,)
+        ).fetchone()[0]
+        assigned_exists = conn.execute(
+            "SELECT COUNT(*) FROM inventory WHERE id=?", (assigned_id,)
+        ).fetchone()[0]
+        free = conn.execute(
+            "SELECT deck_id,quantity FROM inventory WHERE id=?", (free_id,)
+        ).fetchone()
+        other_deck_inventory = conn.execute(
+            "SELECT deck_id,quantity FROM inventory WHERE id=?",
+            (other_deck_inventory_id,),
+        ).fetchone()
+        conn.close()
+
+        self.assertEqual(deck_exists, 0)
+        self.assertEqual(assigned_exists, 0)
+        self.assertIsNone(free["deck_id"])
+        self.assertEqual(free["quantity"], 4)
+        self.assertEqual(other_deck_inventory["deck_id"], other_deck_id)
+        self.assertEqual(other_deck_inventory["quantity"], 1)
+
     def test_removing_deck_card_returns_its_assigned_copies_to_free_pool(self) -> None:
         deck_id = self.add_deck("Remove card returns copies")
         card_id = self.add_requirement(
@@ -515,8 +696,19 @@ class DeckWorkspaceUiRegressionTests(unittest.TestCase):
         self.assertIn("name=\"scryfall_id\"", template)
 
     def test_postgres_mode_does_not_hide_inventory_assignment_controls(self) -> None:
-        template = (Path(__file__).resolve().parents[1] / "templates" / "deck_view.html").read_text(encoding="utf-8")
-        self.assertIn("{% if deck_editable and source.can_move %}", template)
+        root = Path(__file__).resolve().parents[1]
+        template = (root / "templates" / "deck_view.html").read_text(encoding="utf-8")
+        inspector = (root / "templates" / "_card_inspector.html").read_text(encoding="utf-8")
+        script = (root / "static" / "deck-card-inspector.js").read_text(encoding="utf-8")
+
+        self.assertIn("{% include '_card_inspector.html' %}", template)
+        self.assertIn('id="deckInspectorInventoryPanel"', inspector)
+        self.assertIn('id="deckInspectorInventoryList"', inspector)
+        self.assertIn('data-move-url=', inspector)
+        self.assertIn("panel.dataset.deckEditable === '1'", script)
+        self.assertIn("source.can_move === true", script)
+        self.assertIn("deck-inspector-source-move-form", script)
+        self.assertIn('name="deck_card_id"', script)
         self.assertNotIn("source.can_move and not postgres_mode", template)
 
     def test_card_inspector_has_permission_scoped_assign_action(self) -> None:

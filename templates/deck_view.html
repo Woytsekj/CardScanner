@@ -3,11 +3,11 @@
 <meta charset="utf-8">
 <meta name="csrf-token" content="{{ csrf_token }}"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ deck.name }} · MTG Scanner Inventory</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.28.0') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.30.0') }}">
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
 <script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
 <script src="{{ url_for('static', filename='price-history.js', v='39.27.0') }}" defer></script>
-<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.28.0') }}" defer></script>
+<script src="{{ url_for('static', filename='deck-card-inspector.js', v='39.30.0') }}" defer></script>
 </head><body>
 {% set page_title = deck.name %}
 {% set page_subtitle = (deck.format or 'Format not set') ~ ' · ' ~ deck.source|capitalize ~ ' · Deck for ' ~ (deck.person_name or selected_owner or 'Unassigned') %}
@@ -157,6 +157,9 @@
         data-tcgplayer-id="{{ item.tcgplayer_id or '' }}" data-set-code="{{ item.set_code or '' }}"
         data-collector-number="{{ item.collector_number or '' }}" data-finish="{{ item.finish or 'normal' }}"
         data-category="{{ item.category }}" data-required="{{ item.required }}"
+        data-assigned="{{ item.assigned }}" data-free-available="{{ item.free_available }}"
+        data-other-deck-available="{{ item.other_deck_available }}"
+        data-other-people-available="{{ item.other_people_available }}" data-missing="{{ item.missing }}"
         data-price="{{ item.price or '' }}"
         data-search="{{ (item.name ~ ' ' ~ item.category ~ ' ' ~ (item.set_code or '') ~ ' ' ~ (item.collector_number or '') ~ ' ' ~ (item.role_tags|join(' ')))|lower }}"
         data-proxy-line="{{ item.required }} {{ item.name }}{% if item.set_code %} ({{ item.set_code }}){% endif %}{% if item.collector_number %} #{{ item.collector_number }}{% endif %}{% if item.finish == 'foil' %} [Foil]{% elif item.finish == 'etched' %} [Etched Foil]{% endif %}{% if item.scryfall_id %} [Scryfall: {{ item.scryfall_id }}]{% endif %}">
@@ -473,45 +476,7 @@
     </section>
   </aside>
 </section>
-<details class="deck-allocation-details">
-  <summary>Inventory matching and allocation details <span class="subtle">· existing priority order and physical-source controls</span></summary>
-  <section class="deck-source-tools"><div class="deck-source-heading"><div><h2>Find cards for this deck</h2><p class="subtle">Every matching inventory source is shown in priority order; lower-priority matches are not hidden.</p></div></div>
-    <div class="deck-source-legend" aria-label="Card availability legend"><span class="deck-state current"><i></i> Green · assigned to this deck</span><span class="deck-state free"><i></i> Yellow · owner's free pool</span><span class="deck-state other-deck"><i></i> Blue · owner's other deck</span><span class="deck-state other-owner"><i></i> Purple · another person's card</span><span class="deck-state missing"><i></i> Red · need to buy</span></div>
-  </section>
-  <section class="table-card deck-allocation-table"><div class="table-wrap">
-    <table><thead><tr><th>Card requirement</th><th>Role tags</th><th>Finish</th><th>Required</th><th>Here</th><th>Free</th><th>Other decks</th><th>Other owners</th><th>Buy</th><th>Matching inventory sources · priority order</th></tr></thead><tbody id="deckAllocationRows">
-    {% for item in comparison %}
-      <tr class="deck-allocation-row status-{{ item.availability_status }}" data-deck-row data-proxy-status="{{ item.proxy_status or 'none' }}"
-        data-search="{{ (item.name ~ ' ' ~ (item.set_code or '') ~ ' ' ~ (item.collector_number or '') ~ ' ' ~ item.availability_label ~ ' ' ~ (item.sources|map(attribute='owner')|join(' ')) ~ ' ' ~ (item.sources|map(attribute='deck_name')|join(' ')) ~ ' ' ~ (item.sources|map(attribute='location')|join(' ')))|lower }}">
-        <td class="name-cell"><div class="name-with-thumb">{% if item.image_url %}<img src="{{ item.image_url }}" class="thumb" alt="" loading="lazy">{% else %}<div class="thumb placeholder-thumb">—</div>{% endif %}<div>
-          <div class="card-title">{{ item.name }}</div><div class="subtle">{{ item.category }} · {% if item.any_printing %}<strong>Any artwork / printing</strong>{% else %}{{ item.set_code or 'Any set' }} #{{ item.collector_number or 'Any collector number' }}{% endif %}</div>
-          {% if item.tcgplayer_id %}<div class="subtle"><a class="external-card-link" href="https://www.tcgplayer.com/product/{{ item.tcgplayer_id|urlencode }}" target="_blank" rel="noopener noreferrer">TCGplayer #{{ item.tcgplayer_id }} ↗</a></div>{% endif %}
-          {% if deck_editable %}<button type="button" class="deck-row-edit-trigger" data-deck-edit data-card-id="{{ item.id }}" data-name="{{ item.name }}" data-quantity="{{ item.required }}"
-            data-set-code="{{ item.set_code or '' }}" data-collector-number="{{ item.collector_number or '' }}" data-category="{{ item.category }}"
-            data-role-tags="{{ item.role_tags|join(', ') }}" data-finish="{{ item.finish }}" data-scryfall-id="{{ item.scryfall_id or '' }}"
-            data-tcgplayer-id="{{ item.tcgplayer_id or '' }}" data-any-printing="{{ '1' if item.any_printing else '0' }}"
-            data-proxy-status="{{ item.proxy_status or 'none' }}">Edit card</button>{% endif %}
-        </div></div></td>
-        <td><div class="deck-tag-list">{% for tag in item.role_tags %}<span class="deck-tag">{{ tag }}</span>{% endfor %}</div></td><td><span class="finish-pill {{ item.finish }}">{% if item.finish == 'etched' %}Etched Foil{% else %}{{ item.finish|capitalize }}{% endif %}</span></td>
-        <td>{{ item.required }}</td><td>{{ item.assigned }}</td><td>{{ item.free_available }}</td><td>{{ item.other_deck_available }}</td><td>{{ item.other_people_available }}</td><td>{% if item.missing %}<strong class="deck-missing-count">{{ item.missing }}</strong>{% else %}0{% endif %}</td>
-        <td class="deck-sources-cell"><div class="deck-source-list">
-        {% for source in item.sources %}<div class="deck-source-row source-{{ source.status }}"><div class="deck-source-copy"><span class="deck-source-badge">{{ source.status_label }}</span><strong>{{ source.quantity }} × {{ item.name }}</strong>
-          <span class="deck-source-meta">{{ source.owner }}{% if source.deck_name %} · {{ source.deck_name }}{% else %} · Free pool{% endif %} · {{ source.location }} · {% if source.finish == 'etched' %}Etched Foil{% else %}{{ source.finish|capitalize }}{% endif %} · {{ source.set_code or 'Unknown set' }} #{{ source.collector_number or '—' }}</span></div>
-          {% if deck_editable and source.can_move %}<form method="post" action="{{ url_for('move_inventory_to_deck', deck_id=deck.id) }}" class="deck-source-move-form"
-            data-confirm="{% if source.status == 'other-deck' %}Move {{ item.name }} from {{ source.deck_name }} into {{ deck.name }}? The copy will leave {{ source.deck_name }}, but its decklist requirement will remain and show the copy as blue.{% else %}Assign {{ item.name }} from the free pool to {{ deck.name }}?{% endif %}"
-            onsubmit="return confirm('Move ' + this.elements.quantity.value + ' copy/copies? ' + this.dataset.confirm);">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="inventory_id" value="{{ source.inventory_id }}">
-            <input class="deck-source-quantity" type="number" name="quantity" min="1" max="{{ source.quantity }}" value="1" aria-label="Copies to move">
-            <input type="hidden" name="fuzzy" value="{{ '1' if fuzzy else '0' }}"><button class="button secondary deck-source-action" type="submit">{% if source.status == 'other-deck' %}Move here{% else %}Assign here{% endif %}</button>
-          </form>{% elif source.status == 'other-owner' %}<span class="deck-source-protected">Owner: {{ source.owner }} · no automatic transfer</span>{% endif %}
-        </div>{% endfor %}
-        {% if item.missing %}<div class="deck-source-row source-missing"><div class="deck-source-copy"><span class="deck-source-badge">Need to buy</span><strong>{{ item.missing }} × {{ item.name }}</strong><span class="deck-source-meta">No matching copy exists anywhere in tracked inventory.</span></div></div>{% endif %}
-        {% if not item.sources and not item.missing %}<span class="subtle">Already satisfied.</span>{% endif %}</div></td>
-      </tr>
-    {% else %}<tr><td colspan="10" class="empty">No cards in this deck.</td></tr>{% endfor %}
-    </tbody></table>
-  </div></section>
-</details>
+
 
 
 {% set card_inspector_eyebrow = 'Deck card' %}
