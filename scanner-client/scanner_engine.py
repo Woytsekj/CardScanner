@@ -1013,8 +1013,19 @@ def normalize_print_finish(value) -> str:
     return "normal"
 
 
+def supports_print_finish(finish, finishes=None) -> bool:
+    """Return whether the printing explicitly advertises the requested finish."""
+    wanted = normalize_print_finish(finish)
+    available = {
+        normalize_print_finish(value)
+        for value in (finishes or [])
+        if str(value or "").strip()
+    }
+    return wanted in available
+
+
 def choose_supported_print_finish(preferred, finishes=None) -> str:
-    """Choose an exact physical finish supported by the selected Scryfall printing."""
+    """Choose a finish supported by the printing; unknown metadata never implies etched."""
     wanted = normalize_print_finish(preferred)
     available = {
         normalize_print_finish(value)
@@ -1022,7 +1033,9 @@ def choose_supported_print_finish(preferred, finishes=None) -> str:
         if str(value or "").strip()
     }
     if not available:
-        return wanted
+        # The desktop art-hash catalog has no finish metadata. In that case,
+        # preserve Normal/Foil preferences but never assume Etched is supported.
+        return "normal" if wanted == "etched" else wanted
     if wanted in available:
         return wanted
     for candidate in ("normal", "foil", "etched"):

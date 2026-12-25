@@ -85,6 +85,24 @@ class ScannerMetadataTests(unittest.TestCase):
         })
         self.assertEqual(key, "printing:sol ring|c21|123")
 
+    def test_etched_finish_requires_explicit_printing_metadata(self):
+        self.assertFalse(self.eng.supports_print_finish("etched", []))
+        self.assertFalse(
+            self.eng.supports_print_finish("etched", ["nonfoil", "foil"])
+        )
+        self.assertTrue(
+            self.eng.supports_print_finish("etched", ["nonfoil", "etched"])
+        )
+        self.assertEqual(self.eng.choose_supported_print_finish("etched", []), "normal")
+        self.assertEqual(
+            self.eng.choose_supported_print_finish("etched", ["nonfoil", "foil"]),
+            "normal",
+        )
+        self.assertEqual(
+            self.eng.choose_supported_print_finish("etched", ["nonfoil", "etched"]),
+            "etched",
+        )
+
     def test_lite_engine_starts_without_easyocr_or_pytorch(self):
         original_import_module = importlib.import_module
 
