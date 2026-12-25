@@ -1118,6 +1118,8 @@ class ScannerWindow(QMainWindow):
         review_layout.addWidget(search_hint)
 
         self.review_results = QListWidget()
+        # Keep full printing objects in Python; Qt.UserRole stores only a safe string key.
+        self.review_result_cards = {}
         self.review_results.setMinimumHeight(120)
         self.review_results.setStyleSheet("")
         self.review_results.currentItemChanged.connect(self.on_review_search_selection_changed)
@@ -2108,6 +2110,21 @@ class ScannerWindow(QMainWindow):
             and self.review_collector_edit.text().strip().casefold() == expected_number
         )
 
+    def pending_printing_finishes(self):
+        """Return the selected printing's known Scryfall finish list, if available."""
+        card = self.pending_card if isinstance(self.pending_card, dict) else {}
+        for key in ("server_finishes", "finishes"):
+            finishes = card.get(key)
+            if isinstance(finishes, (list, tuple)) and finishes:
+                return list(finishes)
+        return []
+
+    def pending_finish_is_supported(self):
+        """Etched must be explicitly advertised by this exact printing."""
+        if eng.normalize_print_finish(getattr(self, "pending_finish", "normal")) != "etched":
+            return True
+        return eng.supports_print_finish("etched", self.pending_printing_finishes())
+
     def update_review_save_state(self):
         if not hasattr(self, "save_button"):
             return
@@ -2121,8 +2138,16 @@ class ScannerWindow(QMainWindow):
                 and (self.current_person or {}).get("id") is not None
             )
         fields_match = self.review_fields_match_pending()
-        self.save_button.setEnabled(bool(self.review_active and identity_ready and fields_match))
-        if self.review_active and self.pending_card and not fields_match:
+        finish_supported = self.pending_finish_is_supported()
+        self.save_button.setEnabled(bool(
+            self.review_active and identity_ready and fields_match and finish_supported
+        ))
+        if self.review_active and self.pending_card and not finish_supported:
+            self.review_detail_label.setText(
+                "Etched Foil is not listed as a supported finish for this printing. "
+                "Choose a finish that this printing actually offers."
+            )
+        elif self.review_active and self.pending_card and not fields_match:
             self.review_detail_label.setText(
                 "The edited name, set, or collector number no longer matches the selected printing. "
                 "Choose the correct printing from the inline results before saving."
@@ -2526,6 +2551,7 @@ class ScannerWindow(QMainWindow):
         self.show_review_card_image(card)
         self.update_review_save_state()
         self.review_results.clear()
+        self.review_result_cards = {}
         if isinstance(card, dict):
             set_code = str(card.get("set") or "?").upper()
             collector = str(card.get("collector_number") or "?")
@@ -2533,7 +2559,9 @@ class ScannerWindow(QMainWindow):
                 f"{card.get('name') or 'Recognized printing'}\n"
                 f"{set_code} #{collector}  ·  SCAN CANDIDATE  ·  searching alternatives…"
             )
-            candidate_item.setData(Qt.UserRole, card)
+            review_key = eng.printing_review_key(card)
+            self.review_result_cards[review_key] = card
+            candidate_item.setData(Qt.UserRole, review_key)
             candidate_item.setToolTip(
                 "This is the printing already identified by the scan. "
                 "Other printings will appear here as the catalog search completes."
@@ -2578,8 +2606,18 @@ class ScannerWindow(QMainWindow):
         try:
             self.update_review_search_results()
         except Exception as exc:
-            self.debug_event(f"Printing search crashed: {type(exc).__name__}")
+            trace = traceback.extract_tb(exc.__traceback__)
+            location = trace[-1] if trace else None
+            detail = (
+                f" at {location.filename}:{location.lineno} in {location.name}"
+                if location else ""
+            )
+            self.debug_event(
+                f"Printing search crashed: {type(exc).__name__}: {exc}{detail}"
+            )
+            print(f"[PRINTING SEARCH] Unexpected error:\n{traceback.format_exc()}")
             self.review_results.clear()
+            self.review_result_cards = {}
             self.change_printing_button.setEnabled(False)
             query = self.review_name_edit.text().strip()
             pending = getattr(self, "pending_card", None)
@@ -2593,7 +2631,9 @@ class ScannerWindow(QMainWindow):
                     f"{pending.get('name') or 'Recognized printing'}\n"
                     f"{set_code} #{collector}  ·  SCAN CANDIDATE  ·  search error"
                 )
-                item.setData(Qt.UserRole, pending)
+                review_key = eng.printing_review_key(pending)
+                self.review_result_cards[review_key] = pending
+                item.setData(Qt.UserRole, review_key)
                 item.setToolTip(
                     "The scan candidate is still available. Review the debug log for "
                     "the printing-search error before relying on alternative results."
@@ -2611,6 +2651,7 @@ class ScannerWindow(QMainWindow):
         query = self.review_name_edit.text().strip()
         if len(query) < 2:
             self.review_results.clear()
+            self.review_result_cards = {}
             self.change_printing_button.setEnabled(False)
             item = QListWidgetItem("Enter at least two characters of the card name.")
             item.setFlags(Qt.NoItemFlags)
@@ -2762,6 +2803,7 @@ class ScannerWindow(QMainWindow):
         if not cards:
             self.debug_event("Printing search produced no candidates for the current review query")
             self.review_results.clear()
+            self.review_result_cards = {}
             self.change_printing_button.setEnabled(False)
             item = QListWidgetItem(
                 "No printing matches for this search. Try another part of the card name or check the catalog."
@@ -2772,6 +2814,7 @@ class ScannerWindow(QMainWindow):
 
         # Keep the previous candidate visible until a completed search can replace it.
         self.review_results.clear()
+        self.review_result_cards = {}
         self.review_result_scores = {}
         for card in cards:
             total, _metadata, distance, set_match, number_match = evidence(card)
@@ -2808,7 +2851,9 @@ class ScannerWindow(QMainWindow):
                 f"{set_code} #{collector}  ·  {art_label}  ·  {comparison_label}  ·  SCORE {total}"
             )
             item = QListWidgetItem(label)
-            item.setData(Qt.UserRole, card)
+            review_key = eng.printing_review_key(card)
+            self.review_result_cards[review_key] = card
+            item.setData(Qt.UserRole, review_key)
             item.setToolTip(
                 f"{card.get('name', 'Unknown')} · {set_code} #{collector}\n"
                 f"{art_strength}; {comparison_label.lower()}; combined ranking score {total}. "
@@ -2823,7 +2868,11 @@ class ScannerWindow(QMainWindow):
         self.review_results.setCurrentRow(0)
 
     def on_review_search_selection_changed(self, current, _previous):
-        card = current.data(Qt.UserRole) if current else None
+        review_key = current.data(Qt.UserRole) if current else None
+        card = (
+            self.review_result_cards.get(review_key)
+            if isinstance(review_key, str) else None
+        )
         self.change_printing_button.setEnabled(isinstance(card, dict))
         if not isinstance(card, dict):
             return
@@ -2851,7 +2900,11 @@ class ScannerWindow(QMainWindow):
 
     def apply_selected_review_printing(self):
         item = self.review_results.currentItem()
-        selected = item.data(Qt.UserRole) if item else None
+        review_key = item.data(Qt.UserRole) if item else None
+        selected = (
+            self.review_result_cards.get(review_key)
+            if isinstance(review_key, str) else None
+        )
         if not isinstance(selected, dict):
             return
 
@@ -2923,20 +2976,27 @@ class ScannerWindow(QMainWindow):
             "Review and save when correct."
         )
 
-    def set_finish_options(self, finishes=None, preferred=None):
-        """Populate the review selector with the exact finishes available on a printing."""
+    def set_finish_options(self, finishes=None, preferred=None, *, allow_unknown=False):
+        """Show printing-supported finishes; unknown data never exposes Etched Foil."""
         supported = []
         for raw in finishes or []:
             finish = eng.normalize_print_finish(raw)
             if finish not in supported:
                 supported.append(finish)
         if not supported:
-            supported = ["normal", "foil", "etched"]
+            # Local art-hash entries don't include Scryfall finish metadata. Keep
+            # the common choices, but never offer Etched without explicit proof.
+            supported = ["normal", "foil", "etched"] if allow_unknown else ["normal", "foil"]
         supported = [finish for finish in ("normal", "foil", "etched") if finish in supported]
-        selected = eng.choose_supported_print_finish(
-            preferred if preferred is not None else self.pending_finish,
-            finishes,
-        )
+        if allow_unknown and not finishes:
+            selected = eng.normalize_print_finish(
+                preferred if preferred is not None else self.pending_finish
+            )
+        else:
+            selected = eng.choose_supported_print_finish(
+                preferred if preferred is not None else self.pending_finish,
+                finishes,
+            )
         if selected not in supported:
             selected = supported[0] if supported else "normal"
 
@@ -3498,6 +3558,18 @@ class ScannerWindow(QMainWindow):
             )
             return
 
+        finish = eng.normalize_print_finish(
+            getattr(self, "pending_finish", eng.normalized_finish(self.is_foil_mode))
+        )
+        if finish == "etched" and not self.pending_finish_is_supported():
+            self.set_finish_options(self.pending_printing_finishes(), "normal")
+            self.update_review_save_state()
+            self.set_status(
+                "Not saved: Etched Foil is not listed for this printing. "
+                "The finish was reset to a supported option; verify the card and try again."
+            )
+            return
+
         person = self.current_person or {}
         if eng.SERVER_URL:
             expected_account = str(eng.SESSION_USERNAME or "").strip().casefold()
@@ -3513,7 +3585,6 @@ class ScannerWindow(QMainWindow):
                 return
 
         owner = str(person.get("name") or "Me").strip() or "Me"
-        finish = getattr(self, "pending_finish", eng.normalized_finish(self.is_foil_mode))
         quantity = max(1, int(getattr(self, "pending_quantity", 1)))
         location_data = self.location_combo.currentData()
         location_name = location_data.get("name") if isinstance(location_data, dict) else None
@@ -3565,7 +3636,7 @@ class ScannerWindow(QMainWindow):
         self.pending_scan_hashes = None
         self.pending_price = None
         self.pending_finish = eng.normalize_print_finish(self.finish_combo.currentData())
-        self.set_finish_options(None, self.pending_finish)
+        self.set_finish_options(None, self.pending_finish, allow_unknown=True)
         self.pending_quantity = 1
         self.review_quantity_spin.setValue(1)
         self.vending_checkbox.setChecked(self.vending_default)
@@ -3592,6 +3663,8 @@ class ScannerWindow(QMainWindow):
         if hasattr(self, "review_search_timer"):
             self.review_search_timer.stop()
         self.review_results.clear()
+        self.review_result_cards = {}
+        self.review_result_scores = {}
         self.save_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
         self.change_printing_button.setEnabled(False)

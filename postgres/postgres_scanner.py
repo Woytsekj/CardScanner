@@ -163,7 +163,13 @@ def resolve_printing_price_mapping(conn, scryfall_id: str) -> dict:
                 NULLIF(m.target_external_product_id, ''),
                 NULLIF(p.metadata->>'tcgplayer_id', '')
             ) AS tcgplayer_id,
-            COALESCE(m.finishes, p.metadata->'finishes', '[]'::jsonb) AS finishes,
+            CASE
+                WHEN COALESCE(cardinality(p.available_finishes), 0) > 0
+                    THEN to_jsonb(p.available_finishes)
+                WHEN jsonb_typeof(p.metadata->'finishes') = 'array'
+                    THEN p.metadata->'finishes'
+                ELSE '[]'::jsonb
+            END AS finishes,
             COALESCE(c.name, p.metadata->>'name') AS name,
             s.set_code,
             p.collector_number
@@ -322,8 +328,27 @@ def insert_or_increment_scan(
 
     scan_time = _scan_datetime(payload.get("scan_time"))
     scan_id = str(payload.get("scan_id") or "").strip()[:64] or None
+
+    # Etched is a distinct physical finish. Require explicit Scryfall catalog
+    # evidence for this printing; a stale or hand-crafted client payload must
+    # not be able to store an ordinary printing as Etched Foil.
+    price_mapping = None
+    if finish == "etched":
+        price_mapping = resolve_printing_price_mapping(conn, scryfall_id)
+        supported_finishes = {
+            normalize_finish(value)
+            for value in price_mapping.get("finishes", [])
+            if str(value or "").strip()
+        }
+        if "etched" not in supported_finishes:
+            raise UserInputError(
+                f"{name} does not support Etched Foil for this printing."
+            )
+
     if not tcgplayer_id:
-        tcgplayer_id = resolve_printing_price_mapping(conn, scryfall_id).get("tcgplayer_id")
+        if price_mapping is None:
+            price_mapping = resolve_printing_price_mapping(conn, scryfall_id)
+        tcgplayer_id = price_mapping.get("tcgplayer_id")
 
     printing = conn.execute(
         """
@@ -627,11 +652,13 @@ def fetch_mobile_catalog_search_results(
             ) AS tcgplayer_id,
             p.collector_number,
             s.name AS set_name,
-            COALESCE(
-                m.finishes,
-                p.metadata->'finishes',
-                '[]'::jsonb
-            ) AS finishes,
+            CASE
+                WHEN COALESCE(cardinality(p.available_finishes), 0) > 0
+                    THEN to_jsonb(p.available_finishes)
+                WHEN jsonb_typeof(p.metadata->'finishes') = 'array'
+                    THEN p.metadata->'finishes'
+                ELSE '[]'::jsonb
+            END AS finishes,
             {rank_sql} AS match_rank
         FROM catalog.external_ids AS e
         JOIN catalog.printings AS p

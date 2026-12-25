@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from postgres.postgres_app_db import connect_app_database
 from postgres.postgres_db import close_pool, open_pool, run_migrations
+from postgres.user_errors import UserInputError
 from postgres.postgres_scanner import (
     fetch_active_people,
     fetch_catalog_card_names,
@@ -324,6 +325,71 @@ class PostgreSQLScannerPersistenceTests(unittest.TestCase):
         except Exception:
             conn.rollback()
             raise
+        finally:
+            conn.close()
+
+    def test_scan_rejects_etched_when_printing_does_not_support_it(self):
+        conn = connect_app_database()
+        try:
+            self._add_catalog_printing(conn)
+            mapping = resolve_printing_price_mapping(conn, self.scryfall_id)
+            self.assertEqual(mapping["finishes"], ["nonfoil", "foil"])
+
+            with self.assertRaisesRegex(UserInputError, "does not support Etched Foil"):
+                insert_or_increment_scan(
+                    conn,
+                    {
+                        "scryfall_id": self.scryfall_id,
+                        "name": self.catalog_name,
+                        "owner": self.owner,
+                        "person_id": self.person_id,
+                        "account_id": self.username,
+                        "quantity": 1,
+                        "finish": "etched",
+                        "location": "Scanner Tray",
+                        "scan_id": self.scan_id_one,
+                    },
+                    parse_quantity=self.app_module.parse_qty,
+                    normalize_finish=self.app_module.normalize_finish,
+                )
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def test_scan_accepts_etched_when_catalog_explicitly_supports_it(self):
+        conn = connect_app_database()
+        try:
+            self._add_catalog_printing(conn)
+            conn.execute(
+                """
+                UPDATE catalog.printings
+                SET available_finishes = ARRAY['nonfoil', 'etched']::TEXT[]
+                WHERE printing_id = ? AND game_id = 'mtg'
+                """,
+                (self.printing_id,),
+            )
+            mapping = resolve_printing_price_mapping(conn, self.scryfall_id)
+            self.assertEqual(mapping["finishes"], ["nonfoil", "etched"])
+
+            result = insert_or_increment_scan(
+                conn,
+                {
+                    "scryfall_id": self.scryfall_id,
+                    "name": self.catalog_name,
+                    "owner": self.owner,
+                    "person_id": self.person_id,
+                    "account_id": self.username,
+                    "quantity": 1,
+                    "finish": "etched",
+                    "location": "Scanner Tray",
+                    "scan_id": self.scan_id_one,
+                },
+                parse_quantity=self.app_module.parse_qty,
+                normalize_finish=self.app_module.normalize_finish,
+            )
+            self.assertTrue(result["success"])
+            self.assertEqual(result["finish"], "etched")
+            conn.rollback()
         finally:
             conn.close()
 

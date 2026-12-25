@@ -1013,8 +1013,19 @@ def normalize_print_finish(value) -> str:
     return "normal"
 
 
+def supports_print_finish(finish, finishes=None) -> bool:
+    """Return whether the printing explicitly advertises the requested finish."""
+    wanted = normalize_print_finish(finish)
+    available = {
+        normalize_print_finish(value)
+        for value in (finishes or [])
+        if str(value or "").strip()
+    }
+    return wanted in available
+
+
 def choose_supported_print_finish(preferred, finishes=None) -> str:
-    """Choose an exact physical finish supported by the selected Scryfall printing."""
+    """Choose a finish supported by the printing; unknown metadata never implies etched."""
     wanted = normalize_print_finish(preferred)
     available = {
         normalize_print_finish(value)
@@ -1022,7 +1033,9 @@ def choose_supported_print_finish(preferred, finishes=None) -> str:
         if str(value or "").strip()
     }
     if not available:
-        return wanted
+        # The desktop art-hash catalog has no finish metadata. In that case,
+        # preserve Normal/Foil preferences but never assume Etched is supported.
+        return "normal" if wanted == "etched" else wanted
     if wanted in available:
         return wanted
     for candidate in ("normal", "foil", "etched"):
@@ -1453,8 +1466,8 @@ def get_remote_card_pricing(match):
         tcg_id = data.get("tcgplayer_id")
         if tcg_id:
             match["tcg_id"] = tcg_id
-        # The endpoint does not return Scryfall finish metadata. Retain the
-        # selected printing's local metadata instead of replacing it with [].
+        # Prefer the server catalog's authoritative Scryfall finish list.
+        # Retain existing metadata only when the server has no finish data.
         finishes = data.get("finishes") or match.get("server_finishes") or match.get("finishes") or []
         match["server_finishes"] = finishes
         return {
@@ -1904,6 +1917,26 @@ def _phash_to_int(value):
         return int(raw, 16)
     except (TypeError, ValueError):
         return None
+
+
+def printing_review_key(card):
+    """Return a Qt-safe string key for a printing review item.
+
+    Printing dictionaries contain unsigned 64-bit hash values. Passing the
+    whole dictionary through QListWidgetItem.setData can overflow Qt's signed
+    integer conversion, so the GUI stores only this key in UserRole.
+    """
+    if not isinstance(card, dict):
+        return ""
+    printing_id = str(card.get("id") or "").strip()
+    if printing_id:
+        return f"scryfall:{printing_id}"
+    fallback = (
+        str(card.get("name") or "").strip().casefold(),
+        str(card.get("set") or "").strip().casefold(),
+        str(card.get("collector_number") or "").strip().casefold(),
+    )
+    return "printing:" + "|".join(fallback)
 
 
 def hamming_distance_matrix(scan_hash_values, catalog_hash_values):

@@ -66,6 +66,43 @@ class ScannerMetadataTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_printing_review_key_is_qt_safe_for_unsigned_64_bit_hashes(self):
+        card = {
+            "id": "scryfall-high-bit",
+            "name": "High Bit Test",
+            "_hash_int": (1 << 63) + 12345,
+        }
+
+        key = self.eng.printing_review_key(card)
+
+        self.assertEqual(key, "scryfall:scryfall-high-bit")
+        self.assertIsInstance(key, str)
+        self.assertNotIn(str(card["_hash_int"]), key)
+
+    def test_printing_review_key_has_a_stable_fallback_without_scryfall_id(self):
+        key = self.eng.printing_review_key({
+            "name": "Sol Ring", "set": "C21", "collector_number": "123",
+        })
+        self.assertEqual(key, "printing:sol ring|c21|123")
+
+    def test_etched_finish_requires_explicit_printing_metadata(self):
+        self.assertFalse(self.eng.supports_print_finish("etched", []))
+        self.assertFalse(
+            self.eng.supports_print_finish("etched", ["nonfoil", "foil"])
+        )
+        self.assertTrue(
+            self.eng.supports_print_finish("etched", ["nonfoil", "etched"])
+        )
+        self.assertEqual(self.eng.choose_supported_print_finish("etched", []), "normal")
+        self.assertEqual(
+            self.eng.choose_supported_print_finish("etched", ["nonfoil", "foil"]),
+            "normal",
+        )
+        self.assertEqual(
+            self.eng.choose_supported_print_finish("etched", ["nonfoil", "etched"]),
+            "etched",
+        )
+
     def test_lite_engine_starts_without_easyocr_or_pytorch(self):
         original_import_module = importlib.import_module
 
