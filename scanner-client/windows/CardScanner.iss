@@ -35,7 +35,7 @@
 #endif
 
 #ifndef CompressionMode
-  #define CompressionMode "lzma2/ultra64"
+  #define CompressionMode "lzma2/normal"
 #endif
 
 [Setup]
