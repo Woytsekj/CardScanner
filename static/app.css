@@ -2673,3 +2673,28 @@ body.login-screen { background:var(--bg) url("login-background.svg") center / 10
 .deck-delete-form > button {
   align-self:flex-start;
 }
+
+
+/* Compact deck dashboard cards; inventory deletion choices live in one shared dialog. */
+.deck-delete-dialog {
+  width: min(560px, calc(100vw - 28px));
+  max-width: calc(100vw - 28px);
+}
+.deck-delete-dialog h2 { margin: 0 0 8px; }
+.deck-delete-dialog-options { display: grid; gap: 10px; margin: 16px 0; }
+.deck-delete-dialog-option {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2, #242424);
+}
+.deck-delete-dialog-option strong { display: block; margin-bottom: 5px; }
+.deck-delete-dialog-option p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.deck-delete-dialog-option-danger { border-color: color-mix(in srgb, var(--red, #b65b65) 55%, var(--border)); }
+.deck-delete-dialog-actions { flex-wrap: wrap; }
+.deck-delete-dialog-actions #deckDeleteAssignedButton { margin-left: auto; }
+@media (max-width: 560px) {
+  .deck-delete-dialog-actions { align-items: stretch; }
+  .deck-delete-dialog-actions button { flex: 1 1 100%; }
+  .deck-delete-dialog-actions #deckDeleteAssignedButton { margin-left: 0; }
+}
