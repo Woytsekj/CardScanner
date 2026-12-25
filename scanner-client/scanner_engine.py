@@ -1466,8 +1466,8 @@ def get_remote_card_pricing(match):
         tcg_id = data.get("tcgplayer_id")
         if tcg_id:
             match["tcg_id"] = tcg_id
-        # The endpoint does not return Scryfall finish metadata. Retain the
-        # selected printing's local metadata instead of replacing it with [].
+        # Prefer the server catalog's authoritative Scryfall finish list.
+        # Retain existing metadata only when the server has no finish data.
         finishes = data.get("finishes") or match.get("server_finishes") or match.get("finishes") or []
         match["server_finishes"] = finishes
         return {
