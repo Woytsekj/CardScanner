@@ -706,6 +706,27 @@ class ScannerMetadataTests(unittest.TestCase):
         )
         self.assertIsNone(self.eng.parse_collector_number(["1"], "1"))
 
+    def test_partial_printing_name_queries_keep_the_recognized_candidate(self):
+        candidate_name = "Black Panther, Vanguard"
+        for query in ("Black", "Black Panth", "Panther", "Vanguard", "black v"):
+            with self.subTest(query=query):
+                self.assertTrue(
+                    self.eng.printing_name_query_matches(candidate_name, query)
+                )
+
+    def test_partial_printing_name_query_does_not_keep_unrelated_candidates(self):
+        self.assertFalse(
+            self.eng.printing_name_query_matches(
+                "Black Panther, Vanguard", "Black Lotus"
+            )
+        )
+        self.assertFalse(
+            self.eng.printing_name_query_matches("Black Panther, Vanguard", "")
+        )
+        self.assertFalse(
+            self.eng.printing_name_query_matches("", "Black")
+        )
+
     def test_printing_search_queries_relax_truncated_ocr_collector(self):
         queries = self.eng.build_printing_search_queries(
             "Temple of the False God",
