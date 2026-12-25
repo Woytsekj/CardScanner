@@ -2580,6 +2580,7 @@ class ScannerWindow(QMainWindow):
         except Exception as exc:
             self.debug_event(f"Printing search crashed: {type(exc).__name__}")
             self.review_results.clear()
+            self.change_printing_button.setEnabled(False)
             query = self.review_name_edit.text().strip()
             pending = getattr(self, "pending_card", None)
             if (
