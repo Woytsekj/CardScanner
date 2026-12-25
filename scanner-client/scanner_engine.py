@@ -1203,6 +1203,32 @@ def parse_collector_number(words, raw_text=""):
     )
     return _normalize_collector_number(candidates[0])
 
+def printing_name_query_matches(candidate_name: str, query: str) -> bool:
+    """Keep an existing printing candidate visible for partial name searches.
+
+    The review panel searches as the user types. Requiring an exact full-name
+    match here discarded the scan's own candidate for queries such as
+    "Black", "Black Panth", or "Vanguard", even though it was just recognized.
+    Match each typed word against the beginning of a distinct card-name word.
+    """
+    candidate_tokens = re.findall(r"[a-z0-9]+", str(candidate_name or "").casefold())
+    query_tokens = re.findall(r"[a-z0-9]+", str(query or "").casefold())
+    if not candidate_tokens or not query_tokens or len(query_tokens) > len(candidate_tokens):
+        return False
+
+    unmatched = list(candidate_tokens)
+    for query_token in query_tokens:
+        match_index = next(
+            (index for index, candidate_token in enumerate(unmatched)
+             if candidate_token.startswith(query_token)),
+            None,
+        )
+        if match_index is None:
+            return False
+        unmatched.pop(match_index)
+    return True
+
+
 def build_printing_search_queries(
     name: str,
     *,
