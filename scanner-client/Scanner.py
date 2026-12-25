@@ -3622,6 +3622,8 @@ class ScannerWindow(QMainWindow):
         if hasattr(self, "review_search_timer"):
             self.review_search_timer.stop()
         self.review_results.clear()
+        self.review_result_cards = {}
+        self.review_result_scores = {}
         self.save_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
         self.change_printing_button.setEnabled(False)
