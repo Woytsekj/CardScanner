@@ -154,10 +154,10 @@ def _legacy_derive(material: str, purpose: bytes) -> bytes:
     remains solely so existing enrolled accounts and unused recovery codes keep
     working after the upgrade.
     """
-    # Compatibility-only: preserve the exact v1 key bytes for existing MFA records.
-    # New data uses HKDF; remove this once a separate migration converts all v1 records.
-    # codeql[py/weak-sensitive-data-hashing]
-
+    # Legacy v1 data needs these exact bytes; changing the KDF breaks old ciphertext and recovery verifiers.
+    # Inputs are high-entropy deployment secrets (MFA_ENCRYPTION_KEY / SESSION_SECRET), never user passwords.
+    # All newly written MFA data uses purpose-separated HKDF-SHA256 v2 keys.
+    # codeql[py/weak-sensitive-data-hashing] Narrow compatibility exception: reproduce existing v1 records and retained backup data.
     return hashlib.sha256(_LEGACY_KDF_PREFIX + purpose + b"|" + material.encode("utf-8")).digest()
 
 

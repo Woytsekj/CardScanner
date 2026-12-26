@@ -801,38 +801,136 @@ class ScannerMetadataTests(unittest.TestCase):
         )
 
 
-    def test_debug_logger_redacts_credentials_from_stdout_history_and_callback(self):
+
+    def test_debug_events_exclude_credentials_from_terminal_history_and_callback(self):
         from contextlib import redirect_stdout
         from io import StringIO
 
+        credentials = {
+            "password": "PW-FAKE-DO-NOT-LOG-8371",
+            "mfa_code": "MFA-FAKE-123456",
+            "recovery_code": "RECOVERY-FAKE-ABCDE-FGHIJ",
+            "cookie": "COOKIE-FAKE-session-value-987654",
+            "csrf_token": "CSRF-FAKE-token-abcdef123456",
+            "api_key": "API-KEY-FAKE-0123456789abcdef",
+            "authorization": "Bearer BEARER-FAKE-abcdefghijklmnop",
+        }
+        request_json = json.dumps({
+            "credentials": credentials,
+            "headers": {
+                "Cookie": credentials["cookie"],
+                "X-CSRFToken": credentials["csrf_token"],
+                "X-API-Key": credentials["api_key"],
+                "Authorization": credentials["authorization"],
+            },
+        })
         old_debug = self.eng.DEBUG_MODE
         old_callback = self.eng._DEBUG_CALLBACK
-        callback_messages = []
+        callbacks = []
         stream = StringIO()
         try:
-            self.eng.set_debug_mode(True, callback=callback_messages.append)
+            self.eng._DEBUG_HISTORY.clear()
+            self.eng.set_debug_mode(True, callback=callbacks.append)
             with redirect_stdout(stream):
+                # An arbitrary string is not a known event and must be dropped.
+                self.eng.debug_event("password=" + credentials["password"])
+                # Unknown fields, including nested serialized request/response content,
+                # are ignored even when attached to an otherwise valid event.
                 self.eng.debug_event(
-                    "login failed: password=SUPER-SECRET; "
-                    "csrf_token=CSRF-VALUE; mfa_code=123456; "
-                    "Authorization: Bearer API-TOKEN"
+                    "http.response",
+                    stage="POST /login",
+                    status=401,
+                    redirects=1,
+                    request_body=request_json,
+                    response_body=request_json,
+                    authorization=credentials["authorization"],
+                    cookies=credentials,
                 )
-
+                self.eng.debug_event(
+                    "login.failed",
+                    exception="RuntimeError",
+                    error=request_json,
+                )
             combined = "\n".join([
                 stream.getvalue(),
                 *self.eng.get_debug_history(),
-                *callback_messages,
+                *callbacks,
             ])
-            for secret in (
-                "SUPER-SECRET", "CSRF-VALUE", "123456", "API-TOKEN"
-            ):
-                self.assertNotIn(secret, combined)
-            self.assertIn("password=<redacted>", combined)
-            self.assertIn("csrf_token=<redacted>", combined)
+            for value in credentials.values():
+                self.assertNotIn(value, combined)
+            self.assertNotIn('"password"', combined)
+            self.assertNotIn('"Authorization"', combined)
+            self.assertIn("HTTP response", combined)
+            self.assertIn("status=401", combined)
+            self.assertIn("Login failed", combined)
+            self.assertIn("exception=RuntimeError", combined)
         finally:
             self.eng.set_debug_mode(old_debug, old_callback)
 
-    def test_login_transport_exception_is_not_copied_to_debug_logs(self):
+    def test_debug_response_never_reads_response_body_or_url_credentials(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        class FakeResponse:
+            status_code = 403
+            url = "https://scanner-test.invalid/login?access_token=URL-FAKE-TOKEN"
+            history = [object(), object()]
+
+            def __init__(self):
+                self.json_called = False
+
+            def json(self):
+                self.json_called = True
+                return {
+                    "error": "password=RESPONSE-FAKE-PASSWORD",
+                    "session": "RESPONSE-FAKE-COOKIE",
+                }
+
+        response = FakeResponse()
+        old_debug = self.eng.DEBUG_MODE
+        old_callback = self.eng._DEBUG_CALLBACK
+        stream = StringIO()
+        try:
+            self.eng._DEBUG_HISTORY.clear()
+            self.eng.set_debug_mode(True)
+            with redirect_stdout(stream):
+                self.eng._debug_response("POST /login", response)
+            combined = "\n".join([stream.getvalue(), *self.eng.get_debug_history()])
+            self.assertFalse(response.json_called)
+            for value in (
+                "URL-FAKE-TOKEN",
+                "RESPONSE-FAKE-PASSWORD",
+                "RESPONSE-FAKE-COOKIE",
+            ):
+                self.assertNotIn(value, combined)
+            self.assertIn("status=403", combined)
+            self.assertIn("redirects=2", combined)
+        finally:
+            self.eng.set_debug_mode(old_debug, old_callback)
+
+    def test_exception_diagnostics_omit_exception_text_and_keep_safe_stack_locations(self):
+        payload = json.dumps({
+            "password": "EXCEPTION-FAKE-PASSWORD",
+            "csrf_token": "EXCEPTION-FAKE-CSRF",
+            "Authorization": "Bearer EXCEPTION-FAKE-BEARER",
+        })
+        try:
+            raise RuntimeError(payload)
+        except RuntimeError as exc:
+            safe_message = self.eng._safe_exception_message(exc)
+            safe_traceback = self.eng._safe_exception_traceback(exc)
+        combined = safe_message + "\n" + safe_traceback
+        for value in (
+            "EXCEPTION-FAKE-PASSWORD",
+            "EXCEPTION-FAKE-CSRF",
+            "EXCEPTION-FAKE-BEARER",
+        ):
+            self.assertNotIn(value, combined)
+        self.assertIn("RuntimeError", safe_message)
+        self.assertNotIn(payload, safe_traceback)
+        self.assertIn("test_inventory_metadata.py", safe_traceback)
+
+    def test_login_transport_exception_is_not_copied_to_debug_logs_or_ui_result(self):
         from contextlib import redirect_stdout
         from io import StringIO
 
@@ -840,26 +938,34 @@ class ScannerMetadataTests(unittest.TestCase):
         login_page.status_code = 200
         login_page.url = f"{self.eng.SERVER_URL}/login"
         login_page._content = b'<meta name="csrf-token" content="SAFE-CSRF">'
-        password = "PASSWORD-THAT-MUST-NOT-BE-LOGGED"
+        password = "PASSWORD-FAKE-MUST-NOT-BE-LOGGED"
         old_debug = self.eng.DEBUG_MODE
         old_callback = self.eng._DEBUG_CALLBACK
+        callbacks = []
         stream = StringIO()
         try:
-            self.eng.set_debug_mode(True)
+            self.eng.set_debug_mode(True, callback=callbacks.append)
+            self.eng._DEBUG_HISTORY.clear()
             with (
                 patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page),
                 patch.object(
-                    self.eng.SERVER_SESSION, "post",
+                    self.eng.SERVER_SESSION,
+                    "post",
                     side_effect=RuntimeError(f"transport error password={password}"),
                 ),
                 redirect_stdout(stream),
             ):
                 result = self.eng.login_to_server("alice", password)
-
-            trace = "\n".join([stream.getvalue(), *self.eng.get_debug_history()])
-            self.assertNotIn(password, trace)
-            self.assertNotIn(password, result["error"])
-            self.assertIn("password=<redacted>", result["error"])
+            combined = "\n".join([
+                stream.getvalue(),
+                *self.eng.get_debug_history(),
+                *callbacks,
+                result["error"],
+            ])
+            self.assertNotIn(password, combined)
+            self.assertNotIn("password=", result["error"])
+            self.assertIn("RuntimeError", result["error"])
+            self.assertIn("Login failed", combined)
         finally:
             self.eng.set_debug_mode(old_debug, old_callback)
 

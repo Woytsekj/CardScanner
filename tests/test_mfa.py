@@ -72,6 +72,27 @@ class TotpModuleTests(unittest.TestCase):
         self.assertEqual(mfa.decrypt_secret(token, "key-one"), secret)
         self.assertIsNone(mfa.decrypt_secret(token, "key-two"))
 
+    def test_legacy_kdf_known_answers_preserve_v1_stored_key_bytes(self):
+        # These outputs are the persisted v1 derivation contract. Changing the
+        # construction would strand old Fernet ciphertexts and recovery verifiers.
+        material = "backup-compatibility-fixture-application-secret-0123456789"
+        self.assertEqual(
+            mfa._legacy_derive(material, b"secret").hex(),
+            "9e5bf2dc355ca94091c26b5fa99887adf55fbc80a1335b95d5465b3aa1e88fe0",
+        )
+        self.assertEqual(
+            mfa._legacy_derive(material, b"recovery").hex(),
+            "d7a5786adc89837375b953ec1fa3ea95b4054d36065bb9139c70a02db4eced90",
+        )
+        self.assertNotEqual(
+            mfa._legacy_derive(material, b"secret"),
+            mfa._derive(material, b"secret"),
+        )
+        self.assertNotEqual(
+            mfa._legacy_derive(material, b"recovery"),
+            mfa._derive(material, b"recovery"),
+        )
+
     def test_v1_secret_ciphertexts_remain_readable_after_kdf_upgrade(self):
         secret = mfa.new_secret()
         legacy_token = mfa._legacy_fernet("old-deployment-key").encrypt(

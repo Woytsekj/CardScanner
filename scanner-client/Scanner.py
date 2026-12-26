@@ -318,7 +318,7 @@ def search_manual_printings(query, limit=40):
                 results.append(item)
         return results[:limit]
     except Exception as exc:
-        print(f"[MANUAL SEARCH] Online printing lookup failed: {exc}")
+        print(f"[MANUAL SEARCH] Online printing lookup failed: {eng._safe_exception_message(exc)}")
         return []
 
 
@@ -727,7 +727,7 @@ class ScanRecognitionWorker(QThread):
                 "finish": finish,
             })
         except Exception as exc:
-            self.error_ready.emit(str(exc), traceback.format_exc())
+            self.error_ready.emit(eng._safe_exception_message(exc), eng._safe_exception_traceback(exc))
 
 
 class ServerDataSyncWorker(QThread):
@@ -778,8 +778,8 @@ class ServerDataSyncWorker(QThread):
             if self.flush_queue and eng.server_authenticated():
                 result["queued"] = int(eng.flush_pending_queue() or 0)
         except Exception as exc:
-            result["error"] = str(exc)
-            eng.debug_event(f"Background server task failed: {type(exc).__name__}")
+            result["error"] = eng._safe_exception_message(exc)
+            eng.debug_event("background.failed", exception=type(exc).__name__)
         self.result_ready.emit(result)
 
 
@@ -885,7 +885,7 @@ class ScannerWindow(QMainWindow):
             try:
                 eng.configure_server_url(str(saved_server_url), restore_session=False)
             except ValueError as exc:
-                print(f"[SERVER] Ignoring invalid saved server URL: {exc}")
+                print(f"[SERVER] Ignoring invalid saved server URL: {eng._safe_exception_message(exc)}")
         self.camera_frame_error_shown = False
 
         # Network validation and catalog loading begin after the window is visible.
@@ -1464,7 +1464,7 @@ class ScannerWindow(QMainWindow):
         source = str(source).strip()
         if not source:
             return False
-        self.debug_event(f"Opening camera source {source}")
+        self.debug_event("camera.opening")
         self.release_camera()
         self.last_good_warped = None
         self.last_good_corners = None
@@ -1474,7 +1474,7 @@ class ScannerWindow(QMainWindow):
 
         capture = eng.open_camera(source)
         if not capture.isOpened():
-            self.debug_event(f"Camera open failed for {source}")
+            self.debug_event("camera.open_failed")
             capture.release()
             self.set_status(
                 f"Could not open {source}. Check that the device is a capture camera and is not in use."
@@ -1492,7 +1492,7 @@ class ScannerWindow(QMainWindow):
             time.sleep(0.08)
 
         if frame is None:
-            self.debug_event(f"Camera opened but returned no frames: {source}")
+            self.debug_event("camera.no_frames")
             capture.release()
             self.set_status(
                 f"{source} opened but did not deliver video frames. Try another camera or refresh the list."
@@ -1509,7 +1509,7 @@ class ScannerWindow(QMainWindow):
         self.latest_warped = None
         self.show_cv_frame(frame)
         self.scan_button.setEnabled(self.catalog_ready and self.pending_card is None)
-        self.debug_event(f"Camera ready: {source}; first frame={frame.shape[1]}x{frame.shape[0]}")
+        self.debug_event("camera.ready",width=int(frame.shape[1]),height=int(frame.shape[0]))
         self.set_status(f"Camera ready: {self.camera_combo.currentText()}")
         return True
 
@@ -1526,8 +1526,8 @@ class ScannerWindow(QMainWindow):
         QApplication.clipboard().setText(self.debug_log_view.toPlainText())
         self.set_status("Debug log copied to clipboard. Review it before sharing.")
 
-    def debug_event(self, message):
-        eng.debug_event(message)
+    def debug_event(self, event, **fields):
+        eng.debug_event(event, **fields)
 
     def show_about_dialog(self):
         details = (
@@ -1544,9 +1544,10 @@ class ScannerWindow(QMainWindow):
         eng.set_debug_mode(bool(enabled), self.append_debug_log if enabled else None)
         if enabled:
             self.debug_event(
-                f"Debug mode enabled; active server={eng.SERVER_URL or 'local-only'}; "
-                f"authenticated={eng.server_authenticated()}; "
-                f"camera={self.selected_camera_source or 'not selected'}"
+                "debug.enabled",
+                server=eng._safe_debug_server(eng.SERVER_URL) if eng.SERVER_URL else "local-only",
+                authenticated=eng.server_authenticated(),
+                camera_selected=bool(self.selected_camera_source),
             )
         else:
             self.debug_log_view.appendPlainText(
@@ -1560,26 +1561,20 @@ class ScannerWindow(QMainWindow):
             return
 
         requested = self.server_combo.currentText().strip()
-        self.debug_event(
-            f"Use Server clicked; requested URL={eng._safe_debug_url(requested) if requested else 'local-only'}"
-        )
+        self.debug_event("server.selection_requested",server=eng._safe_debug_server(requested) if requested else "local-only")
         self.use_server_button.setEnabled(False)
         self.set_status("Switching CardScanner server…")
         QApplication.processEvents()
         try:
             result = eng.configure_server_url(requested, restore_session=False)
-            self.debug_event(
-                f"Server selection result: active={eng._safe_debug_url(eng.SERVER_URL) if eng.SERVER_URL else 'local-only'}; "
-                f"session restored={result.get('authenticated')}; "
-                f"session restore result={result.get('session_restore', {}).get('error', 'valid')}"
-            )
+            self.debug_event("server.selection_result",server=eng._safe_debug_server(eng.SERVER_URL) if eng.SERVER_URL else "local-only",session_restored=bool(result.get("authenticated")))
         except ValueError as exc:
-            self.set_status(f"Invalid server URL: {exc}")
+            self.set_status(f"Invalid server URL. {eng._safe_exception_message(exc)}")
             self.use_server_button.setEnabled(True)
             return
         except Exception as exc:
-            traceback.print_exc()
-            self.set_status(f"Could not switch CardScanner server: {exc}")
+            print(eng._safe_exception_traceback(exc),flush=True)
+            self.set_status(f"Could not switch CardScanner server. {eng._safe_exception_message(exc)}")
             self.use_server_button.setEnabled(True)
             return
 
@@ -1715,15 +1710,11 @@ class ScannerWindow(QMainWindow):
             self.set_status("Enter both your CardScanner username and password.")
             return
 
-        self.debug_event(
-            f"Sign-in dialog submitted; selected server={eng._safe_debug_url(eng.SERVER_URL)}"
-        )
+        self.debug_event("signin.dialog_submitted",server=eng._safe_debug_server(eng.SERVER_URL))
         self.auth_button.setEnabled(False)
         self.set_status("Signing in to CardScanner…")
         QApplication.processEvents()
-        self.debug_event(
-            f"Sign-in submitted to {eng._safe_debug_url(eng.SERVER_URL)}; username value redacted"
-        )
+        self.debug_event("signin.submitted",server=eng._safe_debug_server(eng.SERVER_URL))
         result = eng.login_to_server(username, password)
         password = ""
         password_edit.clear()
@@ -1741,11 +1732,7 @@ class ScannerWindow(QMainWindow):
             else:
                 eng.clear_server_session()
                 result = {"success": False, "error": "Two-step code not entered."}
-        self.debug_event(
-            f"Sign-in result: success={result.get('success')}; "
-            f"username={result.get('username', '<none>') if result.get('success') else '<not authenticated>'}; "
-            f"error={result.get('error', '')}"
-        )
+        self.debug_event("signin.result",success=bool(result.get("success")),username_present=bool(result.get("username")),error_present=bool(result.get("error")))
         if not result.get("success"):
             self.set_status(f"Sign-in failed: {result.get('error', 'Unknown authentication error')}")
             self.auth_button.setEnabled(True)
@@ -1814,11 +1801,7 @@ class ScannerWindow(QMainWindow):
             else "Loading the local card catalog and checking the selected account…"
         )
         self.set_status(message)
-        self.debug_event(
-            f"Background server task started ({reason}); "
-            f"server={eng._safe_debug_url(eng.SERVER_URL) if eng.SERVER_URL else 'local-only'}; "
-            f"restore={bool(restore_session)}; sync={bool(sync)}; load_catalog={bool(load_catalog)}"
-        )
+        self.debug_event("background.started",restore=bool(restore_session),sync=bool(sync),load_catalog=bool(load_catalog))
 
         worker = ServerDataSyncWorker(
             restore_session=restore_session,
@@ -1897,12 +1880,7 @@ class ScannerWindow(QMainWindow):
             self.set_status(
                 f"{self.status_text} Uploaded {queued} queued scan(s) for this account."
             )
-        self.debug_event(
-            f"Background server task result: catalog_loaded={self.catalog_ready}; "
-            f"sync_success={sync_result.get('success') if isinstance(sync_result, dict) else 'not requested'}; "
-            f"downloaded={sync_result.get('downloaded', []) if isinstance(sync_result, dict) else []}; "
-            f"queued={queued}; error={result.get('error', '')}"
-        )
+        self.debug_event("background.result",catalog_loaded=bool(self.catalog_ready),sync_success=bool(sync_result.get("success")) if isinstance(sync_result,dict) else False,downloaded_count=len(sync_result.get("downloaded",[])) if isinstance(sync_result,dict) and isinstance(sync_result.get("downloaded"),list) else 0,queued=int(queued or 0))
         self.update_connection_status()
 
     def on_server_data_worker_stopped(self):
@@ -2254,7 +2232,7 @@ class ScannerWindow(QMainWindow):
 
             self.space_latched = True
             print("[HOTKEY] scan key handler activated", flush=True)
-            self.debug_event("Scan shortcut activated.")
+            self.debug_event("shortcut.scan")
             self.scan_card()
             return True
 
@@ -2264,21 +2242,21 @@ class ScannerWindow(QMainWindow):
         ):
             if self.pending_card is not None:
                 print("[HOTKEY] save key handler activated", flush=True)
-                self.debug_event("Save shortcut activated.")
+                self.debug_event("shortcut.save")
                 self.save_pending()
                 return True
 
         if key_text == self.hotkeys["cancel"].casefold():
             if self.pending_card is not None or self.review_active:
                 print("[HOTKEY] cancel key handler activated", flush=True)
-                self.debug_event("Cancel shortcut activated.")
+                self.debug_event("shortcut.cancel")
                 self.cancel_pending()
                 return True
 
         if key_text == self.hotkeys["finish"].casefold():
             if self.pending_card is None and not self.scan_busy:
                 print("[HOTKEY] finish key handler activated", flush=True)
-                self.debug_event("Finish shortcut activated.")
+                self.debug_event("shortcut.finish")
                 next_index = (self.finish_combo.currentIndex() + 1) % max(1, self.finish_combo.count())
                 self.finish_combo.setCurrentIndex(next_index)
                 return True
@@ -2437,7 +2415,7 @@ class ScannerWindow(QMainWindow):
                     image_faces = metadata["image_faces"]
                 image_url = metadata.get("image_url") or image_url
             except Exception as exc:
-                print(f"[REVIEW IMAGE] Could not retrieve printing {sid}: {exc}")
+                print(f"[REVIEW IMAGE] Could not retrieve printing {sid}: {eng._safe_exception_message(exc)}")
 
         if not image_faces and image_url:
             image_faces = [{
@@ -2481,7 +2459,7 @@ class ScannerWindow(QMainWindow):
             self.review_image_label.setText("")
             self.review_image_label.set_source_pixmap(preview)
         except Exception as exc:
-            print(f"[REVIEW IMAGE] Could not load printing {sid}: {exc}")
+            print(f"[REVIEW IMAGE] Could not load printing {sid}: {eng._safe_exception_message(exc)}")
             self.review_image_label.set_source_pixmap(QPixmap())
             self.review_image_label.setText("Printing image unavailable")
 
@@ -2612,10 +2590,8 @@ class ScannerWindow(QMainWindow):
                 f" at {location.filename}:{location.lineno} in {location.name}"
                 if location else ""
             )
-            self.debug_event(
-                f"Printing search crashed: {type(exc).__name__}: {exc}{detail}"
-            )
-            print(f"[PRINTING SEARCH] Unexpected error:\n{traceback.format_exc()}")
+            self.debug_event("printing.search_crashed",exception=type(exc).__name__)
+            print(eng._safe_exception_traceback(exc),flush=True)
             self.review_results.clear()
             self.review_result_cards = {}
             self.change_printing_button.setEnabled(False)
@@ -2689,27 +2665,16 @@ class ScannerWindow(QMainWindow):
             candidate_set_code=candidate_set,
             candidate_collector_number=candidate_collector,
         )
-        self.debug_event(
-            f"Printing search started: query_words={len(query.split())}; "
-            f"candidate_retained={bool(pending_candidate)}; "
-            f"query_count={len(search_queries)}; "
-            f"set_hint={bool(set_guess)}; collector_hint={bool(collector_guess)}"
-        )
+        self.debug_event("printing.search_started",query_words=len(query.split()),candidate_retained=bool(pending_candidate),query_count=len(search_queries),set_hint=bool(set_guess),collector_hint=bool(collector_guess))
 
         cards_by_key = {}
         for query_index, search_query in enumerate(search_queries, start=1):
             try:
                 found_cards = search_manual_printings(search_query, 40)
-                self.debug_event(
-                    f"Printing search query {query_index}/{len(search_queries)} "
-                    f"returned {len(found_cards)} candidates"
-                )
+                self.debug_event("printing.query_completed",query_index=query_index,query_total=len(search_queries),candidate_count=len(found_cards))
             except Exception as exc:
-                self.debug_event(
-                    f"Printing search query {query_index}/{len(search_queries)} "
-                    f"failed: {type(exc).__name__}"
-                )
-                print(f"[PRINTING SEARCH] Query failed for {search_query!r}: {exc}")
+                self.debug_event("printing.query_failed",query_index=query_index,query_total=len(search_queries),exception=type(exc).__name__)
+                print(f"[PRINTING SEARCH] Query {query_index}/{len(search_queries)} failed: {eng._safe_exception_message(exc)}")
                 continue
             for card in found_cards:
                 key = str(card.get("id") or "").strip() or (
@@ -2732,12 +2697,7 @@ class ScannerWindow(QMainWindow):
         cards = list(cards_by_key.values())
         scan_hashes = getattr(self, "pending_scan_hashes", None)
         image_distances = eng.score_printing_candidates(scan_hashes, cards)
-        self.debug_event(
-            f"Printing search complete: candidates={len(cards)}; "
-            f"scan_candidate_included={bool(pending_candidate)}; "
-            f"scan_hashes={len(scan_hashes or [])}; "
-            f"art_hashes_scored={len(image_distances)}"
-        )
+        self.debug_event("printing.search_completed",candidate_count=len(cards),scan_candidate_included=bool(pending_candidate),scan_hashes=len(scan_hashes or []),art_hashes_scored=len(image_distances))
 
         def evidence(card):
             set_code = str(card.get("set") or "").strip().upper()
@@ -2801,7 +2761,7 @@ class ScannerWindow(QMainWindow):
                     visible_cards.sort(key=sort_key)
             cards = visible_cards
         if not cards:
-            self.debug_event("Printing search produced no candidates for the current review query")
+            self.debug_event("printing.no_candidates")
             self.review_results.clear()
             self.review_result_cards = {}
             self.change_printing_button.setEnabled(False)
@@ -3071,13 +3031,7 @@ class ScannerWindow(QMainWindow):
 
         if detection_fresh != self.last_detection_state:
             self.last_detection_state = detection_fresh
-            self.debug_event(
-                "Card detection stable; "
-                + str(getattr(self, "last_detector_diagnostic", "valid portrait card geometry"))
-                if detection_fresh else
-                "Card detection lost after grace period; "
-                + str(getattr(self, "last_detector_diagnostic", "no valid card geometry"))
-            )
+            self.debug_event("card_detection.state",stable=bool(detection_fresh))
 
         if corners is not None and self.pending_card is None:
             cv2.polylines(display, [np.int32(corners)], True, (80, 210, 150), 4)
@@ -3386,10 +3340,7 @@ class ScannerWindow(QMainWindow):
             self.set_status("No active camera. Select a camera source or refresh the camera list.")
             return
         if self.latest_warped is None or not hasattr(self.latest_warped, "shape"):
-            self.debug_event(
-                "Scan requested without a stable card outline; "
-                + str(getattr(self, "last_detector_diagnostic", "no detector diagnostic available"))
-            )
+            self.debug_event("scan.no_outline")
             self.set_status("No card detected. Center the whole card in the camera and wait for the green outline.")
             return
 
@@ -3397,10 +3348,7 @@ class ScannerWindow(QMainWindow):
         # printing matching use this copy while the camera UI keeps updating.
         scan_crop = self.latest_warped.copy()
         self.scan_block_until = time.monotonic() + 0.65
-        self.debug_event(
-            f"Captured card frame; camera={self.selected_camera_source or 'unknown'}; "
-            f"crop={scan_crop.shape[1]}x{scan_crop.shape[0]}"
-        )
+        self.debug_event("scan.captured",width=int(scan_crop.shape[1]),height=int(scan_crop.shape[0]))
 
         self.scan_busy = True
         self.scan_button.blockSignals(True)
@@ -3429,11 +3377,7 @@ class ScannerWindow(QMainWindow):
         ocr_collector = str(result.get("ocr_collector") or "").strip()
 
         if not match:
-            self.debug_event(
-                f"No printing auto-match; OCR available={ocr_available}; OCR name available={bool(ocr_guess)}; "
-                f"set guess available={bool(ocr_set)}; "
-                f"collector guess available={bool(ocr_collector)}"
-            )
+            self.debug_event("printing.no_auto_match",ocr_available=bool(ocr_available),ocr_name_available=bool(ocr_guess),set_guess_available=bool(ocr_set),collector_guess_available=bool(ocr_collector))
             self.pending_card = None
             self.pending_price = "N/A"
             self.pending_finish = "normal"
@@ -3492,10 +3436,7 @@ class ScannerWindow(QMainWindow):
             return
 
         match = dict(match)
-        self.debug_event(
-            f"Printing candidate selected: {match.get('name')} · {match.get('set')} "
-            f"#{match.get('collector_number', '?')}"
-        )
+        self.debug_event("printing.candidate_selected")
         finish = str(result.get("finish") or "normal")
         price = str(result.get("price") or "N/A")
 
@@ -3533,7 +3474,7 @@ class ScannerWindow(QMainWindow):
     def on_scan_recognition_error(self, message, details):
         print("[SCAN ERROR]", message)
         print(details)
-        self.debug_event(f"Background recognition failed: {message}")
+        self.debug_event("recognition.failed")
         self.set_status(
             f"Recognition failed: {message}. The captured card remains available; press Scan Card to retry."
         )
@@ -3706,7 +3647,7 @@ def main():
         window = ScannerWindow()
         app.installEventFilter(window)
     except Exception as exc:
-        QMessageBox.critical(None, "MTG Scanner", str(exc))
+        QMessageBox.critical(None, "MTG Scanner", eng._safe_exception_message(exc))
         return 1
     window.show()
     return app.exec()
