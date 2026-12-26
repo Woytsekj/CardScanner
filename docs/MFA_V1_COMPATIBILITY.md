@@ -11,10 +11,16 @@ These are deployment-generated application secrets, not user passwords. Keep the
 
 | Stored data | Legacy v1 representation | Current v2 representation | Compatibility path |
 | --- | --- | --- | --- |
-| app.users.mfa_secret / users.mfa_secret | Unprefixed Fernet token; key bytes from _legacy_derive(material, b"secret") | mfa2:-prefixed Fernet token; HKDF-SHA256 purpose secret | decrypt_secret() chooses v1 fallback for unprefixed values. mfa_load() uses it during authentication and settings loads. |
-| app.users.mfa_recovery / users.mfa_recovery | JSON array of HMAC-SHA256 hex verifiers keyed with _legacy_derive(material, b"recovery") | JSON array of HMAC-SHA256 hex verifiers keyed with HKDF-SHA256 purpose recovery | mfa_recovery_version below 2 makes mfa_check_code() call recovery_keys(), which tries the v2 and v1 verifier keys. |
+| `app.users.mfa_secret` / `users.mfa_secret` | Unprefixed Fernet token; key bytes from `_legacy_derive(material, b"secret")` | `mfa2:`-prefixed Fernet token; HKDF-SHA256 purpose `secret` | The v1 decrypt fallback is retained for old database backups/restores. Normal startup migration re-encrypts decryptable v1 TOTP secrets to v2. |
+| `app.users.mfa_recovery` / `users.mfa_recovery` | JSON array of HMAC-SHA256 hex verifiers keyed with `_legacy_derive(material, b"recovery")` | JSON array of HMAC-SHA256 hex verifiers keyed with HKDF-SHA256 purpose `recovery` | The v1 verifier fallback is retained for legacy recovery hashes in old backups/restores. New/replaced recovery-code sets are v2; non-empty legacy sets cannot be bulk-rekeyed without the original one-time codes. |
 
-mfa_recovery_version is the explicit version marker for recovery-code hashes (1 legacy, 2 current). TOTP ciphertext has its own version marker: the mfa2: prefix. There is no separate database version column for TOTP ciphertext.
+`mfa_recovery_version` is the explicit version marker for recovery-code hashes (1 legacy, 2 current). TOTP ciphertext has its own version marker: the `mfa2:` prefix. There is no separate database version column for TOTP ciphertext.
+
+## Current production status (operator-confirmed 2026-12-26)
+
+The maintainer confirms that the live production database has already been migrated to v2 for **both** `users.mfa_secret` and `users.mfa_recovery`. Production's active rows therefore do not currently depend on v1 derivation or fallback behavior.
+
+The remaining v1 requirement is backward compatibility for retained restore points created before that production migration. A restore from one of those older backups can reintroduce v1 records even though the current production database is fully v2. Keep the fallbacks until the oldest supported v1-containing backup and offsite/snapshot copies have expired, or a documented and tested restore procedure safely upgrades/resets every affected record.
 
 ## What migrates today
 
