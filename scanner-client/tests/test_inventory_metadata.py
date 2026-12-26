@@ -908,6 +908,27 @@ class ScannerMetadataTests(unittest.TestCase):
         finally:
             self.eng.set_debug_mode(old_debug, old_callback)
 
+    def test_api_error_details_are_returned_only_from_exact_allowlist(self):
+        class FakeResponse:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def json(self):
+                return self.payload
+
+        safe = FakeResponse({"success": False, "error": "Deck conflict"})
+        unsafe = FakeResponse({
+            "success": False,
+            "error": "password=API-ERROR-FAKE-SECRET-123456",
+        })
+        nested = FakeResponse({
+            "success": False,
+            "error": {"password": "NESTED-API-ERROR-SECRET"},
+        })
+        self.assertEqual(self.eng._safe_response_error(safe), "Deck conflict")
+        self.assertIsNone(self.eng._safe_response_error(unsafe))
+        self.assertIsNone(self.eng._safe_response_error(nested))
+
     def test_exception_diagnostics_omit_exception_text_and_keep_safe_stack_locations(self):
         payload = json.dumps({
             "password": "EXCEPTION-FAKE-PASSWORD",
