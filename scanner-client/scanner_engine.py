@@ -273,6 +273,22 @@ _SAFE_EXCEPTION_MESSAGES = frozenset({
 })
 
 
+def _safe_response_error(response) -> str | None:
+    """Return only an exact, reviewed CardScanner API error string."""
+    if response is None:
+        return None
+    try:
+        body = response.json()
+    except Exception:
+        return None
+    if not isinstance(body, dict):
+        return None
+    message = body.get("error") or body.get("message")
+    if type(message) is str and message in _SAFE_EXCEPTION_MESSAGES:
+        return message
+    return None
+
+
 def _safe_exception_message(exc: Exception) -> str:
     """Keep exact known-safe app messages; never copy arbitrary exception text."""
     name=type(exc).__name__
@@ -1923,12 +1939,9 @@ def save_scan(
                     "quantity": max(1, int(quantity)),
                 }
             if status is not None and 400 <= status < 500:
-                detail = "Server rejected the scan"
-                try:
+                detail = _safe_response_error(getattr(exc, "response", None))
+                if not detail:
                     detail = f"Server rejected the scan (HTTP {status})."
-                except Exception:
-                    if status == 401 or status == 403:
-                        detail = "CardScanner account authorization failed. Sign in again or check your collection access."
                 print(f"[REMOTE] Scan rejected with HTTP {status}.")
                 return {"success": False, "mode": "rejected", "error": detail, "status_code": status}
             print(f"[REMOTE] Server returned an HTTP error; queueing scan: {_safe_exception_message(exc)}")
