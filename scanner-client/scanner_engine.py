@@ -261,11 +261,26 @@ def _safe_debug_field(name: str, value):
     return None
 
 
+_SAFE_EXCEPTION_MESSAGES = frozenset({
+    # Exact, application-defined messages that are deliberately safe to show in
+    # the scanner UI. Arbitrary remote text and dynamic exception details are not.
+    "Invalid username or password.",
+    "That code was not valid.",
+    "This account must set up two-step login first. Sign in on the CardScanner website once to finish setup, then try again here.",
+    "Deck conflict",
+    "Deck-assigned card cannot be vending",
+    "SHA256 verification failed.",
+})
+
+
 def _safe_exception_message(exc: Exception) -> str:
-    """Summarize an exception without copying its untrusted message or arguments."""
+    """Keep exact known-safe app messages; never copy arbitrary exception text."""
     name=type(exc).__name__
     if not _DEBUG_EXCEPTION_RE.fullmatch(name):
         name="Exception"
+    message = exc.args[0] if len(exc.args) == 1 and type(exc.args[0]) is str else None
+    if message in _SAFE_EXCEPTION_MESSAGES:
+        return message
     return f"{name} (details omitted for security)"
 
 
