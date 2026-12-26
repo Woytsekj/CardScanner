@@ -23,4 +23,38 @@ A database restore must contain the current MFA formats. A pre-migration backup 
 
 For PostgreSQL, apply the normal ordered schema migrations before serving traffic. Migration `0021_mfa_v2_only.sql` removes the obsolete recovery-format marker column. SQLite startup removes that column from existing databases when the linked SQLite version supports `ALTER TABLE ... DROP COLUMN`; new SQLite databases do not create it.
 
+## Restoring an unsupported pre-v2 backup
+
+A pre-v2 database backup is not an MFA-compatible restore source. Do not expose a restored copy to users until the old MFA enrollments have been deliberately reset. Preserve an untouched copy of the restored database before making changes.
+
+If the authenticator ciphertexts or recovery verifiers came from a pre-v2 backup, the application will reject those values. It will not skip the second authentication step. A database operator must clear the old enrollments so affected users can enroll again. The following statements reset every currently enabled MFA enrollment in the restored database; review the target database carefully before running them.
+
+PostgreSQL:
+
+```sql
+UPDATE app.users
+SET mfa_enabled = FALSE,
+    mfa_secret = NULL,
+    mfa_recovery = NULL,
+    mfa_last_counter = 0,
+    mfa_enabled_at = NULL,
+    session_version = session_version + 1
+WHERE mfa_enabled = TRUE;
+```
+
+SQLite:
+
+```sql
+UPDATE users
+SET mfa_enabled = 0,
+    mfa_secret = NULL,
+    mfa_recovery = NULL,
+    mfa_last_counter = 0,
+    mfa_enabled_at = NULL,
+    session_version = session_version + 1
+WHERE mfa_enabled = 1;
+```
+
+Run the statement against the isolated restored database, not the live production database. Keep the original archive and unmodified restored copy until the recovered application has been validated. After the reset, the configured `MFA_REQUIRED` policy determines which accounts must set up two-step login again. Users who are not covered by the policy can re-enable it under Preferences.
+
 Never include live deployment secrets or recovery-code plaintext in issue reports, logs, or database exports.

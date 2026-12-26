@@ -55,6 +55,14 @@ This file consolidates the historical root-level change notes that previously li
 
 ---
 
+## MFA v2-only enforcement (#119)
+
+- MFA storage and verification now accept only the current purpose-separated HKDF-SHA256 format: `mfa2:`-prefixed encrypted authenticator secrets and HKDF-derived recovery-code verifiers. Legacy derivation, decrypt fallback, recovery fallback, and startup conversion paths have been removed.
+- PostgreSQL migration `0021_mfa_v2_only.sql` removes the retired recovery-format marker; SQLite startup removes it from existing databases when supported.
+- **Restore impact:** pre-v2 database backups are not supported as direct MFA restores. The application fails closed rather than bypassing MFA. Before returning such a restore to service, reset MFA for the affected accounts and require re-enrollment where policy requires it. See [MFA encryption and recovery](MFA_ENCRYPTION.md).
+
+---
+
 ## Two-step login (#58)
 
 - Accounts can add a second sign-in step: a 6-digit code from an authenticator app, with 10 single-use recovery codes. Secrets are stored encrypted; codes cannot be replayed; wrong codes share the existing login lockout.
