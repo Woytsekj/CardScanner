@@ -69,7 +69,24 @@ The PostgreSQL operator workflow is documented in [PostgreSQL backups and recove
 
 ### SQLite backup restore
 
-The SQLite backup worker creates an archive containing consistent snapshots of `mtg_inventory.db` and, when present, `mtg_art_hashes.db`. Restore the database snapshot to a separate, empty recovery data directory first; do not extract over a running installation or its live files. Preserve the matching deployment configuration described above, point a test CardScanner instance at that restored data directory, and start it. SQLite startup invokes `migrate_legacy_mfa_data()` before serving requests. Verify existing TOTP access and the recovery-code behavior before promoting the restored copy. Do not delete or overwrite the source backup during this rehearsal.
+The SQLite backup worker creates an archive containing consistent snapshots of `mtg_inventory.db` and, when present, `mtg_art_hashes.db`, plus `backup_info.txt`. Restore to an isolated directory first; never extract over a running installation or its live files.
+
+For a locally generated archive, an operator can make a protected recovery copy as follows (replace the archive path and directory):
+
+```bash
+ARCHIVE=/path/to/mtg_database_YYYY-MM-DD_HH-MM-SS_TZ.tar.gz
+RESTORE_DIR=/srv/cardscanner-mfa-restore
+install -d -m 700 "$RESTORE_DIR"
+tar -tzf "$ARCHIVE"
+tar -xzf "$ARCHIVE" -C "$RESTORE_DIR" --no-same-owner --no-same-permissions
+find "$RESTORE_DIR" -maxdepth 1 -type f -name 'mtg_*.db' -exec chmod 600 {} +
+```
+
+The archive contains database files at its root. Inspect the archive listing first and only restore archives produced by the trusted CardScanner backup process. Keep the source archive untouched.
+
+Start a **separate test instance** configured with both `DATA_DIR` and `DB_DIR` pointing to `RESTORE_DIR` (or set `DB_DIR` to a dedicated directory containing the restored database files). Do not mount the production database directory into that instance. Use a different published port and prevent external access while testing. Restore the original `MFA_ENCRYPTION_KEY`, or the historical `SESSION_SECRET` if that was the material used by the installation. Do not start the recovery instance with newly generated MFA key material.
+
+SQLite application startup invokes `migrate_legacy_mfa_data()` before serving requests. Verify that an existing enrolled account can authenticate with its authenticator app. Verify recovery-code handling with an agreed test account or user-approved procedure because a successful recovery code is consumed. Inspect whether legacy rows were migrated, and confirm that unused v1 recovery hashes remain usable. Keep the original deployment and backup until verification is complete. Only after a successful rehearsal should the operator decide whether to promote the restored copy.
 
 ### Retention and offsite copies
 

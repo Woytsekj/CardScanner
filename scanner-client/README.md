@@ -119,7 +119,7 @@ The art catalog download is a consistent SQLite snapshot of the selected server'
 
 The sign-in dialog includes a password visibility toggle. The desktop scanner also provides an opt-in **Debug mode** checkbox below the connection status. Enable it before selecting a server or signing in to see timestamped server-selection, saved-session validation, login redirect, authenticated scanner API, and catalog-sync events in the in-app log and launch terminal.
 
-Debug output intentionally omits passwords, cookie values, and CSRF token values. It may include the selected server URL, request paths, HTTP response codes, and the authenticated username after a successful login. Review the log before sharing it, and do not share credentials or session files.
+Debug output uses fixed event names and allowlisted diagnostic fields. It omits passwords, MFA/recovery codes, cookies, CSRF tokens, API keys, authorization values, usernames, OCR text, card names, arbitrary response bodies, and exception messages. It may include a validated server host, fixed request-route labels, HTTP status/redirect counts, camera dimensions, OCR confidence scores, and bounded operation counts. Review the log before sharing it, and never share credentials or session files.
 
 ### Desktop Card Review and manual entry
 
