@@ -8,6 +8,7 @@
 <title>Sign in · MTG Inventory</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.30.0') }}">
 <script src="{{ url_for('static', filename='security.js') }}" defer></script>
+{% if turnstile_site_key %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}
 </head>
 <body class="login-screen">
 <main class="auth-page">
@@ -22,6 +23,7 @@
 <input type="hidden" name="next" value="{{ next_url }}">
 <label>Username<input name="username" autocomplete="username" maxlength="150" required autofocus></label>
 <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+{% if turnstile_site_key %}<div class="cf-turnstile" data-sitekey="{{ turnstile_site_key }}" data-action="login" data-appearance="always" data-theme="auto"></div>{% endif %}
 <div class="dialog-actions"><button class="button" type="submit">Sign in</button></div>
 </form>
 </section>

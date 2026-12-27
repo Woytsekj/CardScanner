@@ -28,7 +28,7 @@ from typing import Any, Iterable
 
 EVENT_TYPES = frozenset({
     # Sign-in
-    "login_success", "login_failure", "login_throttled", "logout",
+    "login_success", "login_failure", "login_throttled", "login_captcha_failed", "logout",
     "sessions_revoked", "session_revoke",
     # Passwords
     "password_changed", "password_change", "password_reset_by_admin", "password_reset",
