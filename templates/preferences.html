@@ -73,6 +73,14 @@
           <button class="button secondary" type="submit" onclick="return confirm('Sign out of every device, including this one?');">Sign out of all devices</button>
         </form>
       </article>
+      {% if notifications_enabled %}
+      <article class="admin-panel preference-panel">
+        <div class="panel-eyebrow">Notifications</div>
+        <h2>Notification preferences</h2>
+        <p class="subtle">Choose which events appear in your notification center and, later, by e-mail or webhook.</p>
+        <a class="button" href="{{ url_for('notifications_page') }}#preferences">Open notification preferences</a>
+      </article>
+      {% endif %}
       <article class="admin-panel preference-panel">
         <div class="panel-eyebrow">Security</div>
         <h2>Two-step login</h2>

@@ -32,6 +32,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import audit
 import mfa
+import notifications
 from proxy_trust import TrustedProxyFix, parse_trusted_proxies
 from flask.sessions import SecureCookieSessionInterface
 
@@ -101,6 +102,12 @@ elif 0 < AUDIT_RETENTION_DAYS < 30:
 # audit log cannot be written. open: keep working and rely on the fallback line
 # in the application log.
 AUDIT_FAILURE_MODE = "open" if os.environ.get("AUDIT_FAILURE_MODE", "closed").strip().lower() == "open" else "closed"
+# Read, dismissed and expired in-app notifications are removed after this many
+# days. Unread, unexpired ones are kept. 0 keeps everything (expired ones still go).
+try:
+    NOTIFICATION_RETENTION_DAYS = max(0, int(os.environ.get("NOTIFICATION_RETENTION_DAYS", "90")))
+except ValueError:
+    NOTIFICATION_RETENTION_DAYS = 90
 DISPLAY_TIMEZONE = os.environ.get("DISPLAY_TIMEZONE", "America/New_York").strip() or "America/New_York"
 SCRYFALL_USER_AGENT = os.environ.get("SCRYFALL_USER_AGENT", "MTGScannerInventory/1.0 (local inventory)").strip()
 SCRYFALL_TIMEOUT = float(os.environ.get("SCRYFALL_TIMEOUT", "10"))
@@ -1633,6 +1640,7 @@ def inject_security_context():
     return {
         "csrf_token": ensure_csrf_token(),
         "current_user": user,
+        "notifications_enabled": DATABASE_BACKEND == "postgres",
     }
 
 
@@ -1666,6 +1674,9 @@ def security_gate():
             "preferences_page",
             "account_mfa_setup",
             "audit_page",
+            "notifications_page",
+            "api_notifications",
+            "api_notifications_unread_count",
             "server_info_page",
             "analytics_page",
             "search_guide",
@@ -1739,6 +1750,11 @@ def security_gate():
             "account_revoke_sessions": "POST",
             "admin_reset_user_mfa": "POST",
             "audit_verify": "POST",
+            "notification_read": "POST",
+            "notification_dismiss": "POST",
+            "notifications_read_all": "POST",
+            "account_notification_preferences": "POST",
+            "admin_create_announcement": "POST",
             "change_user_manager": "POST",
             "admin_change_password_legacy": "POST",
             "change_password": "POST",
@@ -1810,7 +1826,10 @@ def security_gate():
     if user and str(user["role"]).lower() == "vendor" and not int(user["is_admin"]):
         allowed = {"vending_view", "vending_export_csv", "vending_labels", "index", "preferences_page", "set_collection_visibility", "logout", "login", "login_post", "static",
                    "account_mfa_setup", "account_mfa_enable", "account_mfa_disable", "account_mfa_recovery_codes",
-                   "account_revoke_sessions"}
+                   "account_revoke_sessions",
+                   "notifications_page", "api_notifications", "api_notifications_unread_count",
+                   "notification_read", "notification_dismiss", "notifications_read_all",
+                   "account_notification_preferences"}
         if request.endpoint not in allowed and not path.startswith("/static/"):
             return render_template("login.html", next_url="", error="This account only has access to the Vending area."), 403
 
@@ -4044,6 +4063,286 @@ def audit_verify():
         result = {"ok": False, "checked": 0, "other_key_rows": 0, "problem": "The audit log could not be read.", "problem_id": None}
     session["audit_verify"] = result
     return redirect(url_for("audit_page"))
+
+
+# ------------------------------------------------------------ notifications (#66)
+_NOTIFY_LOGGER = logging.getLogger("cardscanner.notifications")
+_notify_last_prune = 0.0
+_notify_prune_lock = threading.Lock()
+NOTIFICATION_VIEWS = {"all", "unread"}
+
+
+def _notifications_enabled() -> bool:
+    """In-app notifications are PostgreSQL only (roadmap #113)."""
+    return DATABASE_BACKEND == "postgres"
+
+
+def _notify_authorize(recipient: str, subject: str) -> bool:
+    """May this recipient see this account's collection events?
+
+    Themselves, a superadmin, or the admin who manages that account.
+    """
+    if str(recipient).casefold() == str(subject).casefold():
+        return True
+    conn = _account_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM app.users WHERE lower(username) = lower(?) AND active", (str(recipient),)
+        ).fetchone()
+    finally:
+        conn.close()
+    return bool(row) and _can_manage_user_account(subject, actor=row)
+
+
+def emit_notification(event: str, recipient: str, title: str, body: str = "", link: str | None = None, *,
+                      dedupe_key: str | None = None, subject: str | None = None,
+                      expires_in=None) -> int | None:
+    """Central entry point for features that want to notify someone.
+
+    Features emit a typed event here and never send Discord messages or e-mail
+    themselves. Never raises: a notification problem must not break the action
+    that caused it. Returns the notification id, or None when nothing was stored.
+    """
+    if not _notifications_enabled():
+        return None
+    try:
+        conn = _account_connection()
+        try:
+            result = notifications.notify(
+                conn, event, recipient, title, body, link, dedupe_key=dedupe_key, subject=subject,
+                authorize=_notify_authorize, expires_in=expires_in,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return result
+    except Exception as exc:  # the message may hold SQL text, so log only the type
+        _NOTIFY_LOGGER.error("Notification could not be stored (%s)", type(exc).__name__)
+        return None
+
+
+def _notify_maybe_prune() -> None:
+    global _notify_last_prune
+    if time.time() - _notify_last_prune < 3600 or not _notify_prune_lock.acquire(blocking=False):
+        return
+    try:
+        _notify_last_prune = time.time()
+        conn = _account_connection()
+        try:
+            notifications.prune(conn, NOTIFICATION_RETENTION_DAYS)
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:
+        _NOTIFY_LOGGER.error("Notification cleanup failed (%s)", type(exc).__name__)
+    finally:
+        _notify_prune_lock.release()
+
+
+def notifications_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not _notifications_enabled():
+            if request.path.startswith("/api/"):
+                return jsonify({"success": False, "error": "Notifications require PostgreSQL mode."}), 503
+            return redirect(url_for("preferences_page", message="Notifications need the PostgreSQL database mode."))
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def _display_time(value) -> str:
+    if not value:
+        return ""
+    try:
+        from zoneinfo import ZoneInfo
+        value = value.astimezone(ZoneInfo(DISPLAY_TIMEZONE))
+    except Exception:
+        value = value.astimezone(timezone.utc)
+    return value.strftime("%b %d, %Y %I:%M %p").replace(" 0", " ")
+
+
+def _notification_filters() -> tuple[str, str, str, int]:
+    view = request.values.get("view", "all")
+    view = view if view in NOTIFICATION_VIEWS else "all"
+    category = request.values.get("category", "")
+    category = category if category in notifications.CATEGORY_LABELS else ""
+    event = request.values.get("event", "")
+    event = event if event in notifications.EVENTS else ""
+    try:
+        page = max(1, int(request.values.get("page", "1")))
+    except ValueError:
+        page = 1
+    return view, category, event, page
+
+
+@app.get("/notifications")
+@login_required
+@notifications_required
+def notifications_page():
+    """The signed-in user's notification center and preferences."""
+    name = str(current_user()["username"])
+    view, category, event, page = _notification_filters()
+    per_page = 25
+    conn = _account_connection()
+    try:
+        rows, total = notifications.list_notifications(
+            conn, name, unread_only=(view == "unread"), category=category or None,
+            event=event or None, limit=per_page, offset=(page - 1) * per_page)
+        unread = notifications.unread_count(conn, name)
+        prefs = notifications.get_preferences(conn, name)
+    finally:
+        conn.close()
+    for row in rows:
+        row["when"] = _display_time(row["updated_at"])
+        row["label"] = notifications.EVENTS[row["event_type"]].label if row["event_type"] in notifications.EVENTS else row["event_type"]
+    _notify_maybe_prune()
+    return render_template(
+        "notifications.html", rows=rows, total=total, unread=unread, page=page, per_page=per_page,
+        view=view, category=category, event=event, prefs=prefs,
+        events=list(notifications.event_catalog()), categories=notifications.CATEGORY_LABELS,
+        available_channels=notifications.AVAILABLE_CHANNELS, channels=notifications.CHANNELS,
+        can_announce=is_superadmin_user(current_user()), retention_days=NOTIFICATION_RETENTION_DAYS,
+        message=request.args.get("message", ""),
+    )
+
+
+@app.get("/api/notifications")
+@login_required
+@notifications_required
+def api_notifications():
+    """JSON list of the signed-in user's notifications, newest first."""
+    name = str(current_user()["username"])
+    try:
+        limit = int(request.args.get("limit", notifications.DEFAULT_PAGE_SIZE))
+        offset = int(request.args.get("offset", "0"))
+    except ValueError:
+        return jsonify({"success": False, "error": "limit and offset must be numbers"}), 400
+    unread_only = request.args.get("status", "all") == "unread"
+    conn = _account_connection()
+    try:
+        rows, total = notifications.list_notifications(conn, name, unread_only=unread_only, limit=limit, offset=offset)
+        unread = notifications.unread_count(conn, name)
+    finally:
+        conn.close()
+    items = [{
+        "id": r["id"], "event_type": r["event_type"], "category": r["category"], "title": r["title"],
+        "body": r["body"], "link": r["link"], "occurrences": r["occurrences"],
+        "read": r["read_at"] is not None, "updated_at": r["updated_at"].isoformat(),
+    } for r in rows]
+    return jsonify({"success": True, "total": total, "unread": unread, "notifications": items})
+
+
+@app.get("/api/notifications/unread-count")
+@login_required
+@notifications_required
+def api_notifications_unread_count():
+    name = str(current_user()["username"])
+    conn = _account_connection()
+    try:
+        count = notifications.unread_count(conn, name)
+    finally:
+        conn.close()
+    return jsonify({"success": True, "unread": count})
+
+
+def _notification_redirect(message: str = ""):
+    view, category, event, page = _notification_filters()
+    args = {"view": view, "page": page}
+    if category:
+        args["category"] = category
+    if event:
+        args["event"] = event
+    if message:
+        args["message"] = message
+    return redirect(url_for("notifications_page", **args))
+
+
+@app.post("/notifications/<int:notification_id>/read")
+@login_required
+@notifications_required
+def notification_read(notification_id: int):
+    name = str(current_user()["username"])
+    conn = _account_connection()
+    try:
+        found = notifications.mark_read(conn, name, notification_id)
+        conn.commit()
+    finally:
+        conn.close()
+    # Same answer whether it is missing or belongs to someone else.
+    return _notification_redirect("" if found else "That notification is no longer available.")
+
+
+@app.post("/notifications/<int:notification_id>/dismiss")
+@login_required
+@notifications_required
+def notification_dismiss(notification_id: int):
+    name = str(current_user()["username"])
+    conn = _account_connection()
+    try:
+        found = notifications.dismiss(conn, name, notification_id)
+        conn.commit()
+    finally:
+        conn.close()
+    return _notification_redirect("" if found else "That notification is no longer available.")
+
+
+@app.post("/notifications/read-all")
+@login_required
+@notifications_required
+def notifications_read_all():
+    name = str(current_user()["username"])
+    conn = _account_connection()
+    try:
+        count = notifications.mark_all_read(conn, name)
+        conn.commit()
+    finally:
+        conn.close()
+    return _notification_redirect(f"Marked {count} notification{'' if count == 1 else 's'} as read.")
+
+
+@app.post("/account/notification-preferences")
+@login_required
+@notifications_required
+def account_notification_preferences():
+    """Save which events reach the signed-in user, per channel."""
+    name = str(current_user()["username"])
+    conn = _account_connection()
+    try:
+        notifications.set_preferences(conn, name, notifications.parse_preference_form(request.form))
+        conn.commit()
+    finally:
+        conn.close()
+    return redirect(url_for("notifications_page", message="Notification preferences saved.") + "#preferences")
+
+
+@app.post("/admin/announcements")
+@superadmin_required
+@notifications_required
+def admin_create_announcement():
+    """Superadmins only: send a server-wide announcement to every active account."""
+    actor = str(current_user()["username"])
+    title = request.form.get("title", "")
+    body = request.form.get("body", "")
+    days_raw = request.form.get("expires_days", "").strip()
+    expires_in = None
+    if days_raw:
+        try:
+            days = int(days_raw)
+        except ValueError:
+            days = 0
+        if not 1 <= days <= 365:
+            return redirect(url_for("notifications_page", message="Expiry must be between 1 and 365 days."))
+        expires_in = timedelta(days=days)
+    if not notifications.clean_text(title, notifications.MAX_TITLE):
+        return redirect(url_for("notifications_page", message="An announcement needs a title."))
+    conn = _account_connection()
+    try:
+        count = notifications.announce(conn, title, body, expires_in=expires_in)
+        conn.commit()
+    finally:
+        conn.close()
+    audit_event("announcement_created", actor=actor, details={"recipients": count})
+    return redirect(url_for("notifications_page", message=f"Announcement sent to {count} account{'' if count == 1 else 's'}."))
 
 
 @app.post("/logout")

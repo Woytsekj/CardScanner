@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="csrf-token" content="{{ csrf_token }}"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Notifications · MTG Inventory</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css', v='39.31.0') }}">
+<script src="{{ url_for('static', filename='security.js') }}" defer></script>
+<script src="{{ url_for('static', filename='theme.js', v='39.13.0') }}" defer></script>
+</head>
+<body>
+{% set page_title = 'Notifications' %}
+{% set page_subtitle = unread ~ ' unread' if unread else 'You are all caught up.' %}
+{% set active_page = 'notifications' %}
+{% include '_app_header.html' %}
+<main>
+{% if message %}<div class="status admin-message" role="status">{{ message }}</div>{% endif %}
+
+{% if can_announce %}
+<details class="admin-panel notify-announce">
+  <summary>Send a server-wide announcement</summary>
+  <form method="post" action="{{ url_for('admin_create_announcement') }}" class="notify-announce-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Title<input name="title" maxlength="200" required></label>
+    <label>Message<textarea name="body" rows="3" maxlength="2000"></textarea></label>
+    <label>Expires after (days, optional)<input name="expires_days" type="number" min="1" max="365" inputmode="numeric"></label>
+    <p class="subtle">Goes to every active account that has announcements turned on. Announcements are labelled “Server”, so they cannot be mistaken for personal alerts.</p>
+    <button type="submit">Send announcement</button>
+  </form>
+</details>
+{% endif %}
+
+<section class="admin-panel notify-panel" aria-labelledby="notifyHeading">
+  <div class="notify-toolbar">
+    <h2 id="notifyHeading">Inbox</h2>
+    <form method="get" action="{{ url_for('notifications_page') }}" class="notify-filters">
+      <label>Show
+        <select name="view" onchange="this.form.submit()">
+          <option value="all"{% if view == 'all' %} selected{% endif %}>All</option>
+          <option value="unread"{% if view == 'unread' %} selected{% endif %}>Unread</option>
+        </select>
+      </label>
+      <label>Type
+        <select name="event" onchange="this.form.submit()">
+          <option value="">Everything</option>
+          {% for e in events %}<option value="{{ e.key }}"{% if e.key == event %} selected{% endif %}>{{ e.label }}</option>{% endfor %}
+        </select>
+      </label>
+      <noscript><button type="submit">Filter</button></noscript>
+    </form>
+    {% if unread %}
+    <form method="post" action="{{ url_for('notifications_read_all') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="view" value="{{ view }}">
+      <button class="button secondary" type="submit">Mark all as read</button>
+    </form>
+    {% endif %}
+  </div>
+
+  {% if rows %}
+  <ul class="notify-list">
+    {% for row in rows %}
+    <li class="notify-item{% if not row.read_at %} is-unread{% endif %}">
+      <div class="notify-main">
+        <div class="notify-meta">
+          <span class="notify-tag notify-tag-{{ row.category }}">{{ row.label }}</span>
+          <time>{{ row.when }}</time>
+          {% if row.occurrences > 1 %}<span class="notify-count" title="Repeated events are grouped together">×{{ row.occurrences }}</span>{% endif %}
+          {% if not row.read_at %}<span class="notify-new">New</span>{% endif %}
+        </div>
+        <div class="notify-title">{{ row.title }}</div>
+        {% if row.body %}<div class="notify-body">{{ row.body }}</div>{% endif %}
+        {% if row.link %}<a class="notify-link" href="{{ row.link }}">Open</a>{% endif %}
+      </div>
+      <div class="notify-actions">
+        {% if not row.read_at %}
+        <form method="post" action="{{ url_for('notification_read', notification_id=row.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="view" value="{{ view }}"><input type="hidden" name="event" value="{{ event }}"><input type="hidden" name="page" value="{{ page }}">
+          <button class="button secondary" type="submit">Mark read</button>
+        </form>
+        {% endif %}
+        <form method="post" action="{{ url_for('notification_dismiss', notification_id=row.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="view" value="{{ view }}"><input type="hidden" name="event" value="{{ event }}"><input type="hidden" name="page" value="{{ page }}">
+          <button class="button secondary" type="submit" aria-label="Dismiss: {{ row.title }}">Dismiss</button>
+        </form>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if total > per_page %}
+  <nav class="notify-pager" aria-label="Notification pages">
+    {% if page > 1 %}<a href="{{ url_for('notifications_page', view=view, event=event, page=page - 1) }}">← Newer</a>{% endif %}
+    <span>Page {{ page }} of {{ ((total - 1) // per_page) + 1 }}</span>
+    {% if page * per_page < total %}<a href="{{ url_for('notifications_page', view=view, event=event, page=page + 1) }}">Older →</a>{% endif %}
+  </nav>
+  {% endif %}
+  {% else %}
+  <p class="subtle notify-empty">{% if view == 'unread' %}Nothing unread.{% else %}No notifications yet.{% endif %}</p>
+  {% endif %}
+  <p class="subtle">Read and dismissed notifications are removed after {% if retention_days %}{{ retention_days }} days{% else %}a long time{% endif %}. Unread ones are kept.</p>
+</section>
+
+<section class="admin-panel notify-panel" id="preferences" aria-labelledby="prefHeading">
+  <h2 id="prefHeading">What you want to hear about</h2>
+  <p class="subtle">Each kind of event and each channel is a separate choice. In-app is available now. E-mail and webhook delivery are not set up yet, and your choices for them will be kept for when they are.</p>
+  <form method="post" action="{{ url_for('account_notification_preferences') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="table-wrap">
+    <table class="notify-prefs">
+      <thead>
+        <tr><th scope="col">Event</th>
+          <th scope="col">In-app</th>
+          <th scope="col">E-mail</th>
+          <th scope="col">Webhook</th></tr>
+      </thead>
+      <tbody>
+      {% for e in events %}
+        <tr>
+          <th scope="row">{{ e.label }}<small>{{ e.description }}</small></th>
+          {% for ch in channels %}
+          <td>
+            {% if ch in e.mandatory_channels %}
+              <input type="checkbox" checked disabled aria-label="{{ e.label }}, {{ ch }}: always on">
+              <small>Always on</small>
+            {% elif ch in available_channels %}
+              <input type="checkbox" name="pref__{{ e.key }}__{{ ch }}" value="1"{% if prefs[e.key][ch] %} checked{% endif %} aria-label="{{ e.label }}, {{ ch }}">
+            {% else %}
+              <input type="checkbox" disabled{% if prefs[e.key][ch] %} checked{% endif %} aria-label="{{ e.label }}, {{ ch }}: not available yet">
+              <small>Not set up</small>
+            {% endif %}
+          </td>
+          {% endfor %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <button type="submit">Save preferences</button>
+  </form>
+</section>
+</main>
+</body>
+</html>

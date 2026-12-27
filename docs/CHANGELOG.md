@@ -5,6 +5,17 @@ This file consolidates the historical root-level change notes that previously li
 
 ---
 
+## Notification center (#66)
+
+- New **in-app notification center** (bell with unread count, `/notifications`): view, mark as read, dismiss, filter by type. PostgreSQL mode only; the default SQLite mode says so instead of pretending.
+- Per-user **preferences** for each event type and each channel (in-app now; e-mail and webhook choices are stored for when those channels exist). Price increases and decreases are separate event types. Account-security notices cannot be turned off.
+- Features emit typed events through one service (`emit_notification` / `notifications.py`) and never talk to Discord or e-mail directly. Collection events are only delivered to the account itself, its managing admin or a superadmin. Repeated events with one key are grouped.
+- Superadmins can send a **server-wide announcement**, labelled "Server" and recorded in the audit log (the message text is not).
+- `NOTIFICATION_RETENTION_DAYS` (default 90) cleans up read, dismissed and expired entries. See [`NOTIFICATIONS.md`](NOTIFICATIONS.md).
+- Not in this change: queued delivery and retries (#111), Discord/Fluxer (#31), e-mail (#110), and the price-alert rules and thresholds.
+
+---
+
 ## Backup encryption, retention and restore verification (#81)
 
 - Optional **encryption at rest** of PostgreSQL dumps and the application-data archive using `age` public keys: the backup host holds only public keys, the private key stays offline. `BACKUP_REQUIRE_ENCRYPTION=1` refuses plaintext backups. The readable dump is staged on local storage, never on the backup share. Key helper: `python3 -m postgres.backup_keys generate`.
