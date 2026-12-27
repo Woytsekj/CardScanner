@@ -2722,7 +2722,12 @@ body.login-screen { background:var(--bg) url("login-background.svg") center / 10
 .notify-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: start; }
 .notify-pager { display: flex; justify-content: center; gap: 16px; margin-top: 12px; }
 .notify-empty { padding: 18px 0; }
-.notify-prefs th small, .notify-prefs td small { display: block; font-weight: 400; opacity: .75; }
-.notify-prefs td { text-align: center; }
+.notify-prefs { width: 100%; min-width: 0; table-layout: fixed; }
+.notify-prefs th:first-child { width: 52%; text-align: left; }
+.notify-prefs thead th:not(:first-child), .notify-prefs td { width: 16%; text-align: center; }
+.notify-prefs th small, .notify-prefs td small { display: block; font-weight: 400; opacity: .75; white-space: normal; overflow-wrap: anywhere; }
+.notify-prefs + button, .notify-panel form > button[type=submit] { margin-top: 12px; }
 .notify-announce-form { display: grid; gap: 10px; max-width: 560px; margin-top: 10px; }
 .notify-announce-form textarea { width: 100%; box-sizing: border-box; }
+
+.notify-panel .table-wrap { max-height: none; }

@@ -12,7 +12,7 @@ answers `503`. Nothing is stored.
 
 - A bell in the header with an unread count, refreshed every minute while the tab is visible.
 - `/notifications`: the inbox (all or unread, filter by type), **Mark read**, **Mark all as read**, **Dismiss**, and the preferences table.
-- Server announcements carry a "Server" label so they cannot be mistaken for personal alerts.
+- Server announcements carry a "Server announcements" label so they cannot be mistaken for personal alerts.
 - Repeated events that share a key are grouped into one entry with a count (`×3`) and show as new again.
 - Read, dismissed and expired entries are removed after `NOTIFICATION_RETENTION_DAYS` (default 90). Unread entries are never removed by age. `0` keeps everything except expired entries.
 
