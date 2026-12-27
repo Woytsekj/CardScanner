@@ -450,6 +450,13 @@ def login_to_server(username: str, password: str, mfa_code: str = "") -> dict:
             )
         if final_path == "/login":
             detail = _login_page_error(login)
+            if "cf-turnstile" in login_page.text or "verification failed" in detail.lower():
+                # The server asks for a browser check this app cannot complete.
+                detail = (
+                    "This server requires a browser check (Cloudflare Turnstile) at sign-in, "
+                    "which the desktop scanner cannot complete. Ask the server administrator "
+                    "to turn it off for scanner use, or use the mobile scanner page."
+                )
             if not detail:
                 detail = "The server returned to its login page; the credentials were not accepted."
             raise RuntimeError(detail)

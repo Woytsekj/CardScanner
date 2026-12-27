@@ -94,6 +94,12 @@ CardScanner has no public registration or password-reset form (accounts are crea
 reset by administrators), and authenticated, scanner and inventory requests are never
 challenged. Add the `turnstile.verify` call to any future public form.
 
+> **Desktop scanner.** The desktop scanner signs in by posting to the same `/login` form
+> and cannot complete a browser check. While Turnstile is enabled, its password sign-in is
+> refused (it shows a message saying so). The mobile scanner page is unaffected because it
+> runs in a browser session. If you rely on the desktop scanner, keep `TURNSTILE_ENABLED=0`
+> until a separate scanner sign-in path exists.
+
 **Setup**
 1. In the Cloudflare dashboard create a Turnstile widget (mode **Managed**) for your hostname.
 2. Set `TURNSTILE_ENABLED=1`, `TURNSTILE_SITE_KEY` (public) and `TURNSTILE_SECRET_KEY`
