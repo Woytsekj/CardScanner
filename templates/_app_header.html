@@ -31,6 +31,12 @@
     </nav>
   </details>
   <div class="app-account-actions">
+    {% if notifications_enabled and current_user %}
+    <a class="app-notify{% if active_page == 'notifications' %} is-active{% endif %}" href="{{ url_for('notifications_page') }}" id="notifyLink" aria-label="Notifications"{% if active_page == 'notifications' %} aria-current="page"{% endif %}>
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 2a6 6 0 0 0-6 6v3.6L4.3 15a1 1 0 0 0 .9 1.4h13.6a1 1 0 0 0 .9-1.4L18 11.6V8a6 6 0 0 0-6-6zm0 20a2.5 2.5 0 0 0 2.4-1.8H9.6A2.5 2.5 0 0 0 12 22z"/></svg>
+      <span class="app-notify-badge" id="notifyBadge" hidden>0</span>
+    </a>
+    {% endif %}
     <details class="app-profile-menu">
       <summary aria-label="Open account menu">
         <span class="app-avatar" aria-hidden="true">{{ current_user["username"][:1]|upper }}</span>
@@ -47,6 +53,30 @@
     </details>
   </div>
 </header>
+{% if notifications_enabled and current_user %}
+<script>
+(() => {
+  const badge = document.getElementById('notifyBadge');
+  const link = document.getElementById('notifyLink');
+  if (!badge || !link || !window.fetch) return;
+  const show = (n) => {
+    badge.textContent = n > 99 ? '99+' : String(n);
+    badge.hidden = n < 1;
+    link.setAttribute('aria-label', n > 0 ? `Notifications, ${n} unread` : 'Notifications');
+  };
+  const refresh = () => {
+    if (document.hidden) return;
+    fetch('/api/notifications/unread-count', {credentials: 'same-origin', headers: {Accept: 'application/json'}})
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d && typeof d.unread === 'number') show(d.unread); })
+      .catch(() => {});
+  };
+  refresh();
+  setInterval(refresh, 60000);
+  document.addEventListener('visibilitychange', refresh);
+})();
+</script>
+{% endif %}
 <script>
 (() => {
   const menu = document.getElementById('siteNavMenu');
