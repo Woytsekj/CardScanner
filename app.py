@@ -33,6 +33,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import audit
 import mfa
 import notifications
+import turnstile
 from proxy_trust import TrustedProxyFix, parse_trusted_proxies
 from flask.sessions import SecureCookieSessionInterface
 
@@ -86,6 +87,7 @@ ADMIN_INITIAL_PASSWORD = os.environ.get("ADMIN_PASSWORD", "").strip()
 MFA_REQUIRED_MODE = os.environ.get("MFA_REQUIRED", "admins").strip().lower()
 if MFA_REQUIRED_MODE not in {"admins", "all", "off"}:
     MFA_REQUIRED_MODE = "admins"
+TURNSTILE_CONFIG = turnstile.Config.from_env(os.environ)  # optional; off by default
 MFA_ISSUER = os.environ.get("MFA_ISSUER", "CardScanner").strip()[:60] or "CardScanner"
 MFA_PENDING_SECONDS = 600
 # Security audit log (docs/AUDIT_LOGGING.md). 0 keeps events forever; otherwise
@@ -1642,9 +1644,13 @@ def vendor_or_admin_required(view):
 @app.context_processor
 def inject_security_context():
     user = current_user()
+    # The public site key is the only Turnstile value templates ever see.
+    show_widget = TURNSTILE_CONFIG.enabled and (not user or request.path == "/login")
+    g.turnstile_widget = bool(show_widget)
     return {
         "csrf_token": ensure_csrf_token(),
         "current_user": user,
+        "turnstile_site_key": TURNSTILE_CONFIG.site_key if show_widget else "",
         "notifications_enabled": DATABASE_BACKEND == "postgres",
     }
 
@@ -1876,6 +1882,13 @@ def security_headers(response):
             "img-src 'self' data: https://cards.scryfall.io https://*.scryfall.com; "
             "font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none'; "
             "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+        )
+    if getattr(g, "turnstile_widget", False):
+        # Only pages that render the widget may load Cloudflare's script and frame.
+        csp = (
+            csp.replace("script-src 'self'", "script-src 'self' https://challenges.cloudflare.com", 1)
+            .replace("connect-src 'self'", "connect-src 'self' https://challenges.cloudflare.com", 1)
+            .replace("frame-src 'none'", "frame-src https://challenges.cloudflare.com", 1)
         )
     response.headers.setdefault("Content-Security-Policy", csp)
     if PUBLIC_HTTPS and request.is_secure:
@@ -3469,6 +3482,16 @@ def login_post():
     if not allowed:
         audit_event("login_throttled", "denied", target=_audit_target_for(username))
         flash("Too many failed login attempts. Please wait and try again.", "error")
+        return redirect(url_for("login", next=next_url))
+
+    captcha = turnstile.verify(
+        TURNSTILE_CONFIG, request.form.get(turnstile.FORM_FIELD), action="login", remote_ip=client_ip()
+    )
+    if not captcha.ok:
+        # Not counted as a failed login: that would let anyone lock a user out.
+        audit_event("login_captcha_failed", "denied", target=_audit_target_for(username),
+                    details={"reason": captcha.reason})
+        flash("Verification failed. Please complete the check and try again.", "error")
         return redirect(url_for("login", next=next_url))
 
     user = _load_login_user(username)

@@ -6,7 +6,7 @@ CardScanner records sign-ins and security-sensitive account changes in an append
 
 | Area | Events |
 | --- | --- |
-| Sign-in | `login_success` (with method), `login_failure` (with reason), `login_throttled`, `logout`, `sessions_revoked` |
+| Sign-in | `login_success` (with method), `login_failure` (with reason), `login_throttled`, `login_captcha_failed`, `logout`, `sessions_revoked` |
 | Passwords | `password_changed` (own), `password_reset_by_admin`; failed attempts as `password_change` / `password_reset` with outcome `failure` |
 | Two-step login | `mfa_enabled`, `mfa_disabled`, `mfa_reset` (by an admin), `mfa_recovery_codes_regenerated`, `mfa_recovery_code_used` |
 | Accounts | `account_created`, `account_deleted`, `account_activated`, `account_deactivated`, `account_renamed` |

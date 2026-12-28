@@ -84,3 +84,45 @@ Run after any change to the proxy, firewall or compose file. Do these yourself o
 6. **Real client address.** Fail a login on purpose, then confirm in the logs/rate limit that the address is yours, not the proxy's.
 7. **Access policy (if used).** An unauthenticated request to the public hostname is challenged by Cloudflare Access before reaching the app.
 8. **Compose.** `docker compose ps` shows the port bound as you intended (`127.0.0.1:5000` or your LAN address), not `0.0.0.0:5000`, unless a firewall covers it.
+
+
+## Cloudflare Turnstile (optional)
+
+Turnstile adds a bot check to the sign-in form. It complements, and never replaces,
+the password check, two-step login and login rate limits. Only `/login` is protected:
+CardScanner has no public registration or password-reset form (accounts are created and
+reset by administrators), and authenticated, scanner and inventory requests are never
+challenged. Add the `turnstile.verify` call to any future public form.
+
+> **Desktop scanner.** The desktop scanner signs in by posting to the same `/login` form
+> and cannot complete a browser check. While Turnstile is enabled, its password sign-in is
+> refused (it shows a message saying so). The mobile scanner page is unaffected because it
+> runs in a browser session. If you rely on the desktop scanner, keep `TURNSTILE_ENABLED=0`
+> until a separate scanner sign-in path exists.
+
+**Setup**
+1. In the Cloudflare dashboard create a Turnstile widget (mode **Managed**) for your hostname.
+2. Set `TURNSTILE_ENABLED=1`, `TURNSTILE_SITE_KEY` (public) and `TURNSTILE_SECRET_KEY`
+   (private) in the server environment. Optionally set `TURNSTILE_EXPECTED_HOSTNAME`.
+3. Use a different widget and keys for development than for production. For local tests
+   Cloudflare publishes dummy keys; do not use them in production.
+4. Leave `TURNSTILE_ENABLED=0` to run without Cloudflare. Sign-in then needs no token.
+
+**How it behaves**
+- The server calls Siteverify for every submission, and rejects missing, invalid,
+  expired, replayed, wrong-hostname or wrong-action (`login`) tokens.
+- A Cloudflare timeout or error denies the sign-in. It is never skipped.
+- A failed check is not counted as a failed password attempt, so it cannot lock an
+  account. It is audited as `login_captcha_failed`.
+- The app refuses to start if it is enabled without both keys.
+- The page's Content-Security-Policy allows `challenges.cloudflare.com` only on the
+  sign-in page, and only when enabled.
+
+**Troubleshooting**
+- "Verification failed" with no widget: an ad blocker or firewall is blocking
+  `challenges.cloudflare.com`.
+- Always failing: check the site key and secret belong to the same widget, the widget's
+  hostname list includes your host, and the server can reach
+  `challenges.cloudflare.com` over HTTPS (look for "Siteverify unavailable" in the logs).
+- Each submission needs a fresh token; tokens last 5 minutes and work once, so reload
+  the page if it sat open a long time.

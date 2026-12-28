@@ -181,6 +181,28 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertFalse(self.eng.SESSION_AUTHENTICATED)
         self.assertEqual(self.eng.SESSION_USERNAME, "")
 
+    def test_login_explains_a_turnstile_check_the_desktop_app_cannot_complete(self):
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = (
+            b'<meta name="csrf-token" content="initial-csrf">'
+            b'<div class="cf-turnstile" data-sitekey="0xSITE"></div>'
+        )
+        rejected_login = self.eng.requests.Response()
+        rejected_login.status_code = 200
+        rejected_login.url = f"{self.eng.SERVER_URL}/login"
+        rejected_login._content = (
+            b'<div class="status error-text">Verification failed. Please complete the check and try again.</div>'
+        )
+        with patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=rejected_login):
+            result = self.eng.login_to_server("alice", "valid-password")
+        self.assertFalse(result["success"])
+        self.assertIn("Cloudflare Turnstile", result["error"])
+        self.assertNotIn("try again", result["error"].lower())
+        self.assertFalse(self.eng.SESSION_AUTHENTICATED)
+
     def test_debug_login_trace_excludes_password_and_csrf_values(self):
         login_page = self.eng.requests.Response()
         login_page.status_code = 200
