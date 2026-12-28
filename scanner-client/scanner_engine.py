@@ -15,6 +15,7 @@ import re
 import numpy as np
 import requests
 import uuid
+import traceback
 
 OCR_DISABLED = os.environ.get("MTG_SCANNER_DISABLE_OCR", "0").strip().casefold() in {
     "1", "true", "yes", "on"
@@ -28,7 +29,7 @@ if not OCR_DISABLED:
         easyocr = importlib.import_module("easyocr")
     except Exception as exc:
         OCR_IMPORT_ERROR = exc
-        print(f"[OCR] EasyOCR is unavailable: {exc}")
+        print(f"[OCR] EasyOCR is unavailable: {_safe_exception_message(exc)}")
     try:
         torch = importlib.import_module("torch")
     except Exception:
@@ -135,64 +136,206 @@ SESSION_AUTHENTICATED = False
 DEBUG_MODE = os.environ.get("MTG_SCANNER_DEBUG", "0").strip().lower() in {"1", "true", "yes", "on"}
 _DEBUG_CALLBACK = None
 _DEBUG_HISTORY = []
-_DEBUG_SECRET_FIELD_PATTERN = re.compile(
-    r'''(?i)(\b(?:password|passwd|passphrase|csrf(?:[_-]?token)?|mfa[_-]?code|otp|totp|token|secret|authorization|cookie|set-cookie|api[_-]?key)\b\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&]+)'''
-)
+
+# Debug output is event-based: arbitrary text, payloads and exception messages are
+# never copied into terminal, history, or UI diagnostics.
+_DEBUG_EVENT_LABELS = {
+ "api.request_started":"API request started","api.request_failed":"API request failed","http.response":"HTTP response",
+ "login.started":"Login started","login.csrf_marker":"Login page CSRF marker checked","login.failed":"Login failed",
+ "mfa.failed":"Two-step sign-in failed","login.options_check":"Checking authenticated scanner options endpoint",
+ "login.saved":"Login successful; per-server session saved with owner-only permissions",
+ "session.check":"Checking saved session","session.unavailable":"No usable saved session cookie was found for this server",
+ "session.validate":"Saved session cookie loaded; validating it against the server","session.failed":"Saved session validation failed",
+ "server.selected":"Server selection requested","scan.saved":"Server confirmed scan save",
+ "ocr.split_failed":"Split-face OCR failed","ocr.split_match_failed":"Split-face OCR matching failed",
+ "ocr.split_result":"Split-face OCR completed","ocr.split_matched":"Split/Room face matched",
+ "ocr.title_failed":"Title OCR failed","ocr.title_empty":"Title OCR returned no text",
+ "ocr.title_result":"Title OCR completed","ocr.title_final":"Title OCR final result",
+
+ "camera.opening":"Opening camera source","camera.open_failed":"Camera open failed","camera.no_frames":"Camera opened but returned no frames","camera.ready":"Camera ready",
+ "debug.enabled":"Debug mode enabled","server.selection_requested":"Use Server clicked","server.selection_result":"Server selection result",
+ "signin.dialog_submitted":"Sign-in dialog submitted","signin.submitted":"Sign-in submitted","signin.result":"Sign-in result",
+ "background.started":"Background server task started","background.failed":"Background server task failed","background.result":"Background server task result",
+ "shortcut.scan":"Scan shortcut activated","shortcut.save":"Save shortcut activated","shortcut.cancel":"Cancel shortcut activated","shortcut.finish":"Finish shortcut activated",
+ "printing.search_crashed":"Printing search crashed","printing.search_started":"Printing search started","printing.query_completed":"Printing search query completed","printing.query_failed":"Printing search query failed","printing.search_completed":"Printing search completed","printing.no_candidates":"Printing search produced no candidates",
+ "card_detection.state":"Card detection state changed","scan.no_outline":"Scan requested without a stable card outline","scan.captured":"Captured card frame",
+ "printing.no_auto_match":"No printing auto-match","printing.candidate_selected":"Printing candidate selected","recognition.failed":"Background recognition failed",
+}
+_DEBUG_EVENT_FIELDS = {
+ "api.request_started":{"method","endpoint"},"api.request_failed":{"method","endpoint","exception"},
+ "http.response":{"stage","status","redirects"},"login.started":{"server"},"login.csrf_marker":{"present"},
+ "login.failed":{"exception"},"mfa.failed":{"exception"},"login.options_check":set(),"login.saved":set(),
+ "session.check":{"server"},"session.unavailable":set(),"session.validate":set(),"session.failed":{"exception"},
+ "server.selected":{"server"},"scan.saved":{"duplicate"},
+ "ocr.split_failed":{"direction","exception"},"ocr.split_match_failed":{"exception"},
+ "ocr.split_result":{"direction","lines","score"},"ocr.split_matched":{"score"},
+ "ocr.title_failed":{"exception"},"ocr.title_empty":{"width","height"},
+ "ocr.title_result":{"width","height","score"},"ocr.title_final":{"score"},
+
+ "camera.opening":set(),"camera.open_failed":set(),"camera.no_frames":set(),"camera.ready":{"width","height"},
+ "debug.enabled":{"server","authenticated","camera_selected"},"server.selection_requested":{"server"},"server.selection_result":{"server","session_restored"},
+ "signin.dialog_submitted":{"server"},"signin.submitted":{"server"},"signin.result":{"success","username_present","error_present"},
+ "background.started":{"restore","sync","load_catalog"},"background.failed":{"exception"},"background.result":{"catalog_loaded","sync_success","downloaded_count","queued"},
+ "shortcut.scan":set(),"shortcut.save":set(),"shortcut.cancel":set(),"shortcut.finish":set(),
+ "printing.search_crashed":{"exception"},"printing.search_started":{"query_words","candidate_retained","query_count","set_hint","collector_hint"},
+ "printing.query_completed":{"query_index","query_total","candidate_count"},"printing.query_failed":{"query_index","query_total","exception"},
+ "printing.search_completed":{"candidate_count","scan_candidate_included","scan_hashes","art_hashes_scored"},"printing.no_candidates":set(),
+ "card_detection.state":{"stable"},"scan.no_outline":set(),"scan.captured":{"width","height"},
+ "printing.no_auto_match":{"ocr_available","ocr_name_available","set_guess_available","collector_guess_available"},
+ "printing.candidate_selected":set(),"recognition.failed":set(),
+}
+_DEBUG_ENUM_VALUES = {
+ "method":{"GET","HEAD","OPTIONS","POST","PUT","PATCH","DELETE"},
+ "endpoint":{"/login","/login/mfa","/logout","/scanner/mobile/","/api/scanner/mobile/options","/<other>"},
+ "stage":{"API request","GET /login","POST /login","GET /login/mfa","POST /login/mfa","GET /scanner/mobile/",
+          "GET /api/scanner/mobile/options","GET /scanner/mobile/ (restore session)",
+          "GET /api/scanner/mobile/options (restore session)"},
+ "direction":{"front","back","left","right","unknown"},
+}
+_DEBUG_INTEGER_FIELDS={"status","redirects","width","height","lines","query_words","query_count","query_index","query_total","candidate_count","scan_hashes","art_hashes_scored","downloaded_count","queued"}
+_DEBUG_BOOLEAN_FIELDS={"present","duplicate","authenticated","camera_selected","session_restored","success","username_present","error_present","restore","sync","load_catalog","catalog_loaded","sync_success","candidate_retained","set_hint","collector_hint","scan_candidate_included","stable","ocr_available","ocr_name_available","set_guess_available","collector_guess_available"}
+_DEBUG_FLOAT_FIELDS={"score"}
+_DEBUG_SERVER_RE=re.compile(r"^[A-Za-z0-9.:-]{1,253}(?::[0-9]{1,5})?$")
+_DEBUG_EXCEPTION_RE=re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 
 
 def set_debug_mode(enabled: bool, callback=None) -> None:
-    """Enable safe diagnostic events and optionally forward them to the UI."""
+    """Enable allowlisted diagnostic events and optionally forward them to the UI."""
     global DEBUG_MODE, _DEBUG_CALLBACK
     DEBUG_MODE = bool(enabled)
     _DEBUG_CALLBACK = callback
 
 
 def get_debug_history() -> list[str]:
-    """Return a copy of recent redacted diagnostics for UI initialization."""
+    """Return a copy of recent structured diagnostics for UI initialization."""
     return list(_DEBUG_HISTORY)
 
 
 def _safe_debug_url(value: str) -> str:
     """Return URL origin/path only; never include query strings or credentials."""
     try:
-        parsed = urlsplit(str(value or ""))
-        host = parsed.hostname or ""
+        parsed=urlsplit(str(value or ""))
+        host=parsed.hostname or ""
         if parsed.port:
-            host = f"{host}:{parsed.port}"
+            host=f"{host}:{parsed.port}"
         return f"{parsed.scheme}://{host}{parsed.path}"
     except Exception:
         return "<unavailable>"
 
 
-def _redact_debug_message(message: str) -> str:
-    """Remove common credential fields before diagnostics reach any output sink."""
-    value = str(message or "").replace("\\n", " ").replace("\\r", " ")
-    value = value.replace("\n", " ").replace("\r", " ").strip()
-    value = _DEBUG_SECRET_FIELD_PATTERN.sub(r"\1<redacted>", value)
-    value = re.sub(r"(?i)\bBearer\s+\S+", "Bearer <redacted>", value)
-    # Mask standalone MFA/OTP-like numeric codes.
-    value = re.sub(r"(?<!\d)\d{6,10}(?!\d)", "<redacted>", value)
-    # Mask long token-like values that are commonly secrets/session artifacts.
-    value = re.sub(r"\b[A-Za-z0-9_\-]{24,}\b", "<redacted>", value)
-    return value[:2000]
+def _safe_debug_server(value: str) -> str:
+    """Return only a validated host/port; discard userinfo, paths and query data."""
+    try:
+        parsed=urlsplit(str(value or ""))
+        host=parsed.hostname or ""
+        if not re.fullmatch(r"[A-Za-z0-9.:-]{1,253}",host):
+            return "unavailable"
+        if parsed.port:
+            host=f"{host}:{parsed.port}"
+        return host
+    except (TypeError,ValueError):
+        return "unavailable"
+
+
+def _safe_debug_endpoint(value: str) -> str:
+    """Map paths to fixed route labels; never log dynamic path segments."""
+    route=str(value or "").split("?",1)[0]
+    allowed={"/login","/login/mfa","/logout","/scanner/mobile/","/api/scanner/mobile/options"}
+    return route if route in allowed else "/<other>"
+
+
+def _safe_debug_field(name: str, value):
+    """Accept only explicitly typed diagnostic metadata; arbitrary strings never pass."""
+    if name in _DEBUG_ENUM_VALUES:
+        return value if type(value) is str and value in _DEBUG_ENUM_VALUES[name] else None
+    if name=="server":
+        return value if type(value) is str and (value=="local-only" or _DEBUG_SERVER_RE.fullmatch(value)) else None
+    if name=="exception":
+        return value if type(value) is str and _DEBUG_EXCEPTION_RE.fullmatch(value) else None
+    if name in _DEBUG_INTEGER_FIELDS:
+        return value if type(value) is int and 0<=value<=1_000_000_000 else None
+    if name in _DEBUG_BOOLEAN_FIELDS:
+        return value if type(value) is bool else None
+    if name in _DEBUG_FLOAT_FIELDS:
+        return round(float(value),1) if type(value) in {int,float} and 0<=float(value)<=100 else None
+    return None
+
+
+_SAFE_EXCEPTION_MESSAGES = frozenset({
+    # Exact, application-defined messages that are deliberately safe to show in
+    # the scanner UI. Arbitrary remote text and dynamic exception details are not.
+    "Invalid username or password.",
+    "That code was not valid.",
+    "This account must set up two-step login first. Sign in on the CardScanner website once to finish setup, then try again here.",
+    "Deck conflict",
+    "Deck-assigned card cannot be vending",
+    "SHA256 verification failed.",
+})
+
+
+def _safe_response_error(response) -> str | None:
+    """Return only an exact, reviewed CardScanner API error string."""
+    if response is None:
+        return None
+    try:
+        body = response.json()
+    except Exception:
+        return None
+    if not isinstance(body, dict):
+        return None
+    message = body.get("error") or body.get("message")
+    if type(message) is str and message in _SAFE_EXCEPTION_MESSAGES:
+        return message
+    return None
 
 
 def _safe_exception_message(exc: Exception) -> str:
-    """Return a user-facing exception message with credential fields redacted."""
-    return _redact_debug_message(str(exc)) or type(exc).__name__
+    """Keep exact known-safe app messages; never copy arbitrary exception text."""
+    name=type(exc).__name__
+    if not _DEBUG_EXCEPTION_RE.fullmatch(name):
+        name="Exception"
+    message = exc.args[0] if len(exc.args) == 1 and type(exc.args[0]) is str else None
+    if message in _SAFE_EXCEPTION_MESSAGES:
+        return message
+    return f"{name} (details omitted for security)"
 
 
-def debug_event(message: str) -> None:
-    """Write opt-in diagnostic details without secrets or authentication values."""
+def _safe_exception_traceback(exc: Exception) -> str:
+    """Return source locations only; exception text may contain credentials."""
+    frames=traceback.extract_tb(exc.__traceback__)[-8:] if exc.__traceback__ else []
+    locations=[f"{os.path.basename(frame.filename)}:{int(frame.lineno)} in {frame.name}" for frame in frames]
+    summary=_safe_exception_message(exc)
+    return summary+("\n"+"\n".join(locations) if locations else "")
+
+
+def debug_event(event: str, **fields) -> None:
+    """Write only named diagnostic events and typed allowlisted fields to every sink."""
     if not DEBUG_MODE:
         return
-    safe_message = _redact_debug_message(message)
-    line = f"[DEBUG] {safe_message}"
+    label=_DEBUG_EVENT_LABELS.get(event)
+    allowed=_DEBUG_EVENT_FIELDS.get(event)
+    if label is None or allowed is None:
+        return
+    safe_fields=[]
+    for name in sorted(allowed):
+        if name not in fields:
+            continue
+        safe_value=_safe_debug_field(name,fields[name])
+        if safe_value is None:
+            continue
+        if type(safe_value) is bool:
+            rendered="true" if safe_value else "false"
+        elif type(safe_value) is float:
+            rendered=f"{safe_value:.1f}"
+        else:
+            rendered=str(safe_value)
+        safe_fields.append(f"{name}={rendered}")
+    safe_message=label+(": "+"; ".join(safe_fields) if safe_fields else "")
     _DEBUG_HISTORY.append(safe_message)
-    if len(_DEBUG_HISTORY) > 500:
+    if len(_DEBUG_HISTORY)>500:
         del _DEBUG_HISTORY[:-500]
-    print(line, flush=True)
-    callback = _DEBUG_CALLBACK
+    print(f"[DEBUG] {safe_message}",flush=True)
+    callback=_DEBUG_CALLBACK
     if callback is not None:
         try:
             callback(safe_message)
@@ -201,32 +344,14 @@ def debug_event(message: str) -> None:
 
 
 def _debug_response(stage: str, response) -> None:
+    """Log transport status only; never inspect URLs, headers, cookies or bodies."""
     if not DEBUG_MODE:
         return
-    history = getattr(response, "history", []) or []
-    redirects = []
-    for item in history:
-        redirects.append(
-            f"{getattr(item, 'status_code', '?')}->{_safe_debug_url(getattr(item, 'url', ''))}"
-        )
-    final_url = _safe_debug_url(getattr(response, "url", ""))
-    cookie_names = sorted({cookie.name for cookie in SERVER_SESSION.cookies if cookie.name})
-    response_detail = ""
-    if int(getattr(response, "status_code", 0) or 0) >= 400:
-        try:
-            payload = response.json()
-            if isinstance(payload, dict):
-                detail = payload.get("error") or payload.get("message")
-                if detail:
-                    response_detail = f"; server_error={str(detail)[:240]}"
-        except Exception:
-            pass
-    debug_event(
-        f"{stage}: HTTP {getattr(response, 'status_code', '?')}; "
-        f"final={final_url}; redirects={redirects or 'none'}; "
-        f"cookie_names={cookie_names or 'none'}{response_detail}"
-    )
-
+    history=getattr(response,"history",[]) or []
+    status=getattr(response,"status_code",0)
+    if type(status) is not int:
+        status=0
+    debug_event("http.response",stage=stage,status=status,redirects=len(history))
 
 def _access_headers():
     headers = {"User-Agent": f"MTGScanner/{SCANNER_DEVICE}"}
@@ -305,7 +430,7 @@ def logout_from_server():
             response = server_request("POST", "/logout", timeout=REQUEST_TIMEOUT)
             response.raise_for_status()
         except Exception as exc:
-            print(f"[AUTH] Server logout could not be confirmed: {exc}")
+            print(f"[AUTH] Server logout could not be confirmed: {_safe_exception_message(exc)}")
     clear_server_session()
 
 
@@ -321,7 +446,7 @@ def clear_server_session():
         except FileNotFoundError:
             pass
         except OSError as exc:
-            print(f"[AUTH] Could not remove saved session file {path}: {exc}")
+            print(f"[AUTH] Could not remove saved session file {path}: {_safe_exception_message(exc)}")
 
 
 def server_authenticated() -> bool:
@@ -342,15 +467,15 @@ def server_request(method: str, path: str, **kwargs):
         if not SESSION_CSRF_TOKEN:
             raise RuntimeError("CardScanner session has no CSRF token; sign in again")
         headers["X-CSRFToken"] = SESSION_CSRF_TOKEN
-    debug_event(f"API request start: {method.upper()} {_safe_debug_url(SERVER_URL + path)}")
+    debug_event("api.request_started",method=method.upper(),endpoint=_safe_debug_endpoint(path))
     try:
         response = SERVER_SESSION.request(
             method.upper(), f"{SERVER_URL}{path}", headers=headers,
             timeout=timeout, **kwargs
         )
-        _debug_response(f"API {method.upper()} {path}", response)
+        _debug_response("API request",response)
     except Exception as exc:
-        debug_event(f"API {method.upper()} {path} raised {type(exc).__name__}")
+        debug_event("api.request_failed",method=method.upper(),endpoint=_safe_debug_endpoint(path),exception=type(exc).__name__)
         raise
     if response.status_code == 401:
         clear_server_session()
@@ -397,7 +522,7 @@ def login_to_server(username: str, password: str, mfa_code: str = "") -> dict:
     SESSION_CSRF_TOKEN = ""
     SESSION_AUTHENTICATED = False
     headers = _access_headers()
-    debug_event(f"Login started for selected server {_safe_debug_url(SERVER_URL)}")
+    debug_event("login.started",server=_safe_debug_server(SERVER_URL))
     csrf_pattern = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
     try:
         login_page = SERVER_SESSION.get(
@@ -411,7 +536,7 @@ def login_to_server(username: str, password: str, mfa_code: str = "") -> dict:
                 f"but the server redirected to {login_page.url}."
             )
         match = re.search(csrf_pattern, login_page.text, flags=re.IGNORECASE)
-        debug_event(f"Login page CSRF marker present={bool(match)}; token value redacted")
+        debug_event("login.csrf_marker",present=bool(match))
         if not match:
             raise RuntimeError(
                 "The server login page did not provide its CSRF token. "
@@ -455,7 +580,7 @@ def login_to_server(username: str, password: str, mfa_code: str = "") -> dict:
             raise RuntimeError(detail)
         return _finish_server_login(username, headers)
     except Exception as exc:
-        debug_event(f"Login failed: {type(exc).__name__}")
+        debug_event("login.failed",exception=type(exc).__name__)
         clear_server_session()
         return {"success": False, "error": _safe_exception_message(exc)}
 
@@ -485,7 +610,7 @@ def submit_mfa_code(code: str) -> dict:
             raise RuntimeError(_login_page_error(result) or "That code was not accepted.")
         return _finish_server_login(username, headers)
     except Exception as exc:
-        debug_event(f"Two-step sign-in failed: {type(exc).__name__}")
+        debug_event("mfa.failed",exception=type(exc).__name__)
         clear_server_session()
         return {"success": False, "error": _safe_exception_message(exc)}
 
@@ -512,7 +637,7 @@ def _finish_server_login(username: str, headers: dict) -> dict:
 
     # Verify the authenticated scanner API before marking or persisting the
     # desktop session. A login-page CSRF token alone is not proof of login.
-    debug_event("Checking authenticated scanner options endpoint")
+    debug_event("login.options_check")
     response = SERVER_SESSION.get(
         f"{SERVER_URL}/api/scanner/mobile/options",
         headers=headers,
@@ -543,7 +668,7 @@ def _finish_server_login(username: str, headers: dict) -> dict:
     SESSION_CSRF_TOKEN = csrf.group(1)
     SESSION_AUTHENTICATED = True
     _persist_server_session()
-    debug_event("Login successful; per-server session saved with owner-only permissions")
+    debug_event("login.saved")
     return {
         "success": True,
         "username": SESSION_USERNAME,
@@ -555,11 +680,11 @@ def _finish_server_login(username: str, headers: dict) -> dict:
 def restore_server_session() -> dict:
     """Validate a previously saved session before allowing access to server data."""
     global SESSION_AUTHENTICATED, SESSION_CSRF_TOKEN, SESSION_USERNAME
-    debug_event(f"Checking saved session for {_safe_debug_url(SERVER_URL)}")
+    debug_event("session.check",server=_safe_debug_server(SERVER_URL))
     if not _load_saved_server_session() or not SERVER_URL:
-        debug_event("No usable saved session cookie was found for this server")
+        debug_event("session.unavailable")
         return {"success": False, "error": "No saved CardScanner account session."}
-    debug_event("Saved session cookie loaded; validating it against the server")
+    debug_event("session.validate")
     headers = _access_headers()
     csrf_pattern = r'<meta\s+name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']'
     try:
@@ -583,7 +708,7 @@ def restore_server_session() -> dict:
         _persist_server_session()
         return {"success": True, "username": SESSION_USERNAME}
     except Exception as exc:
-        debug_event(f"Saved session validation failed: {type(exc).__name__}")
+        debug_event("session.failed",exception=type(exc).__name__)
         clear_server_session()
         return {"success": False, "error": _safe_exception_message(exc)}
 
@@ -593,7 +718,7 @@ def configure_server_url(value: str, *, restore_session: bool = True) -> dict:
     global SERVER_URL, SESSION_FILE, SESSION_USERNAME, SESSION_CSRF_TOKEN, SESSION_AUTHENTICATED
     normalized = _normalize_server_url(value)
     changed = normalized != SERVER_URL
-    debug_event(f"Server selection requested: {_safe_debug_url(normalized) if normalized else 'local-only'}")
+    debug_event("server.selected",server=_safe_debug_server(normalized) if normalized else "local-only")
     if changed:
         SERVER_URL = normalized
         SESSION_FILE = _session_file_for_server(SERVER_URL)
@@ -636,7 +761,7 @@ if torch is not None:
         else:
             print(f"[OCR] PyTorch CUDA available={torch.cuda.is_available()}")
     except Exception as exc:
-        print(f"[OCR] Could not query PyTorch GPU status: {exc}")
+        print(f"[OCR] Could not query PyTorch GPU status: {_safe_exception_message(exc)}")
 elif OCR_AVAILABLE:
     print("[OCR] PyTorch is unavailable; EasyOCR will use CPU.")
 
@@ -682,7 +807,7 @@ def _prepare_easyocr_model_directory():
                 try:
                     shutil.copy2(source.path, destination)
                 except OSError as exc:
-                    print(f"[OCR] Could not copy bundled model {source.name}: {exc}")
+                    print(f"[OCR] Could not copy bundled model {source.name}: {_safe_exception_message(exc)}")
     return model_dir
 
 
@@ -697,7 +822,7 @@ if OCR_AVAILABLE:
             model_storage_directory=EASYOCR_MODEL_DIR,
         )
     except Exception as exc:
-        print(f"[!] EasyOCR GPU initialization failed ({exc}); falling back to CPU.")
+        print(f"[!] EasyOCR GPU initialization failed ({_safe_exception_message(exc)}); falling back to CPU.")
         OCR_GPU = False
         reader = easyocr.Reader(
             ["en"],
@@ -831,7 +956,7 @@ def _validate_downloaded_prices(path: str, _manifest_entry: dict | None = None) 
         with open(path, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Downloaded TCGCSV snapshot is not valid JSON: {exc}") from exc
+        raise RuntimeError(f"Downloaded TCGCSV snapshot is not valid JSON: {_safe_exception_message(exc)}") from exc
     if not isinstance(payload, dict) or payload.get("success") is not True:
         raise RuntimeError("Downloaded TCGCSV snapshot is missing success=true.")
     rows = payload.get("results")
@@ -864,7 +989,7 @@ def sync_server_data() -> dict:
         except (requests.RequestException, ValueError) as exc:
             return {
                 "success": False,
-                "error": f"Could not retrieve the server data manifest: {exc}",
+                "error": f"Could not retrieve the server data manifest: {_safe_exception_message(exc)}",
                 "downloaded": [],
                 "skipped": [],
             }
@@ -973,7 +1098,7 @@ def sync_server_data() -> dict:
                     **validated,
                 }
             except Exception as exc:
-                errors.append(f"{file_name}: {exc}")
+                errors.append(f"{file_name}: {_safe_exception_message(exc)}")
                 try:
                     os.remove(temp_path)
                 except FileNotFoundError:
@@ -1461,7 +1586,7 @@ def get_remote_card_pricing(match):
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict) or not data.get("success"):
-            print(f"[REMOTE CARD] Server returned an error for {sid}: {data}")
+            print(f"[REMOTE CARD] Server returned an invalid response (HTTP {response.status_code}).")
             return None
         tcg_id = data.get("tcgplayer_id")
         if tcg_id:
@@ -1478,9 +1603,9 @@ def get_remote_card_pricing(match):
             "source_updated": data.get("source_updated"),
         }
     except requests.RequestException as exc:
-        print(f"[REMOTE CARD] Request failed for {sid}: {exc}")
+        print(f"[REMOTE CARD] Request failed for {sid}: {_safe_exception_message(exc)}")
     except Exception as exc:
-        print(f"[REMOTE CARD] Unexpected error for {sid}: {exc}")
+        print(f"[REMOTE CARD] Unexpected error for {sid}: {_safe_exception_message(exc)}")
     return None
 
 
@@ -1583,7 +1708,7 @@ def fetch_scanner_options():
                 scanner_vending_default = bool(data.get("scanner_vending_default", True))
                 options_endpoint_ok = True
         except Exception as exc:
-            print(f"[OPTIONS] Could not load account scanner options: {exc}")
+            print(f"[OPTIONS] Could not load account scanner options: {_safe_exception_message(exc)}")
 
     people = _normalize_person_options(raw_people)
     if not SERVER_URL and not people:
@@ -1632,14 +1757,7 @@ def post_remote_scan(payload):
     data = response.json()
     if not data.get("success"):
         raise ScannerAPIRejected(data.get("error") or data.get("message") or "Server rejected scan")
-    debug_event(
-        "Server confirmed scan save: "
-        f"inventory_id={data.get('id', '?')}; "
-        f"name={data.get('name') or payload.get('name') or '?'}; "
-        f"owner={data.get('owner') or payload.get('owner') or '?'}; "
-        f"quantity={data.get('quantity', payload.get('quantity', '?'))}; "
-        f"duplicate={bool(data.get('duplicate', False))}"
-    )
+    debug_event("scan.saved",duplicate=bool(data.get("duplicate",False)))
     return data
 
 
@@ -1710,12 +1828,12 @@ def flush_pending_queue():
             sent += 1
         except ScannerAPIRejected as exc:
             try:
-                _record_rejected_queued_scan(payload, str(exc))
+                _record_rejected_queued_scan(payload, _safe_exception_message(exc))
                 rejected += 1
-                print(f"[QUEUE] Server rejected a pending scan; preserved in {REJECTED_QUEUE_FILE}: {exc}")
+                print(f"[QUEUE] Server rejected a pending scan; preserved in {REJECTED_QUEUE_FILE}: {_safe_exception_message(exc)}")
                 continue
             except OSError as queue_exc:
-                print(f"[QUEUE] Cannot preserve rejected scan: {queue_exc}")
+                print(f"[QUEUE] Cannot preserve rejected scan: {_safe_exception_message(queue_exc)}")
                 remaining.extend(lines[idx:])
                 break
         except requests.HTTPError as exc:
@@ -1727,26 +1845,21 @@ def flush_pending_queue():
                 print("[QUEUE] CardScanner session expired; queued scans are waiting for sign-in.")
                 break
             if status is not None and 400 <= status < 500:
-                detail = str(exc)
-                try:
-                    body = exc.response.json()
-                    detail = body.get("error") or body.get("message") or detail
-                except Exception:
-                    pass
+                detail = f"Server rejected the scan (HTTP {status})."
                 try:
                     _record_rejected_queued_scan(payload, detail, status)
                     rejected += 1
-                    print(f"[QUEUE] Server rejected pending scan (HTTP {status}); preserved in {REJECTED_QUEUE_FILE}: {detail}")
+                    print(f"[QUEUE] Server rejected pending scan (HTTP {status}); preserved for review.")
                     continue
                 except OSError as queue_exc:
-                    print(f"[QUEUE] Cannot preserve rejected scan: {queue_exc}")
+                    print(f"[QUEUE] Cannot preserve rejected scan: {_safe_exception_message(queue_exc)}")
                     remaining.extend(lines[idx:])
                     break
-            print(f"[QUEUE] Could not upload pending scan yet: {exc}")
+            print(f"[QUEUE] Could not upload pending scan yet: {_safe_exception_message(exc)}")
             remaining.extend(lines[idx:])
             break
         except Exception as exc:
-            print(f"[QUEUE] Could not upload pending scan yet: {exc}")
+            print(f"[QUEUE] Could not upload pending scan yet: {_safe_exception_message(exc)}")
             remaining.extend(lines[idx:])
             break
     try:
@@ -1806,8 +1919,8 @@ def save_scan(
             result["mode"] = "server"
             return result
         except ScannerAPIRejected as exc:
-            print(f"[REMOTE] Scan rejected by server: {exc}")
-            return {"success": False, "mode": "rejected", "error": str(exc)}
+            print(f"[REMOTE] Scan rejected by server: {_safe_exception_message(exc)}")
+            return {"success": False, "mode": "rejected", "error": _safe_exception_message(exc)}
         except requests.HTTPError as exc:
             # Do NOT silently queue validation/auth failures (e.g. trying to put
             # a deck-assigned card in vending). Retrying those would hide errors.
@@ -1818,7 +1931,7 @@ def save_scan(
                 try:
                     queue_scan(payload, account_username=queued_account)
                 except OSError as queue_exc:
-                    return {"success": False, "mode": "error", "error": str(queue_exc)}
+                    return {"success": False, "mode": "error", "error": _safe_exception_message(queue_exc)}
                 return {
                     "success": True,
                     "mode": "queued",
@@ -1826,25 +1939,21 @@ def save_scan(
                     "quantity": max(1, int(quantity)),
                 }
             if status is not None and 400 <= status < 500:
-                detail = "Server rejected the scan"
-                try:
-                    body = exc.response.json()
-                    detail = body.get("error") or body.get("message") or detail
-                except Exception:
-                    if status == 401 or status == 403:
-                        detail = "CardScanner account authorization failed. Sign in again or check your collection access."
-                print(f"[REMOTE] Scan rejected with HTTP {status}: {detail}")
+                detail = _safe_response_error(getattr(exc, "response", None))
+                if not detail:
+                    detail = f"Server rejected the scan (HTTP {status})."
+                print(f"[REMOTE] Scan rejected with HTTP {status}.")
                 return {"success": False, "mode": "rejected", "error": detail, "status_code": status}
-            print(f"[REMOTE] Server returned an HTTP error; queueing scan: {exc}")
+            print(f"[REMOTE] Server returned an HTTP error; queueing scan: {_safe_exception_message(exc)}")
         except (requests.ConnectionError, requests.Timeout) as exc:
-            print(f"[REMOTE] Server unavailable; queueing scan: {exc}")
+            print(f"[REMOTE] Server unavailable; queueing scan: {_safe_exception_message(exc)}")
         except Exception as exc:
-            print(f"[REMOTE] Scan failed; queueing scan: {exc}")
+            print(f"[REMOTE] Scan failed; queueing scan: {_safe_exception_message(exc)}")
         try:
             queue_scan(payload, account_username=queued_account)
         except OSError as queue_exc:
-            print(f"[!] Could not queue scan locally: {queue_exc}")
-            return {"success": False, "mode": "error", "error": str(queue_exc)}
+            print(f"[!] Could not queue scan locally: {_safe_exception_message(queue_exc)}")
+            return {"success": False, "mode": "error", "error": _safe_exception_message(queue_exc)}
         return {"success": True, "mode": "queued", "error": "Server unavailable; scan saved to the local retry queue.", "quantity": max(1, int(quantity))}
 
     if SERVER_URL:
@@ -2059,7 +2168,7 @@ def load_local_data():
                         tcg_prices[pid]["normal"] = price
             print(f"Loaded {len(tcg_prices)} offline prices.")
         except Exception as exc:
-            print(f"[!] Could not load {PRICE_FILE}: {exc}")
+            print(f"[!] Could not load {PRICE_FILE}: {_safe_exception_message(exc)}")
     else:
         print("Note: tcg_prices.json not found; prices will show as N/A.")
     return True
@@ -2236,9 +2345,7 @@ def _read_split_face_title(bgr_card_crop, current_best):
         try:
             raw_parts = reader.readtext(rotated, detail=0)
         except Exception as exc:
-            debug_event(
-                f"Split-face OCR {direction} failed: {type(exc).__name__}"
-            )
+            debug_event("ocr.split_failed",direction=direction,exception=type(exc).__name__)
             continue
 
         # Keep OCR detections separate. Joining the rules text to a short door
@@ -2259,7 +2366,7 @@ def _read_split_face_title(bgr_card_crop, current_best):
                     text, all_card_names, scorer=fuzz.WRatio, limit=4
                 )
             except Exception as exc:
-                debug_event(f"Split-face OCR matching failed: {type(exc).__name__}")
+                debug_event("ocr.split_match_failed",exception=type(exc).__name__)
                 continue
 
             for matched_name, score, *_rest in matches:
@@ -2290,11 +2397,7 @@ def _read_split_face_title(bgr_card_crop, current_best):
                 ):
                     split_best = candidate
 
-        debug_event(
-            f"Split-face OCR {direction}: "
-            f"lines={len(text_candidates)}; "
-            f"best='{split_best[0]}'; score={split_best[1]:.1f}"
-        )
+        debug_event("ocr.split_result",direction=direction,lines=len(text_candidates),score=split_best[1])
         if split_best[1] >= 97.0:
             break
 
@@ -2310,10 +2413,7 @@ def _read_split_face_title(bgr_card_crop, current_best):
                 ),
                 split_best[0],
             )
-        debug_event(
-            f"Split/Room face matched '{split_best[0]}' "
-            f"({split_best[1]:.1f}%); canonical card='{canonical}'."
-        )
+        debug_event("ocr.split_matched",score=split_best[1])
         return split_best
     return None
 
@@ -2336,11 +2436,11 @@ def _read_best_title(bgr_card_crop):
                 str(part) for part in raw_parts if str(part).strip()
             ))
         except Exception as exc:
-            debug_event(f"Title OCR {label} failed: {type(exc).__name__}")
+            debug_event("ocr.title_failed",exception=type(exc).__name__)
             continue
 
         if not text:
-            debug_event(f"Title OCR {label}: no text ({variant.shape[1]}x{variant.shape[0]})")
+            debug_event("ocr.title_empty",width=int(variant.shape[1]),height=int(variant.shape[0]))
             continue
 
         matches = process.extract(
@@ -2351,10 +2451,7 @@ def _read_best_title(bgr_card_crop):
         else:
             candidate = ("", 0.0, text)
 
-        debug_event(
-            f"Title OCR {label} {variant.shape[1]}x{variant.shape[0]}: "
-            f"text='{text[:120]}'; best='{candidate[0]}'; score={candidate[1]:.1f}"
-        )
+        debug_event("ocr.title_result",width=int(variant.shape[1]),height=int(variant.shape[0]),score=candidate[1])
         if (
             candidate[1] > best[1]
             or (candidate[1] == best[1] and len(candidate[2]) > len(best[2]))
@@ -2375,10 +2472,7 @@ def _read_best_title(bgr_card_crop):
         if split_candidate is not None and split_candidate[1] > best[1]:
             best = split_candidate
 
-    debug_event(
-        f"Title OCR final: text='{best[2][:120]}'; "
-        f"name='{best[0]}'; score={best[1]:.1f}"
-    )
+    debug_event("ocr.title_final",score=best[1])
     return best
 
 
@@ -2396,7 +2490,7 @@ def _write_scryfall_cache(cache: dict) -> None:
         with open(SCRYFALL_CACHE_FILE, "w", encoding="utf-8") as f:
             json.dump(cache, f, separators=(",", ":"))
     except OSError as exc:
-        print(f"[SCRYFALL] Could not write cache: {exc}")
+        print(f"[SCRYFALL] Could not write cache: {_safe_exception_message(exc)}")
 
 
 def _scryfall_exact_name_prints(name: str) -> list[dict]:
@@ -2460,7 +2554,7 @@ def _scryfall_exact_name_prints(name: str) -> list[dict]:
         _write_scryfall_cache(cache)
         return prints
     except Exception as exc:
-        print(f"[SCRYFALL] Name lookup failed for '{name}': {exc}")
+        print(f"[SCRYFALL] Name lookup failed for '{name}': {_safe_exception_message(exc)}")
         return []
 
 
@@ -2518,7 +2612,7 @@ def _scryfall_exact_set_collector_print(set_code: str, collector_number: str, ex
             "face_names": image_metadata["face_names"],
         }
     except Exception as exc:
-        print(f"[SCRYFALL] Exact set/collector lookup failed for {code.upper()} #{number}: {exc}")
+        print(f"[SCRYFALL] Exact set/collector lookup failed for {code.upper()} #{number}: {_safe_exception_message(exc)}")
         return None
 
 
@@ -2669,7 +2763,7 @@ def _read_metadata_fallback(bgr_card_crop):
         results = reader.readtext(big, detail=0)
         raw = " ".join(results).lower()
     except Exception as exc:
-        print(f"[OCR META] fallback failed: {exc}")
+        print(f"[OCR META] fallback failed: {_safe_exception_message(exc)}")
         return "", None
     clean = re.sub(r"[^a-z0-9/ -]", " ", raw)
     clean = re.sub(r"\s+", " ", clean).strip()
@@ -2716,7 +2810,7 @@ def _scryfall_name_artist_prints(name: str, artist: str) -> list[dict]:
         _write_scryfall_cache(cache)
         return prints
     except Exception as exc:
-        print(f"[SCRYFALL] Name+artist lookup failed for '{name}' / '{artist}': {exc}")
+        print(f"[SCRYFALL] Name+artist lookup failed for '{name}' / '{artist}': {_safe_exception_message(exc)}")
         return []
 
 def identify_card_hybrid(bgr_card_crop, is_foil_mode):
@@ -2801,7 +2895,7 @@ def identify_card_hybrid(bgr_card_crop, is_foil_mode):
             try:
                 bottom_results = reader.readtext(big_bottom, detail=0)
             except Exception as exc:
-                print(f"[OCR META] footer OCR failed; continuing with title/image matching: {exc}")
+                print(f"[OCR META] footer OCR failed; continuing with title/image matching: {_safe_exception_message(exc)}")
                 bottom_results = []
         raw_bottom_text = " ".join(bottom_results).lower()
         clean_bottom_text = re.sub(r"[^a-z0-9/ -]", " ", raw_bottom_text)
