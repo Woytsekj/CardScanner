@@ -268,6 +268,62 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertNotIn("UNREVIEWED-SECRET", result["error"])
         self.assertIn("details omitted", result["error"])
 
+    def test_every_fixed_raise_message_is_allowlisted_or_deliberately_hidden(self):
+        import ast
+        source = Path(self.eng.__file__).read_text(encoding="utf-8")
+        found = {}
+        for node in ast.walk(ast.parse(source)):
+            if not (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args):
+                continue
+            stack = [node.exc.args[0]]
+            while stack:
+                part = stack.pop()
+                if isinstance(part, ast.JoinedStr):
+                    continue  # interpolated text is never allowlisted
+                if isinstance(part, ast.Call) and getattr(part.func, "attr", "") == "get":
+                    continue  # dictionary keys, not messages
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    found.setdefault(part.value, node.lineno)
+                stack.extend(ast.iter_child_nodes(part))
+        deliberately_hidden = set()  # add a message here only with a reason it must stay hidden
+        missing = {
+            text: line for text, line in found.items()
+            if text not in self.eng._SAFE_EXCEPTION_MESSAGES and text not in deliberately_hidden
+        }
+        self.assertEqual(
+            missing, {},
+            "These messages are raised but would be shown as 'details omitted'. Add each to "
+            "_SAFE_EXCEPTION_MESSAGES (fixed text only) or to deliberately_hidden: %r" % missing,
+        )
+
+    def test_allowlist_holds_only_fixed_text_without_secrets_or_placeholders(self):
+        for text in self.eng._SAFE_EXCEPTION_MESSAGES:
+            with self.subTest(text=text):
+                self.assertIs(type(text), str)
+                self.assertLess(len(text), 400)
+                self.assertNotRegex(text, r"[{}%]|https?://\S+\.\S+|\bpassword\s*[=:]|token\s*[=:]|secret", )
+                self.assertNotIn("\n", text)
+
+    def test_previously_hidden_sign_in_messages_now_reach_the_user(self):
+        for text in (
+            "The sign-in expired. Please sign in again.",
+            "That code was not accepted.",
+            "Saved session has expired; please sign in again.",
+            "Sign in to CardScanner before using server features",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.eng._safe_exception_message(RuntimeError(text)), text)
+
+    def test_server_supplied_login_text_is_still_hidden_even_next_to_a_fixed_message(self):
+        for text in (
+            "Account locked until 12:00. SERVER-SUPPLIED-SECRET",
+            "That code was not accepted. SERVER-SUPPLIED-SECRET",
+            "SERVER-SUPPLIED-SECRET That code was not accepted.",
+        ):
+            with self.subTest(text=text):
+                shown = self.eng._safe_exception_message(RuntimeError(text))
+                self.assertEqual(shown, "RuntimeError (details omitted for security)")
+
     def test_debug_login_trace_excludes_password_and_csrf_values(self):
         login_page = self.eng.requests.Response()
         login_page.status_code = 200
