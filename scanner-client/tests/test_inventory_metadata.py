@@ -203,6 +203,71 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertNotIn("try again", result["error"].lower())
         self.assertFalse(self.eng.SESSION_AUTHENTICATED)
 
+    def test_turnstile_message_is_allowlisted_and_survives_exception_sanitization(self):
+        message = self.eng._TURNSTILE_UNSUPPORTED_MESSAGE
+        self.assertIn(message, self.eng._SAFE_EXCEPTION_MESSAGES)
+        self.assertEqual(self.eng._safe_exception_message(RuntimeError(message)), message)
+        self.assertNotIn("details omitted", self.eng._safe_exception_message(RuntimeError(message)))
+
+    def test_sanitization_still_omits_text_that_only_resembles_the_turnstile_message(self):
+        message = self.eng._TURNSTILE_UNSUPPORTED_MESSAGE
+        lookalikes = (
+            message + " token=LOOKALIKE-SECRET",
+            "LOOKALIKE-SECRET " + message,
+            message[:-1],
+            "Cloudflare Turnstile verification failed LOOKALIKE-SECRET",
+        )
+        for text in lookalikes:
+            with self.subTest(text=text):
+                shown = self.eng._safe_exception_message(RuntimeError(text))
+                self.assertEqual(shown, "RuntimeError (details omitted for security)")
+                self.assertNotIn("LOOKALIKE-SECRET", shown)
+        # Allowlist matching is by exact string, not by substring or by exception type.
+        self.assertEqual(
+            self.eng._safe_exception_message(RuntimeError(message, "extra")),
+            "RuntimeError (details omitted for security)",
+        )
+
+    def test_turnstile_login_failure_shows_fixed_text_and_never_the_server_page_text(self):
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = (
+            b'<meta name="csrf-token" content="initial-csrf">'
+            b'<div class="cf-turnstile" data-sitekey="0xSITE"></div>'
+        )
+        rejected_login = self.eng.requests.Response()
+        rejected_login.status_code = 200
+        rejected_login.url = f"{self.eng.SERVER_URL}/login"
+        rejected_login._content = (
+            b'<div class="status error-text">Verification failed. SERVER-SUPPLIED-SECRET</div>'
+        )
+        with patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=rejected_login):
+            result = self.eng.login_to_server("alice", "valid-password")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error"], self.eng._TURNSTILE_UNSUPPORTED_MESSAGE)
+        self.assertNotIn("details omitted", result["error"])
+        self.assertNotIn("SERVER-SUPPLIED-SECRET", result["error"])
+
+    def test_unrelated_login_failure_text_is_still_omitted_for_security(self):
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = b'<meta name="csrf-token" content="initial-csrf">'
+        rejected_login = self.eng.requests.Response()
+        rejected_login.status_code = 200
+        rejected_login.url = f"{self.eng.SERVER_URL}/login"
+        rejected_login._content = (
+            b'<div class="status error-text">Unreviewed server text UNREVIEWED-SECRET</div>'
+        )
+        with patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=rejected_login):
+            result = self.eng.login_to_server("alice", "valid-password")
+        self.assertFalse(result["success"])
+        self.assertNotIn("UNREVIEWED-SECRET", result["error"])
+        self.assertIn("details omitted", result["error"])
+
     def test_debug_login_trace_excludes_password_and_csrf_values(self):
         login_page = self.eng.requests.Response()
         login_page.status_code = 200

@@ -261,6 +261,14 @@ def _safe_debug_field(name: str, value):
     return None
 
 
+# Single source of truth: raised by login_to_server and allowlisted below, so the
+# two cannot drift apart (that drift hid this message behind "details omitted").
+_TURNSTILE_UNSUPPORTED_MESSAGE = (
+    "This server requires a browser check (Cloudflare Turnstile) at sign-in, "
+    "which the desktop scanner cannot complete. Ask the server administrator "
+    "to turn it off for scanner use, or use the mobile scanner page."
+)
+
 _SAFE_EXCEPTION_MESSAGES = frozenset({
     # Exact, application-defined messages that are deliberately safe to show in
     # the scanner UI. Arbitrary remote text and dynamic exception details are not.
@@ -270,6 +278,7 @@ _SAFE_EXCEPTION_MESSAGES = frozenset({
     "Deck conflict",
     "Deck-assigned card cannot be vending",
     "SHA256 verification failed.",
+    _TURNSTILE_UNSUPPORTED_MESSAGE,
 })
 
 
@@ -577,11 +586,7 @@ def login_to_server(username: str, password: str, mfa_code: str = "") -> dict:
             detail = _login_page_error(login)
             if "cf-turnstile" in login_page.text or "verification failed" in detail.lower():
                 # The server asks for a browser check this app cannot complete.
-                detail = (
-                    "This server requires a browser check (Cloudflare Turnstile) at sign-in, "
-                    "which the desktop scanner cannot complete. Ask the server administrator "
-                    "to turn it off for scanner use, or use the mobile scanner page."
-                )
+                detail = _TURNSTILE_UNSUPPORTED_MESSAGE
             if not detail:
                 detail = "The server returned to its login page; the credentials were not accepted."
             raise RuntimeError(detail)
