@@ -261,6 +261,14 @@ def _safe_debug_field(name: str, value):
     return None
 
 
+# Single source of truth: raised by login_to_server and allowlisted below, so the
+# two cannot drift apart (that drift hid this message behind "details omitted").
+_TURNSTILE_UNSUPPORTED_MESSAGE = (
+    "This server requires a browser check (Cloudflare Turnstile) at sign-in, "
+    "which the desktop scanner cannot complete. Ask the server administrator "
+    "to turn it off for scanner use, or use the mobile scanner page."
+)
+
 _SAFE_EXCEPTION_MESSAGES = frozenset({
     # Exact, application-defined messages that are deliberately safe to show in
     # the scanner UI. Arbitrary remote text and dynamic exception details are not.
@@ -270,6 +278,35 @@ _SAFE_EXCEPTION_MESSAGES = frozenset({
     "Deck conflict",
     "Deck-assigned card cannot be vending",
     "SHA256 verification failed.",
+    _TURNSTILE_UNSUPPORTED_MESSAGE,
+    # Fixed, reviewed text raised by this module for the user. Server-supplied or
+    # interpolated text is deliberately absent. A unit test fails if a new fixed
+    # raise message is added without being listed here.
+    "Enter a full http:// or https:// CardScanner server URL without credentials or query parameters.",
+    "CardScanner server URL is not configured",
+    "Sign in to CardScanner before using server features",
+    "CardScanner session has no CSRF token; sign in again",
+    "The server login page did not provide its CSRF token. Check that this URL points directly to CardScanner, not a proxy landing page.",
+    "The sign-in expired. Please sign in again.",
+    "That code was not accepted.",
+    "The server did not keep the login session when opening the scanner page.",
+    "The server opened the scanner page but did not provide its session CSRF token.",
+    "CardScanner rejected the login session (HTTP 401). The username/password may be incorrect, the account may be inactive, or a proxy may be dropping the session cookie.",
+    "The account is not authorized to use the card scanner.",
+    "Saved session has expired; please sign in again.",
+    "Saved account is not authorized to scan.",
+    "SQLite integrity_check failed for the downloaded art catalog.",
+    "Downloaded TCGCSV snapshot is missing success=true.",
+    "Downloaded TCGCSV snapshot is missing its results array.",
+    "Downloaded TCGCSV snapshot has no sourceUpdated marker.",
+    "Download response checksum header did not match the manifest.",
+    "Download exceeded the size advertised by the server.",
+    "Sign in to CardScanner before saving server scans",
+    "Server rejected scan",
+    "Scryfall fuzzy lookup returned no card name.",
+    # Fixed fallbacks that are assigned to a variable before being raised.
+    "The server returned to its login page; the credentials were not accepted.",
+    "This account is not permitted to use the scanner.",
 })
 
 
@@ -577,11 +614,7 @@ def login_to_server(username: str, password: str, mfa_code: str = "") -> dict:
             detail = _login_page_error(login)
             if "cf-turnstile" in login_page.text or "verification failed" in detail.lower():
                 # The server asks for a browser check this app cannot complete.
-                detail = (
-                    "This server requires a browser check (Cloudflare Turnstile) at sign-in, "
-                    "which the desktop scanner cannot complete. Ask the server administrator "
-                    "to turn it off for scanner use, or use the mobile scanner page."
-                )
+                detail = _TURNSTILE_UNSUPPORTED_MESSAGE
             if not detail:
                 detail = "The server returned to its login page; the credentials were not accepted."
             raise RuntimeError(detail)
