@@ -203,6 +203,127 @@ class ScannerMetadataTests(unittest.TestCase):
         self.assertNotIn("try again", result["error"].lower())
         self.assertFalse(self.eng.SESSION_AUTHENTICATED)
 
+    def test_turnstile_message_is_allowlisted_and_survives_exception_sanitization(self):
+        message = self.eng._TURNSTILE_UNSUPPORTED_MESSAGE
+        self.assertIn(message, self.eng._SAFE_EXCEPTION_MESSAGES)
+        self.assertEqual(self.eng._safe_exception_message(RuntimeError(message)), message)
+        self.assertNotIn("details omitted", self.eng._safe_exception_message(RuntimeError(message)))
+
+    def test_sanitization_still_omits_text_that_only_resembles_the_turnstile_message(self):
+        message = self.eng._TURNSTILE_UNSUPPORTED_MESSAGE
+        lookalikes = (
+            message + " token=LOOKALIKE-SECRET",
+            "LOOKALIKE-SECRET " + message,
+            message[:-1],
+            "Cloudflare Turnstile verification failed LOOKALIKE-SECRET",
+        )
+        for text in lookalikes:
+            with self.subTest(text=text):
+                shown = self.eng._safe_exception_message(RuntimeError(text))
+                self.assertEqual(shown, "RuntimeError (details omitted for security)")
+                self.assertNotIn("LOOKALIKE-SECRET", shown)
+        # Allowlist matching is by exact string, not by substring or by exception type.
+        self.assertEqual(
+            self.eng._safe_exception_message(RuntimeError(message, "extra")),
+            "RuntimeError (details omitted for security)",
+        )
+
+    def test_turnstile_login_failure_shows_fixed_text_and_never_the_server_page_text(self):
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = (
+            b'<meta name="csrf-token" content="initial-csrf">'
+            b'<div class="cf-turnstile" data-sitekey="0xSITE"></div>'
+        )
+        rejected_login = self.eng.requests.Response()
+        rejected_login.status_code = 200
+        rejected_login.url = f"{self.eng.SERVER_URL}/login"
+        rejected_login._content = (
+            b'<div class="status error-text">Verification failed. SERVER-SUPPLIED-SECRET</div>'
+        )
+        with patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=rejected_login):
+            result = self.eng.login_to_server("alice", "valid-password")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error"], self.eng._TURNSTILE_UNSUPPORTED_MESSAGE)
+        self.assertNotIn("details omitted", result["error"])
+        self.assertNotIn("SERVER-SUPPLIED-SECRET", result["error"])
+
+    def test_unrelated_login_failure_text_is_still_omitted_for_security(self):
+        login_page = self.eng.requests.Response()
+        login_page.status_code = 200
+        login_page.url = f"{self.eng.SERVER_URL}/login"
+        login_page._content = b'<meta name="csrf-token" content="initial-csrf">'
+        rejected_login = self.eng.requests.Response()
+        rejected_login.status_code = 200
+        rejected_login.url = f"{self.eng.SERVER_URL}/login"
+        rejected_login._content = (
+            b'<div class="status error-text">Unreviewed server text UNREVIEWED-SECRET</div>'
+        )
+        with patch.object(self.eng.SERVER_SESSION, "get", return_value=login_page), \
+             patch.object(self.eng.SERVER_SESSION, "post", return_value=rejected_login):
+            result = self.eng.login_to_server("alice", "valid-password")
+        self.assertFalse(result["success"])
+        self.assertNotIn("UNREVIEWED-SECRET", result["error"])
+        self.assertIn("details omitted", result["error"])
+
+    def test_every_fixed_raise_message_is_allowlisted_or_deliberately_hidden(self):
+        import ast
+        source = Path(self.eng.__file__).read_text(encoding="utf-8")
+        found = {}
+        for node in ast.walk(ast.parse(source)):
+            if not (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args):
+                continue
+            stack = [node.exc.args[0]]
+            while stack:
+                part = stack.pop()
+                if isinstance(part, ast.JoinedStr):
+                    continue  # interpolated text is never allowlisted
+                if isinstance(part, ast.Call) and getattr(part.func, "attr", "") == "get":
+                    continue  # dictionary keys, not messages
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    found.setdefault(part.value, node.lineno)
+                stack.extend(ast.iter_child_nodes(part))
+        deliberately_hidden = set()  # add a message here only with a reason it must stay hidden
+        missing = {
+            text: line for text, line in found.items()
+            if text not in self.eng._SAFE_EXCEPTION_MESSAGES and text not in deliberately_hidden
+        }
+        self.assertEqual(
+            missing, {},
+            "These messages are raised but would be shown as 'details omitted'. Add each to "
+            "_SAFE_EXCEPTION_MESSAGES (fixed text only) or to deliberately_hidden: %r" % missing,
+        )
+
+    def test_allowlist_holds_only_fixed_text_without_secrets_or_placeholders(self):
+        for text in self.eng._SAFE_EXCEPTION_MESSAGES:
+            with self.subTest(text=text):
+                self.assertIs(type(text), str)
+                self.assertLess(len(text), 400)
+                self.assertNotRegex(text, r"[{}%]|https?://\S+\.\S+|\bpassword\s*[=:]|token\s*[=:]|secret", )
+                self.assertNotIn("\n", text)
+
+    def test_previously_hidden_sign_in_messages_now_reach_the_user(self):
+        for text in (
+            "The sign-in expired. Please sign in again.",
+            "That code was not accepted.",
+            "Saved session has expired; please sign in again.",
+            "Sign in to CardScanner before using server features",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.eng._safe_exception_message(RuntimeError(text)), text)
+
+    def test_server_supplied_login_text_is_still_hidden_even_next_to_a_fixed_message(self):
+        for text in (
+            "Account locked until 12:00. SERVER-SUPPLIED-SECRET",
+            "That code was not accepted. SERVER-SUPPLIED-SECRET",
+            "SERVER-SUPPLIED-SECRET That code was not accepted.",
+        ):
+            with self.subTest(text=text):
+                shown = self.eng._safe_exception_message(RuntimeError(text))
+                self.assertEqual(shown, "RuntimeError (details omitted for security)")
+
     def test_debug_login_trace_excludes_password_and_csrf_values(self):
         login_page = self.eng.requests.Response()
         login_page.status_code = 200
