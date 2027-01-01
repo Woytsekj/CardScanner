@@ -1,4 +1,4 @@
-FROM postgres:17-bookworm
+FROM postgres:19-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
